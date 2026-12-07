@@ -156,9 +156,17 @@ const MAX_SENS: f32 = 10.0;
 pub(crate) struct ControlMeta {
     pub(crate) key: &'static str,
     pub(crate) aliases: &'static [&'static str],
-    pub(crate) label: &'static str,
-    pub(crate) about: &'static str,
     pub(crate) default_text: &'static str,
+}
+
+impl ControlMeta {
+    pub(crate) fn label(self) -> &'static str {
+        larp_core::i18n::lookup(&format!("controls.bind.{}.label", self.key)).unwrap_or(self.key)
+    }
+
+    pub(crate) fn about(self) -> &'static str {
+        larp_core::i18n::lookup(&format!("controls.bind.{}.about", self.key)).unwrap_or("")
+    }
 }
 
 /// Ordered list of controls editable live in `F10 -> Controls`.
@@ -166,197 +174,141 @@ pub(crate) const CONTROLS: &[ControlMeta] = &[
     ControlMeta {
         key: "move_up",
         aliases: &["moveup"],
-        label: "Move forward / Gas",
-        about: "Move forward on foot, or accelerate in a vehicle.",
         default_text: "W",
     },
     ControlMeta {
         key: "move_down",
         aliases: &["movedown"],
-        label: "Move backward / Brake",
-        about: "Move backward on foot, or brake/reverse in a vehicle.",
         default_text: "S",
     },
     ControlMeta {
         key: "move_left",
         aliases: &["moveleft"],
-        label: "Move left / Steer left",
-        about: "Strafe left on foot, or steer left in a vehicle.",
         default_text: "A",
     },
     ControlMeta {
         key: "move_right",
         aliases: &["moveright"],
-        label: "Move right / Steer right",
-        about: "Strafe right on foot, or steer right in a vehicle.",
         default_text: "D",
     },
     ControlMeta {
         key: "sprint",
         aliases: &["a"],
-        label: "Sprint / Handbrake (A)",
-        about: "Xbox A: sprint on foot, handbrake in vehicles, confirm in menus.",
         default_text: "Shift",
     },
     ControlMeta {
         key: "jump",
         aliases: &["x"],
-        label: "Jump / Melee (X)",
-        about: "Xbox X: jump/climb/melee on foot, switch weapon in vehicles.",
         default_text: "Space",
     },
     ControlMeta {
         key: "reload",
         aliases: &["b"],
-        label: "Reload / Cancel (B)",
-        about: "Xbox B: reload weapon, melee/cancel, back in menus.",
         default_text: "R",
     },
     ControlMeta {
         key: "enter_vehicle",
         aliases: &["y"],
-        label: "Enter / Hijack (Y)",
-        about: "Xbox Y: enter, hijack, or exit vehicles.",
         default_text: "F",
     },
     ControlMeta {
         key: "interact",
         aliases: &[],
-        label: "Interact (D-pad Right)",
-        about: "Context interact action (also drives D-pad Right).",
         default_text: "E",
     },
     ControlMeta {
         key: "weapon_wheel",
         aliases: &["lb"],
-        label: "Weapon wheel (LB)",
-        about: "Left bumper: hold to open the weapon/item wheel.",
         default_text: "Tab",
     },
     ControlMeta {
         key: "cover",
         aliases: &["rb"],
-        label: "Cover / Car fire (RB)",
-        about: "Right bumper: take cover on foot, fire weapon from vehicle.",
         default_text: "Q",
     },
     ControlMeta {
         key: "crouch",
         aliases: &["ls"],
-        label: "Crouch / Horn (LS)",
-        about: "Left stick click: crouch/stealth on foot, horn in vehicles.",
         default_text: "Ctrl",
     },
     ControlMeta {
         key: "look_behind",
         aliases: &["rs"],
-        label: "Look behind (RS)",
-        about: "Right stick click: look behind you (MMB also triggers RS).",
         default_text: "C",
     },
     ControlMeta {
         key: "focus",
         aliases: &[],
-        label: "Focus / Special (LS+RS)",
-        about: "Presses LS + RS together in one button (CapsLock, Mouse4, Mouse5, or any key).",
         default_text: "CapsLock",
     },
     ControlMeta {
         key: "menu",
         aliases: &["start"],
-        label: "Pause / Menu (Start)",
-        about: "Open the pause menu.",
         default_text: "Esc",
     },
     ControlMeta {
         key: "view",
         aliases: &["back", "select"],
-        label: "Camera / View (Back)",
-        about: "Cycle camera distance or view mode.",
         default_text: "V",
     },
     ControlMeta {
         key: "dpad_up",
         aliases: &["dpadup"],
-        label: "D-pad Up (Phone)",
-        about: "D-pad Up: phone / menu up.",
         default_text: "Up",
     },
     ControlMeta {
         key: "dpad_down",
         aliases: &["dpaddown"],
-        label: "D-pad Down",
-        about: "D-pad Down: character switch / menu down.",
         default_text: "Down",
     },
     ControlMeta {
         key: "dpad_left",
         aliases: &["dpadleft"],
-        label: "D-pad Left",
-        about: "D-pad Left: context action / menu left.",
         default_text: "Left",
     },
     ControlMeta {
         key: "dpad_right",
         aliases: &["dpadright"],
-        label: "D-pad Right",
-        about: "D-pad Right: interact / menu right.",
         default_text: "Right",
     },
     ControlMeta {
         key: "shoot_key",
         aliases: &["rt"],
-        label: "Shoot fallback (RT)",
-        about: "Keyboard fallback for Right Trigger (LMB always fires/accelerates).",
         default_text: "X",
     },
     ControlMeta {
         key: "aim_key",
         aliases: &["lt"],
-        label: "Aim fallback (LT)",
-        about: "Keyboard fallback for Left Trigger (RMB always aims/brakes).",
         default_text: "Z",
     },
     ControlMeta {
         key: "handbrake",
         aliases: &[],
-        label: "Driving handbrake (A)",
-        about: "Vehicle handbrake when keyboard_driving=1 (yields to X in Cinematic Camera for Auto Drive).",
         default_text: "Space",
     },
     ControlMeta {
         key: "right_stick_mouse",
         aliases: &["rightstickmouse"],
-        label: "Mouse -> Right stick",
-        about: "Hold under LARP_MOUSE_CAMERA=direct to steer the 360-degree Right Stick with mouse (minigames).",
         default_text: "Alt",
     },
     ControlMeta {
         key: "walk",
         aliases: &[],
-        label: "Walk (hold)",
-        about: "Hold to walk slowly: the left stick is shortened to walk_scale (LARP_WALK_SCALE, 0.4). Unbound unless set here or by LARP_WALK_KEY.",
         default_text: "none",
     },
     ControlMeta {
         key: "horn",
         aliases: &[],
-        label: "Horn (in vehicle)",
-        about: "Hold to sound the horn while driving (presses LS; needs keyboard_driving). Replaces that key's on-foot action in a vehicle. Unbound by default.",
         default_text: "none",
     },
     ControlMeta {
         key: "radio_wheel",
         aliases: &[],
-        label: "Radio / vehicle menu (in vehicle)",
-        about: "While driving (keyboard_driving): D-pad Left, which is radio on foot and the indicator / vehicle menu at the wheel. Replaces that key's on-foot action in a vehicle. Unbound by default.",
         default_text: "none",
     },
     ControlMeta {
         key: "headlights",
         aliases: &[],
-        label: "Headlights (in vehicle)",
-        about: "While driving (keyboard_driving): toggles headlights (presses B; also duck if held). Replaces that key's on-foot action in a vehicle. Unbound by default.",
         default_text: "none",
     },
 ];
@@ -1110,6 +1062,7 @@ pub(crate) fn format_binding(control_key: &str) -> String {
     let Some(meta) = CONTROLS.iter().find(|m| m.key == control_key) else {
         return "(unknown)".to_owned();
     };
+    let unbound = larp_core::i18n::text("controls.unbound");
     let lookup = std::iter::once(meta.key)
         .chain(meta.aliases.iter().copied())
         .find_map(|k| guard.entries.get(k));
@@ -1117,14 +1070,14 @@ pub(crate) fn format_binding(control_key: &str) -> String {
         Some(raw) => {
             let trimmed = raw.trim();
             if trimmed.eq_ignore_ascii_case("none") || trimmed.eq_ignore_ascii_case("unbound") {
-                "(unbound)".to_owned()
+                unbound.to_owned()
             } else {
                 let names: Vec<String> = trimmed
                     .split(',')
                     .filter_map(|p| parse_vk(p.trim()).map(vk_name))
                     .collect();
                 if names.is_empty() {
-                    meta.default_text.to_owned()
+                    if meta.default_text == "none" { unbound } else { meta.default_text }.to_owned()
                 } else {
                     names.join(", ")
                 }
@@ -1132,9 +1085,9 @@ pub(crate) fn format_binding(control_key: &str) -> String {
         }
         None if meta.key == "walk" => {
             let names: Vec<String> = guard.bindings.walk_vks.iter().map(|&vk| vk_name(vk)).collect();
-            if names.is_empty() { "(unbound)".to_owned() } else { names.join(", ") }
+            if names.is_empty() { unbound.to_owned() } else { names.join(", ") }
         }
-        None if meta.default_text == "none" => "(unbound)".to_owned(),
+        None if meta.default_text == "none" => unbound.to_owned(),
         None => meta.default_text.to_owned(),
     }
 }
@@ -1196,11 +1149,11 @@ impl Profile {
     }
 
     pub(crate) fn label(self) -> &'static str {
-        match self {
-            Profile::Modern => "Modern PC (default)",
-            Profile::Classic => "Classic PC",
-            Profile::Custom => "Custom",
-        }
+        larp_core::i18n::text(match self {
+            Profile::Modern => "controls.profile.modern",
+            Profile::Classic => "controls.profile.classic",
+            Profile::Custom => "controls.profile.custom",
+        })
     }
 
     fn parse(text: &str) -> Option<Profile> {

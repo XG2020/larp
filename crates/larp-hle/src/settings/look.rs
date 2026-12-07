@@ -51,6 +51,8 @@ pub(super) enum Item {
     Heap,
     /// One of `super::extra::STARTS`.
     Start(usize),
+    /// Opens the keyboard and mouse binding editor.
+    KeyBindings,
     /// Starts the game again (two presses).
     Restart,
     /// Keyboard driving (takes effect after a restart).
@@ -83,7 +85,7 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
     (
         "look.tab.controls",
         &[
-            ("look.section.mouse", &["+sensitivity", "+invert_y", "+wheel_invert"]),
+            ("look.section.mouse", &["*key_bindings", "+sensitivity", "+invert_y", "+wheel_invert"]),
             ("look.section.camera", &["first_person", "+vehicle_auto_center"]),
             ("look.section.vehicle", &["*keyboard_driving"]),
             ("look.section.pad", &["+controls", "+prompts", "+ds_triggers"]),
@@ -165,6 +167,9 @@ fn tabs(s: &State) -> Vec<Tab> {
                             }
                             if k == "*restart" {
                                 return Some(Item::Restart);
+                            }
+                            if k == "*key_bindings" {
+                                return Some(Item::KeyBindings);
                             }
                             if k == "*keyboard_driving" {
                                 return Some(Item::KeyboardDriving);
@@ -267,7 +272,7 @@ fn set_to(s: &mut State, item: Item, to: usize) {
             }
         }
         Item::KeyboardDriving => menu::set_keyboard_driving(s, to != 0),
-        Item::Restart => {}
+        Item::KeyBindings | Item::Restart => {}
     }
 }
 
@@ -334,6 +339,11 @@ pub(super) fn act_on(s: &mut State, act: u32) {
     } else if act & (LEFT | RIGHT | CONFIRM | RESET) != 0 {
         let back = act & LEFT != 0;
         match list.get(at) {
+            Some(Item::KeyBindings) => {
+                if act & CONFIRM != 0 {
+                    menu::open_key_bindings(s);
+                }
+            }
             Some(Item::Restart) => {
                 if act & CONFIRM != 0 {
                     if !armed {
@@ -532,6 +542,14 @@ fn view(s: &State) -> View {
                     dim: false,
                     pending: false,
                 },
+                Item::KeyBindings => Line::Row {
+                    label: t("controls.key_bindings").to_owned(),
+                    value: t("controls.open").to_owned(),
+                    values: Vec::new(),
+                    control: Control::Choice,
+                    dim: false,
+                    pending: false,
+                },
                 Item::Restart => Line::Row {
                     label: t("look.restart.label").to_owned(),
                     value: t("look.restart.value").to_owned(),
@@ -649,6 +667,12 @@ fn view(s: &State) -> View {
             t("look.menu_style.label").to_owned(),
             t("look.menu_style.about").to_owned(),
             vec![(style_words[0].clone(), !menu::classic(s)), (style_words[1].clone(), menu::classic(s))],
+            Vec::new(),
+        ),
+        Some(Item::KeyBindings) => (
+            t("controls.key_bindings").to_owned(),
+            t("controls.key_bindings.about").to_owned(),
+            Vec::new(),
             Vec::new(),
         ),
         Some(Item::Restart) => (
