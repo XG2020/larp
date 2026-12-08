@@ -4,7 +4,7 @@ using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
-internal sealed partial class Launcher
+internal class NavyWindow : Form
 {
     private const int CaptionHeight = 42;
     private const int ResizeEdge = 6;
@@ -15,8 +15,34 @@ internal sealed partial class Launcher
     private const int ScMinimize = 0xf020;
     private const int ScMaximize = 0xf030;
     private const int ScRestore = 0xf120;
-    private TitleBar caption;
+    private static readonly Color ChromeColor = Color.FromArgb(23, 35, 57);
+    private readonly bool resizable;
+    private readonly bool windowButtons;
+    protected TitleBar caption;
     private CaptionButton maximize;
+    private ToolTip chromeTips;
+
+    internal NavyWindow(bool resizable, bool windowButtons)
+    {
+        this.resizable = resizable;
+        this.windowButtons = windowButtons;
+        FormBorderStyle = FormBorderStyle.None;
+        BackColor = ChromeColor;
+        if (!windowButtons)
+        {
+            MaximizeBox = false;
+            MinimizeBox = false;
+            ShowInTaskbar = false;
+        }
+    }
+
+    internal void SetContentSize(Size size, Size minimum)
+    {
+        int edge = resizable ? ResizeEdge : 1;
+        Size = new Size(size.Width + 2 * edge, size.Height + CaptionHeight + edge);
+        if (!minimum.IsEmpty)
+            MinimumSize = new Size(minimum.Width + 2 * edge, minimum.Height + CaptionHeight + edge);
+    }
 
     protected override CreateParams CreateParams
     {
@@ -26,27 +52,36 @@ internal sealed partial class Launcher
             const int systemMenu = 0x00080000;
             const int minMaxBoxes = 0x00030000;
             CreateParams native = base.CreateParams;
-            native.Style |= resizeStyle | systemMenu | minMaxBoxes;
+            native.Style |= systemMenu;
+            if (resizable) native.Style |= resizeStyle;
+            if (windowButtons) native.Style |= minMaxBoxes;
             return native;
         }
     }
 
-    private void BuildChrome()
+    internal void BuildChrome(ToolTip tips = null)
     {
-        caption = new TitleBar(Sidebar) { TabIndex = 100 };
-        var minimize = new CaptionButton(CaptionAction.Minimize, Sidebar);
-        maximize = new CaptionButton(CaptionAction.Maximize, Sidebar);
-        var close = new CaptionButton(CaptionAction.Close, Sidebar);
-        minimize.Click += delegate { SendWindowCommand(ScMinimize); };
-        maximize.Click += delegate {
-            SendWindowCommand(WindowState == FormWindowState.Maximized ? ScRestore : ScMaximize);
+        chromeTips = tips;
+        caption = new TitleBar(ChromeColor, Text) { TabIndex = 100 };
+        if (windowButtons)
+        {
+            var minimize = new CaptionButton(CaptionAction.Minimize, ChromeColor);
+            maximize = new CaptionButton(CaptionAction.Maximize, ChromeColor);
+            minimize.Click += delegate { SendWindowCommand(ScMinimize); };
+            maximize.Click += delegate {
+                SendWindowCommand(WindowState == FormWindowState.Maximized ? ScRestore : ScMaximize);
+            };
+            caption.Controls.Add(minimize);
+            caption.Controls.Add(maximize);
+            if (tips != null) tips.SetToolTip(minimize, minimize.AccessibleName);
+        }
+        var close = new CaptionButton(CaptionAction.Close, ChromeColor);
+        close.Click += delegate {
+            if (Modal) DialogResult = DialogResult.Cancel;
+            else Close();
         };
-        close.Click += delegate { Close(); };
-        caption.Controls.Add(minimize);
-        caption.Controls.Add(maximize);
         caption.Controls.Add(close);
-        tips.SetToolTip(minimize, minimize.AccessibleName);
-        tips.SetToolTip(close, close.AccessibleName);
+        if (tips != null) tips.SetToolTip(close, close.AccessibleName);
         Controls.Add(caption);
         caption.BringToFront();
         RefreshChrome();
@@ -61,12 +96,15 @@ internal sealed partial class Launcher
     {
         if (caption == null) return;
         bool expanded = WindowState == FormWindowState.Maximized;
-        int edge = expanded ? 0 : ResizeEdge;
+        int edge = expanded ? 0 : resizable ? ResizeEdge : 1;
         var insets = new Padding(edge, CaptionHeight, edge, edge);
         if (Padding != insets) Padding = insets;
-        maximize.Restore = expanded;
-        tips.SetToolTip(maximize, maximize.AccessibleName);
-        caption.ResizeInset = edge;
+        if (maximize != null)
+        {
+            maximize.Restore = expanded;
+            if (chromeTips != null) chromeTips.SetToolTip(maximize, maximize.AccessibleName);
+        }
+        caption.ResizeInset = resizable ? edge : 0;
         PositionCaption();
     }
 
@@ -123,7 +161,7 @@ internal sealed partial class Launcher
         int packed = unchecked((int)position.ToInt64());
         Point local = PointToClient(new Point(unchecked((short)packed), unchecked((short)(packed >> 16))));
         if (!ClientRectangle.Contains(local)) return 0;
-        if (WindowState == FormWindowState.Normal)
+        if (resizable && WindowState == FormWindowState.Normal)
         {
             bool left = local.X < ResizeEdge;
             bool right = local.X >= ClientSize.Width - ResizeEdge;
@@ -232,10 +270,12 @@ internal sealed partial class Launcher
 internal sealed class TitleBar : Panel
 {
     private const int ButtonWidth = 47;
+    private readonly string title;
     private int inset;
 
-    internal TitleBar(Color background)
+    internal TitleBar(Color background, string title)
     {
+        this.title = title;
         BackColor = background;
         DoubleBuffered = true;
         TabStop = false;
@@ -268,7 +308,7 @@ internal sealed class TitleBar : Panel
     {
         base.OnPaint(args);
         var titleBounds = new Rectangle(16, 0, Math.Max(0, ClientSize.Width - ButtonWidth * Controls.Count - 24), Height);
-        TextRenderer.DrawText(args.Graphics, LauncherBranding.Title, Font, titleBounds, Color.FromArgb(228, 239, 251),
+        TextRenderer.DrawText(args.Graphics, title, Font, titleBounds, Color.FromArgb(228, 239, 251),
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine
             | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
         using (var rule = new Pen(Color.FromArgb(44, 59, 83)))

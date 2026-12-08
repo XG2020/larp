@@ -17,7 +17,7 @@ internal static class LauncherProgram
     }
 }
 
-internal sealed partial class Launcher : Form
+internal sealed class Launcher : NavyWindow
 {
     private const string GameExecutable = "game_scarlett_master.exe";
     private const string ProjectUrl = "https://github.com/XG2020/larp";
@@ -70,7 +70,7 @@ internal sealed partial class Launcher : Form
     {
     }
 
-    internal Launcher(string home)
+    internal Launcher(string home) : base(true, true)
     {
         launcherHome = home;
         defaultStateDirectory = Path.Combine(launcherHome, "profile");
@@ -87,14 +87,11 @@ internal sealed partial class Launcher : Form
         StartPosition = FormStartPosition.CenterScreen;
         Font = new Font(FontFamilyName, 9.5F);
         AutoScaleMode = AutoScaleMode.Font;
-        FormBorderStyle = FormBorderStyle.None;
-        Size = new Size(878 + 2 * ResizeEdge, 555 + CaptionHeight + ResizeEdge);
-        MinimumSize = new Size(815 + 2 * ResizeEdge, 526 + CaptionHeight + ResizeEdge);
-        BackColor = Sidebar;
+        SetContentSize(new Size(878, 555), new Size(815, 526));
         ForeColor = Ink;
 
         BuildLayout();
-        BuildChrome();
+        BuildChrome(tips);
         BuildTray();
         gameFolder.Text = FirstGameDirectory(stateDirectory, preferences.GameDirectory);
         RefreshSettings();
@@ -670,14 +667,14 @@ internal sealed partial class Launcher : Form
 
     private CloseAction AskClose(out bool remember)
     {
-        using (var dialog = new Form {
-            Text = "关闭启动器", ClientSize = new Size(486, 177),
-            StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.FixedDialog,
-            MaximizeBox = false, MinimizeBox = false, ShowInTaskbar = false, Font = Font,
-            BackColor = Canvas, ForeColor = Ink, AutoScaleMode = AutoScaleMode.Font
+        using (var dialog = new NavyWindow(false, false) {
+            Text = "关闭启动器", StartPosition = FormStartPosition.CenterParent, Font = Font,
+            ForeColor = Ink, AutoScaleMode = AutoScaleMode.Font
         })
         {
+            dialog.SetContentSize(new Size(486, 177), Size.Empty);
             var body = Grid(1, 29, 27, 38, 40);
+            body.BackColor = Canvas;
             body.Padding = new Padding(18, 15, 18, 14);
             body.Controls.Add(LabelText("如何关闭启动器？", 13, FontStyle.Bold), 0, 0);
             body.Controls.Add(LabelText("隐藏到托盘后，可双击任务栏的托盘图标恢复窗口。", 9), 0, 1);
@@ -702,6 +699,7 @@ internal sealed partial class Launcher : Form
             dialog.Controls.Add(body);
             dialog.AcceptButton = hide;
             dialog.CancelButton = cancel;
+            dialog.BuildChrome();
             DialogResult answer = dialog.ShowDialog(this);
             remember = keep.Checked;
             return answer == DialogResult.Yes ? CloseAction.Hide

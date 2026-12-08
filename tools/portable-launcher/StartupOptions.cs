@@ -31,7 +31,7 @@ internal static class StartupOptionsDialog
         }
     }
 
-    private sealed class StartupOptionsForm : Form
+    private sealed class StartupOptionsForm : NavyWindow
     {
         private static readonly Color Canvas = Color.FromArgb(242, 246, 251);
         private static readonly Color Ink = Color.FromArgb(22, 33, 54);
@@ -45,26 +45,21 @@ internal static class StartupOptionsDialog
         private readonly Dictionary<string, string> values;
         private readonly List<ComboBox> fields = new List<ComboBox>();
 
-        internal StartupOptionsForm(string stateDirectory)
+        internal StartupOptionsForm(string stateDirectory) : base(true, false)
         {
             path = Path.Combine(stateDirectory, "startup-options.ini");
             values = ReadOptions(path);
 
-            Text = "Larp 启动选项";
+            Text = "高级启动设置";
             Name = "StartupOptions";
             Font = new Font("Microsoft YaHei UI", 9.5F);
             AutoScaleDimensions = new SizeF(96F, 96F);
             AutoScaleMode = AutoScaleMode.Dpi;
             StartPosition = FormStartPosition.CenterParent;
-            ClientSize = new Size(630, 550);
-            MinimumSize = SizeFromClientSize(new Size(490, 355));
-            BackColor = Canvas;
+            SetContentSize(new Size(630, 550), new Size(490, 355));
             ForeColor = Ink;
-            MaximizeBox = false;
-            MinimizeBox = false;
-            ShowInTaskbar = false;
 
-            var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3 };
+            var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3, BackColor = Canvas };
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 76));
             layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
@@ -97,6 +92,7 @@ internal static class StartupOptionsDialog
             scroll.Controls.Add(options);
             layout.Controls.Add(scroll, 0, 1);
             layout.Controls.Add(BuildActions(), 0, 2);
+            BuildChrome();
         }
 
         private void BuildOptions(TableLayoutPanel options)
