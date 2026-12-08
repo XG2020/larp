@@ -1,5 +1,22 @@
 # larp (Community Enhanced Fork)
 
+## 1.1.13 便携版
+
+这是基于上游 v1.1.12 的个人 Windows NVIDIA 便携版源码，包含现代 PC 键位和飞行控制、键盘提示、已回移的水面与块状阴影修复，以及中文启动器。
+
+在 Windows x64 上安装 Rust、MSVC 和包含 DXC 的 Windows SDK，从仓库根目录编译运行时并打包。
+
+```powershell
+cargo build --locked --release -p larp
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\portable-launcher\Pack.ps1 -OfficialArchive 'C:\path\to\larp-v1.1.12-windows-nvidia-FULL.zip'
+```
+
+[打包脚本](tools/portable-launcher/Pack.ps1)从[上游 v1.1.12 Windows NVIDIA FULL 包](https://github.com/larpcity/larp/releases/tag/v1.1.12)读取运行库，生成 `target\dist\LarpLauncher-v1.1.13.exe`。可用 `-LauncherIcon` 和 `-GameWindowIcon` 指定本地 ICO 文件。
+
+启动时选择你自己的游戏目录。数据目录留空时，存档、设置和键位使用 `%LOCALAPPDATA%\LarpLauncher\profile`。
+
+## 上游项目说明
+
 [![CI](https://github.com/gamingwithhomie/larp/actions/workflows/ci.yml/badge.svg)](https://github.com/gamingwithhomie/larp/actions/workflows/ci.yml)
 [![Latest Release](https://img.shields.io/github/v/release/gamingwithhomie/larp?label=latest%20stable)](https://github.com/gamingwithhomie/larp/releases/latest)
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
