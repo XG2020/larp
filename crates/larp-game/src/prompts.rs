@@ -329,22 +329,20 @@ impl KeyLabels {
                         VK_RETURN => Some("Enter"),
                         key => key_label(key),
                     });
-                    let index = *control as usize;
-                    let mut primary = labels.primary[index].or_else(|| named.next());
+                    let primary = labels.primary[*control as usize].or_else(|| named.next());
+                    labels.primary[*control as usize] = primary;
                     if *control == PadControl::A
-                        && let Some(first) = primary
+                        && let Some(primary) = primary
                     {
-                        // This icon serves confirmation and gameplay. Put
-                        // Enter first when it is actually bound and retain
-                        // an alternate so it still describes gameplay.
-                        if first != "Enter" && keys.contains(&VK_RETURN) {
-                            labels.alternate_a = Some(first);
-                            primary = Some("Enter");
+                        // The same icon is used for confirmation and gameplay.
+                        // Keep the actual Enter binding visible even if the
+                        // gameplay mapping has several alternative keys.
+                        if primary != "Enter" && keys.contains(&VK_RETURN) {
+                            labels.alternate_a = Some("Enter");
                         } else if labels.alternate_a.is_none() {
-                            labels.alternate_a = named.find(|&name| name != first);
+                            labels.alternate_a = named.find(|&name| name != primary);
                         }
                     }
-                    labels.primary[index] = primary;
                 }
             }
             None => {
@@ -361,8 +359,14 @@ impl KeyLabels {
     }
 
     fn for_icon(&self, controls: &[PadControl]) -> Option<(Vec<&'static str>, Option<&'static str>)> {
-        let alternate = if controls == [PadControl::A] { self.alternate_a } else { None };
-        Some((self.for_controls(controls)?, alternate))
+        let mut keys = self.for_controls(controls)?;
+        let mut alternate = if controls == [PadControl::A] { self.alternate_a } else { None };
+        if alternate == Some("Enter") {
+            // This shared single icon serves as a confirmation hint. Keep
+            // gameplay chords on their usual primary bindings.
+            alternate = Some(std::mem::replace(&mut keys[0], "Enter"));
+        }
+        Some((keys, alternate))
     }
 }
 
@@ -1214,6 +1218,7 @@ mod tests {
         let labels = KeyLabels::from_bound(Some(&bindings));
         assert_eq!(labels.for_icon(controls(30).unwrap()), Some((vec!["Enter"], Some("Shift"))));
         assert_eq!(labels.for_icon(controls(32).unwrap()), Some((vec!["Space"], None)));
+        assert_eq!(labels.for_icon(&[PadControl::A, PadControl::X]), Some((vec!["Shift", "Space"], None)));
 
         let original = icon_movie(&known_icons());
         let characters = RefCell::new(String::new());
