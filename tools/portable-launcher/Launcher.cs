@@ -408,11 +408,18 @@ internal sealed class Launcher : NavyWindow
 
     private void BrowseFolder(TextBox target, bool allowNew, string description)
     {
+        string value = target.Text.Trim();
+        string selected;
+        if (NativeFolderPicker.TryShow(this, description, value, out selected))
+        {
+            if (selected != null) target.Text = selected;
+            return;
+        }
+
         using (var chooser = new FolderBrowserDialog {
             Description = description, ShowNewFolderButton = allowNew
         })
         {
-            string value = target.Text.Trim();
             if (Directory.Exists(value)) chooser.SelectedPath = value;
             if (chooser.ShowDialog(this) == DialogResult.OK) target.Text = chooser.SelectedPath;
         }
