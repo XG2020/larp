@@ -39,15 +39,24 @@ Stock `larp` only supported keyboard-as-gamepad buttons with no mouse input. Our
 | **Borderless Window Toggle** | **`Alt + Enter`** | — |
 
 ### Controls profiles
-`F10` → Controls starts with a **Controls profile** row. **Modern PC (default)** is the built-in layout above (the ini names follow Xbox buttons: `sprint` is A, `jump` is X, `crouch` is L3). **Classic PC** maps traditional PC action-game keys onto the title's Default pad scheme so the in-game *effects* match: `Shift` runs (L3, not A), `Space` jumps (A, not X), `Ctrl` crouches (B, not L3), `F`/`E` interact or enter (Y), `Q` takes cover (RB), `Tab` is the loadout (LB), `C` looks behind (R3), `Caps Lock` is Focus, `Mouse3`/`B` melee (X), `V`/`M` the map (View), `T` the phone, and — in a vehicle — `G` horn (L3), `Q` radio / vehicle menu (D-pad Left), `H` headlights (B), `Space` handbrake (A). Picking a preset replaces every binding (sensitivity and the other options stay); changing even one binding turns the profile into **Custom**. It is saved as `profile = modern|classic|custom` in `controls.ini`; a file without that line is Modern PC when it binds nothing, Classic PC when it holds exactly that layout, and Custom otherwise, so existing files keep working unchanged. This Classic PC mapping is for the title's **Default** control scheme (not Classic).
+Use **F10 → Controls → Controls profile** to select a preset. **Classic PC** is selected when no bindings or profile have been saved. It maps keys onto the game's Default pad scheme so `Shift` runs, `Space` jumps, `Ctrl` crouches, `F` / `E` enter or interact, `Q` takes cover and `Tab` opens the loadout. The arrow keys operate the D-pad, including `Up` to open the phone. It includes pilot-seat keys and puzzle drag. See [controls.example.ini](controls.example.ini) for the full layout. The table above lists the legacy **Modern PC** layout, which remains selectable.
 
-### Optional Vehicle Controls (off by default)
+Selecting either preset replaces its bindings and keeps settings such as sensitivity. Editing a key switches to **Custom**. Existing saved bindings and explicit Modern or Custom profiles are kept. Classic files from before the flight and puzzle options get the new actions at startup while retaining their other bindings.
+
+### Vehicle controls
 - **Keyboard driving** (`keyboard_driving = 1` in `controls.ini`, or `LARP_KEYBOARD_DRIVING=1`): in the driver's seat (not aircraft), `W` / `S` are gas / brake, `Shift` / `Ctrl` lean, and the right / left mouse buttons are `LB` / `RB`.
 - **No vehicle camera auto-center** (`vehicle_auto_center = 0`, or `LARP_VEHICLE_AUTO_CENTER=0`): in a vehicle the camera stays where you left it.
 
-- **Horn / radio / headlights** (`horn = G`, `radio_wheel = Q`, `headlights = H` in `controls.ini`; unbound by default): while driving with `keyboard_driving` on, hold to sound the horn (`LS`), send D-pad Left (radio on foot, indicator / vehicle menu at the wheel), or toggle headlights (`B`). The key's on-foot action is replaced at the wheel.
+- **Horn / radio / headlights** (`horn = G`, `radio_wheel = Q`, `headlights = H` in the Classic PC profile): while driving with `keyboard_driving` on, hold to sound the horn (`LS`), send D-pad Left (radio on foot, indicator / vehicle menu at the wheel), or toggle headlights (`B`). The key's on-foot action is replaced at the wheel.
 
-These need build 1.0.2.1 (checked at start) and change nothing when left off.
+- **Pilot-seat flight keys** work in the pilot's seat of planes and helicopters. Classic PC uses **W/S** for throttle or climb and descend, **A/D** for yaw, **Num8/Num5** for pitch down/up, **Num4/Num6** for roll, **Space** for fire and **G** for landing gear. **Num+ / Num-** also control throttle. Enable NumLock for the numpad keys. A key used for flight also takes precedence over the usual trigger and I/J/K/L camera input while piloting. You can rebind these actions in F10 or with the `flight_*` entries in `controls.ini`. Set `flight_mouse = 1` (or `LARP_FLIGHT_MOUSE=1`) to fly pitch and roll with the mouse from the pilot's seat.
+
+Vehicle seat detection requires build 1.0.2.1. Restart after switching from an unbound flight layout if seat detection was unavailable when the game started.
+
+### Puzzle drag (swipe / drag / turn minigames)
+Mouse movement normally feeds the right stick as a *speed* (it springs back to the center about 40 ms after the mouse stops) or, with `LARP_MOUSE_CAMERA=direct`, the camera only; the move keys give the left stick eight full-length directions. Minigames that want a stick *held* at an angle, pushed part-way, or turned round smoothly are hard that way.
+
+`left_stick_drag` / `right_stick_drag` (**Classic PC** defaults to `Mouse4` / `Mouse5`, the side buttons): hold the key and move the mouse; that stick follows the mouse like a thumb on the stick, stays where you leave it while the key is held, and recenters on release. Circling the mouse turns the stick round its rim. The camera pauses while a drag key is held. `stick_drag_range` (mouse counts from center to a full stick, default 400; `LARP_STICK_DRAG_RANGE`) sets how far to move. A side button bound to a drag no longer presses `LB` / `RB` (Tab / Q still do in the Classic PC profile).
 
 ### Customizing Keybinds & Sensitivity (`controls.ini`)
 `controls.ini` is **optional** (defaults work automatically without creating it). To customize bindings or sensitivity:
