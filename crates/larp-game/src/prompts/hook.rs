@@ -3,21 +3,20 @@
 //! The UI runtime asks one title function, through a pointer, for the address
 //! of every movie it loads. [`install`] puts [`movie_address`] in that
 //! pointer. The streaming store hands a movie over as an address in memory;
-//! when that movie is the icon movie, a redrawn copy is kept. A movie that
-//! later loads the icon movie by name is answered with the copy's address;
-//! one that asks while the copy is still being drawn gets the original.
-//! Nothing else about a request changes.
+//! when that movie is the icon movie, its original bytes are kept. A movie
+//! that later loads it by name gets a copy drawn for the current key labels.
+//! The title can keep reading previously served copies until it exits.
 
 use std::cell::OnceCell;
 use std::ffi::{CString, c_char, c_void};
 use std::mem::offset_of;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use larp_formats::gfx;
 use larp_loader::{LoadedImage, SlotError};
 
-use super::{HookOffsets, Refusal, Style, font::Fonts};
+use super::{HookOffsets, KeyLabels, Refusal, Style, font::Fonts, read_icons};
 
 /// The size of the buffer a string's text is read into: text of 511 bytes
 /// and its NUL at most.
@@ -25,8 +24,12 @@ const TEXT_BUFFER_BYTES: usize = 512;
 /// The largest movie copied: the icon movie is 28 KB (Series 1.0.2.1), and
 /// a larger one costs a copy and a parse on the loading thread for nothing.
 const LARGEST_MOVIE_BYTES: usize = 256 << 10;
-/// The most distinct icon movies redrawn in one run; the title has one.
-const MOST_DRAWN: usize = 8;
+/// The most distinct icon movies kept in one run; the title has one.
+const MOST_MOVIES: usize = 8;
+/// The title retains the data addresses, so bound both the number and total
+/// size of copies drawn for different bindings.
+const MOST_VERSIONS: usize = 128;
+const MOST_DRAWN_BYTES: usize = 16 << 20;
 /// The most places in the store remembered at once; the oldest go first.
 const MOST_STORED: usize = 64;
 /// A UI runtime string is a pointer to a block, with flags in these bits
@@ -99,6 +102,7 @@ enum Warning {
     Unreadable,
     NothingDrawn,
     TooManyMovies,
+    TooManyVersions,
 }
 
 static WARNED: AtomicU8 = AtomicU8::new(0);
@@ -113,25 +117,27 @@ fn warn_once(warning: Warning) {
     }
 }
 
-/// A movie the store handed over and our redrawn copy of it.
+/// One result for an original movie and a set of visible binding labels.
 struct Drawn {
-    original: Box<[u8]>,
-    redrawn: &'static [u8],
+    original: Arc<[u8]>,
+    labels: KeyLabels,
+    redrawn: Option<&'static [u8]>,
 }
 
-/// Where the store keeps a movie we have a redrawn copy of.
+/// Where the store keeps the original movie.
 struct Stored {
     tag: String,
     address: usize,
     len: usize,
-    redrawn: &'static [u8],
+    original: Arc<[u8]>,
 }
 
-/// The redrawn movies, one per distinct original; icon movies that could
-/// not be redrawn; and where the store keeps each original. A redrawn movie
-/// is never freed: the title may read it for as long as it runs.
+/// Recognized originals, redraw results, and where the store keeps the
+/// originals. Published bytes stay readable for the duration of the title.
 struct Kept {
+    originals: Vec<Arc<[u8]>>,
     drawn: Vec<Drawn>,
+    drawn_bytes: usize,
     refused: Vec<Box<[u8]>>,
     stored: Vec<Stored>,
 }
@@ -139,7 +145,9 @@ struct Kept {
 /// Held only to look up or change an entry: never across a call into the
 /// title, a redraw or a log line.
 static KEPT: Mutex<Kept> = Mutex::new(Kept {
+    originals: Vec::new(),
     drawn: Vec::new(),
+    drawn_bytes: 0,
     refused: Vec::new(),
     stored: Vec::new(),
 });
@@ -305,69 +313,94 @@ unsafe fn copy_of(memory: &InMemory) -> Option<Box<[u8]>> {
     Some(copy.into_boxed_slice())
 }
 
-/// The redrawn copy of `original`, drawn once for each distinct original.
-/// `None` when it is not the icon movie or cannot be drawn; an icon movie
-/// that cannot be drawn is remembered, and not tried again.
-fn redrawn(original: Box<[u8]>) -> Option<&'static [u8]> {
+fn recognize(original: Box<[u8]>) -> Option<Arc<[u8]>> {
+    let existing = |kept: &Kept| {
+        kept.originals.iter().find(|movie| movie.as_ref() == original.as_ref()).cloned()
+    };
+    {
+        let kept = kept();
+        if let Some(movie) = existing(&kept) {
+            return Some(movie);
+        }
+        if kept.refused.contains(&original) {
+            return None;
+        }
+    }
+    if let Err(reason) = read_icons(&original) {
+        if reason != Refusal::NotIconMovie {
+            let mut kept = kept();
+            if kept.refused.len() < MOST_MOVIES && !kept.refused.contains(&original) {
+                kept.refused.push(original);
+            }
+            drop(kept);
+            warn_once(Warning::Unreadable);
+        }
+        return None;
+    }
+    let mut kept = kept();
+    if let Some(movie) = existing(&kept) {
+        return Some(movie);
+    }
+    if kept.originals.len() == MOST_MOVIES {
+        drop(kept);
+        warn_once(Warning::TooManyMovies);
+        return None;
+    }
+    let original: Arc<[u8]> = original.into();
+    kept.originals.push(Arc::clone(&original));
+    Some(original)
+}
+
+fn redrawn(original: Arc<[u8]>, style: Style) -> Option<&'static [u8]> {
+    let labels = style.labels();
     let drawn_before = |kept: &Kept| {
         kept.drawn
             .iter()
-            .find(|drawn| drawn.original == original)
+            .find(|drawn| Arc::ptr_eq(&drawn.original, &original) && drawn.labels == labels)
             .map(|drawn| drawn.redrawn)
     };
     {
         let kept = kept();
         if let Some(redrawn) = drawn_before(&kept) {
-            return Some(redrawn);
+            return redrawn;
         }
-        if kept.refused.contains(&original) {
-            return None;
-        }
-        if kept.drawn.len() >= MOST_DRAWN {
+        if kept.drawn.len() >= MOST_VERSIONS {
             drop(kept);
-            warn_once(Warning::TooManyMovies);
+            warn_once(Warning::TooManyVersions);
             return None;
         }
     }
+
     let fonts = OnceCell::new();
     let glyph = |character| fonts.get_or_init(Fonts::open).glyph(character);
-    let style = STYLE.get().copied().unwrap_or(Style::KeyCaps);
-    let warning = match style.redraw(&original, &glyph) {
-        Ok(drawn) => {
-            let drawn = drawn.into_boxed_slice();
-            let mut kept = kept();
-            if let Some(redrawn) = drawn_before(&kept) {
-                return Some(redrawn);
-            }
-            let redrawn: &'static [u8] = Box::leak(drawn);
-            kept.drawn.push(Drawn { original, redrawn });
-            drop(kept);
-            match style {
-                Style::KeyCaps => tracing::info!(
-                    bytes = redrawn.len(),
-                    "prompts: key caps drawn into the icon movie"
-                ),
-                Style::PlayStation => tracing::info!(
-                    bytes = redrawn.len(),
-                    "prompts: PlayStation symbols drawn into the icon movie"
-                ),
-            }
-            return Some(redrawn);
-        }
-        Err(Refusal::NotIconMovie) => return None,
-        Err(Refusal::Unreadable) => Warning::Unreadable,
-        Err(Refusal::NothingDrawn) => Warning::NothingDrawn,
-    };
+    let drawn = style.redraw(&original, &labels, &glyph);
     let mut kept = kept();
-    if kept.refused.len() < MOST_DRAWN && !kept.refused.contains(&original) {
-        kept.refused.push(original);
+    if let Some(redrawn) = drawn_before(&kept) {
+        return redrawn;
     }
+    let bytes = drawn.as_ref().map_or(0, Vec::len);
+    if kept.drawn.len() >= MOST_VERSIONS || bytes > MOST_DRAWN_BYTES - kept.drawn_bytes {
+        drop(kept);
+        warn_once(Warning::TooManyVersions);
+        return None;
+    }
+    let (redrawn, warning): (Option<&'static [u8]>, _) = match drawn {
+        Ok(movie) => (Some(Box::leak(movie.into_boxed_slice())), None),
+        Err(Refusal::NothingDrawn) => (None, Some(Warning::NothingDrawn)),
+        Err(Refusal::Unreadable | Refusal::NotIconMovie) => (None, Some(Warning::Unreadable)),
+    };
+    kept.drawn_bytes += bytes;
+    kept.drawn.push(Drawn { original, labels, redrawn });
     drop(kept);
-    warn_once(warning);
-    None
+    if let Some(movie) = redrawn {
+        tracing::info!(?style, bytes = movie.len(), "prompts: icon movie redrawn");
+    } else if let Some(warning) = warning {
+        warn_once(warning);
+    }
+    redrawn
 }
 
-/// Keeps a redrawn copy of the movie at `memory` when it is the icon movie,
+/// Keeps the original movie at `memory` when it is the icon movie,
 /// and forgets what the store kept under its tag before.
 ///
 /// # Safety
@@ -375,10 +408,10 @@ fn redrawn(original: Box<[u8]>) -> Option<&'static [u8]> {
 /// `memory` names bytes the title holds readable for this call.
 unsafe fn keep(memory: &InMemory) {
     // SAFETY: forwarded from the caller.
-    let redrawn = unsafe { copy_of(memory) }.and_then(redrawn);
+    let original = unsafe { copy_of(memory) }.and_then(recognize);
     let mut kept = kept();
     kept.stored.retain(|stored| stored.tag != memory.tag);
-    let Some(redrawn) = redrawn else {
+    let Some(original) = original else {
         return;
     };
     if kept.stored.len() >= MOST_STORED {
@@ -388,24 +421,25 @@ unsafe fn keep(memory: &InMemory) {
         tag: memory.tag.to_owned(),
         address: memory.address,
         len: memory.len,
-        redrawn,
+        original,
     });
 }
 
-/// The redrawn copy of the movie the store keeps at `memory`.
-fn served(memory: &InMemory) -> Option<&'static [u8]> {
+/// The original movie the store keeps at `memory`.
+fn stored_original(memory: &InMemory) -> Option<Arc<[u8]>> {
     kept()
         .stored
         .iter()
         .find(|stored| {
             stored.tag == memory.tag && stored.address == memory.address && stored.len == memory.len
         })
-        .map(|stored| stored.redrawn)
+        .map(|stored| Arc::clone(&stored.original))
 }
 
 /// Answers a movie that loads the icon movie by name with our copy.
 fn serve(title: &Title, out: *mut UiString, name: UiString, memory: &InMemory) {
-    let Some(movie) = served(memory) else {
+    let style = STYLE.get().copied().unwrap_or(Style::KeyCaps);
+    let Some(movie) = stored_original(memory).and_then(|original| redrawn(original, style)) else {
         return;
     };
     // SAFETY: the name in the caller's record, owned by the caller.
@@ -418,7 +452,7 @@ fn serve(title: &Title, out: *mut UiString, name: UiString, memory: &InMemory) {
     // way the title's function has just assigned it; the text is copied.
     unsafe { (title.assign_string)(out, text.as_ptr()) };
     if !SERVED.swap(true, Ordering::Relaxed) {
-        match STYLE.get().copied().unwrap_or(Style::KeyCaps) {
+        match style {
             Style::KeyCaps => {
                 tracing::info!("prompts: the title loads the icon movie with key caps");
             }
@@ -433,8 +467,8 @@ fn serve(title: &Title, out: *mut UiString, name: UiString, memory: &InMemory) {
 /// replaced by our copy's.
 ///
 /// The UI runtime calls it from any thread that loads a movie. It takes the
-/// [`KEPT`] lock to look up or change an entry, and redraws a movie the
-/// store hands over outside it.
+/// [`KEPT`] lock to look up or change an entry, and prepares each version
+/// outside that lock.
 extern "system" fn movie_address(this: *mut c_void, out: *mut UiString, location: *const Location) {
     let Some(title) = TITLE.get() else {
         return;
@@ -469,7 +503,11 @@ extern "system" fn movie_address(this: *mut c_void, out: *mut UiString, location
 mod tests {
     use std::ffi::{CStr, c_char, c_void};
     use std::sync::Mutex;
+    use std::sync::atomic::{AtomicU8, Ordering};
 
+    use larp_core::pad::PadControl;
+
+    use super::super::{BoundKeys, use_bound_key_source};
     use super::super::fixtures::{icon_movie, known_icons};
     use super::{
         InMemory, LARGEST_MOVIE_BYTES, Location, Request, TEXT_BUFFER_BYTES, TITLE, Title,
@@ -627,8 +665,18 @@ mod tests {
         )
     }
 
+    static REBOUND_A: AtomicU8 = AtomicU8::new(0);
+
+    fn current_bindings() -> Option<BoundKeys> {
+        match REBOUND_A.load(Ordering::Relaxed) {
+            0 => None,
+            0xFF => Some(vec![]),
+            key => Some(vec![(PadControl::A, vec![key])]),
+        }
+    }
+
     #[test]
-    fn a_movie_loaded_by_name_is_answered_with_the_redrawn_copy_of_what_the_store_holds() {
+    fn loading_the_icon_movie_by_name_uses_current_bindings_and_reuses_matching_copies() {
         assert!(
             TITLE
                 .set(Title {
@@ -637,6 +685,7 @@ mod tests {
                 })
                 .is_ok()
         );
+        assert!(use_bound_key_source(current_bindings));
         let name = block(b"our.movie");
         let icons = icon_movie(&known_icons());
         let again = icons.clone();
@@ -658,6 +707,25 @@ mod tests {
         // The same movie under another tag shares the copy.
         assert_eq!(ask(0, &name, &two), [""; 0]);
         assert_eq!(ask(3, &name, &two), served);
+
+        // Rebinding changes the copy served on the next lookup even when
+        // the streaming store has not handed over a new copy of the original.
+        REBOUND_A.store(0x69, Ordering::Relaxed);
+        let rebound = ask(3, &name, &one);
+        assert_eq!(rebound.len(), 1);
+        assert_ne!(InMemory::parse(&rebound[0]).unwrap().address, ours.address);
+        assert_eq!(ask(3, &name, &two), rebound);
+
+        // A snapshot with no drawable keys does not keep serving stale
+        // keycaps or rule out future useful snapshots of this movie.
+        REBOUND_A.store(0xFF, Ordering::Relaxed);
+        assert!(ask(3, &name, &one).is_empty());
+        REBOUND_A.store(b'G', Ordering::Relaxed);
+        let assigned_again = ask(3, &name, &one);
+        assert_eq!(assigned_again.len(), 1);
+        assert_ne!(assigned_again, rebound);
+        REBOUND_A.store(0, Ordering::Relaxed);
+        assert_eq!(ask(3, &name, &one), served);
 
         // The tag at another address is not the movie the copy was made of.
         let moved = in_memory(&again, "tag-one");

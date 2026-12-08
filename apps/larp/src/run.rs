@@ -159,15 +159,13 @@ pub fn run(
                 larp_game::prompts::Style::PlayStation => "PlayStation symbols",
                 larp_game::prompts::Style::KeyCaps => "Keyboard key caps",
             };
-            
-            if style == larp_game::prompts::Style::KeyCaps
-                && larp_hle::modules::gameinput::mouse::mnk_enabled()
-            {
-                larp_game::prompts::use_bound_keys(
-                    larp_hle::modules::gameinput::mouse::bound_keys(),
-                );
+            if style == larp_game::prompts::Style::KeyCaps {
+                use larp_hle::modules::gameinput::mouse;
+                larp_game::prompts::use_bound_key_source(|| {
+                    mouse::mnk_enabled().then(mouse::bound_keys)
+                });
             }
-            
+
             if let Some(b) = build {
                 match unsafe { larp_game::prompts::hook::install(&image, b.key_prompts, style) } {
                     Ok(()) => println!("prompts        {label}: hook placed"),

@@ -7,8 +7,9 @@
 //! gamepad binds to the icon's control. [`playstation`] redraws the letters
 //! of the buttons as a PlayStation pad's symbols. [`hook`] hands the redrawn
 //! movie to the title. The movie is recognised by its structure, and nothing
-//! of it is kept here. Prompts do not follow rebinding or a device change,
-//! and the title's animated prompts keep their own pictures.
+//! of it is kept here. Each load uses the current bindings. An icon movie
+//! the title has already loaded stays as it was until the title loads it
+//! again. Animated prompts keep their own pictures.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
@@ -45,11 +46,20 @@ impl Style {
     pub(crate) fn redraw(
         self,
         movie: &[u8],
+        labels: &KeyLabels,
         glyph: &dyn Fn(char) -> Option<Glyph>,
     ) -> Result<Vec<u8>, Refusal> {
         match self {
-            Self::KeyCaps => key_caps(movie, glyph),
+            Self::KeyCaps => key_caps_with_labels(movie, labels, glyph),
             Self::PlayStation => playstation::playstation(movie, glyph),
+        }
+    }
+
+    #[cfg_attr(not(windows), expect(dead_code, reason = "only the Windows hook selects a prompt movie"))]
+    fn labels(self) -> KeyLabels {
+        match self {
+            Self::KeyCaps => KeyLabels::current(),
+            Self::PlayStation => KeyLabels::EMPTY,
         }
     }
 }
@@ -182,9 +192,9 @@ fn key_label(virtual_key: u8) -> Option<&'static str> {
         VK_BACK => "\u{232B}",
         VK_TAB => "Tab",
         VK_RETURN => "\u{21B5}",
-        0x10 | 0xA0 | 0xA1 => "Shift",
-        0x11 | 0xA2 | 0xA3 => "Ctrl",
-        0x12 | 0xA4 | 0xA5 => "Alt",
+        0x10 => "Shift",
+        0x11 => "Ctrl",
+        0x12 => "Alt",
         0x14 => "Caps",
         VK_ESCAPE => "Esc",
         0x20 => "Space",
@@ -198,6 +208,16 @@ fn key_label(virtual_key: u8) -> Option<&'static str> {
         VK_DOWN => "\u{2193}",
         0x2D => "Ins",
         0x2E => "Del",
+        0x60..=0x69 => {
+            const NUMPAD: [&str; 10] = ["Num0", "Num1", "Num2", "Num3", "Num4",
+                "Num5", "Num6", "Num7", "Num8", "Num9"];
+            NUMPAD[usize::from(virtual_key - 0x60)]
+        }
+        0x6A => "Num*",
+        0x6B => "Num+",
+        0x6D => "Num-",
+        0x6E => "Num.",
+        0x6F => "Num/",
         0x70 => "F1",
         0x71 => "F2",
         0x72 => "F3",
@@ -210,6 +230,23 @@ fn key_label(virtual_key: u8) -> Option<&'static str> {
         0x79 => "F10",
         0x7A => "F11",
         0x7B => "F12",
+        0xA0 => "LShift",
+        0xA1 => "RShift",
+        0xA2 => "LCtrl",
+        0xA3 => "RCtrl",
+        0xA4 => "LAlt",
+        0xA5 => "RAlt",
+        0xBA => ";",
+        0xBB => "=",
+        0xBC => ",",
+        0xBD => "-",
+        0xBE => ".",
+        0xBF => "/",
+        0xC0 => "`",
+        0xDB => "[",
+        0xDC => "\\",
+        0xDD => "]",
+        0xDE => "'",
         b'0'..=b'9' => {
             let at = usize::from(virtual_key - b'0');
             DIGITS.get(at..=at)?
@@ -235,40 +272,81 @@ pub fn use_printed_letters(printed: [u8; 26]) -> bool {
     PRINTED.set(printed).is_ok()
 }
 
-/// The keys F1's MOUSE AND KEYBOARD binds to each control (`bindings.ini`),
-/// when it is on: the prompts show those in place of the stand-in pad's.
-static BOUND_KEYS: OnceLock<Vec<(PadControl, Vec<u8>)>> = OnceLock::new();
+/// Virtual keys bound to each control, first choice first.
+pub type BoundKeys = Vec<(PadControl, Vec<u8>)>;
+
+enum KeySource {
+    Fixed(BoundKeys),
+    Current(fn() -> Option<BoundKeys>),
+}
+
+static KEY_SOURCE: OnceLock<KeySource> = OnceLock::new();
 
 /// Has the prompts show `keys` (each control's keys, first choice first)
 /// instead of the stand-in pad's. Called before the hook is placed; `false`
 /// when keys were given already. A control that none of its keys can name
 /// (bound to the mouse wheel, or not at all: the right stick is the mouse)
 /// keeps its gamepad picture.
-pub fn use_bound_keys(keys: Vec<(PadControl, Vec<u8>)>) -> bool {
-    BOUND_KEYS.set(keys).is_ok()
+pub fn use_bound_keys(keys: BoundKeys) -> bool {
+    KEY_SOURCE.set(KeySource::Fixed(keys)).is_ok()
 }
 
+/// Reads the active bindings when the title loads its icon movie.
+/// `None` chooses the stand-in pad's keys. `Some` with an empty list
+/// leaves the game's controller pictures in place.
+pub fn use_bound_key_source(source: fn() -> Option<BoundKeys>) -> bool {
+    KEY_SOURCE.set(KeySource::Current(source)).is_ok()
+}
+
+/// The labels rendered into an icon movie. Only visible label changes
+/// require a new copy of that movie.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct KeyLabels([Option<&'static str>; PadControl::ALL.len()]);
+
+impl KeyLabels {
+    const EMPTY: Self = Self([None; PadControl::ALL.len()]);
+
+    fn current() -> Self {
+        match KEY_SOURCE.get() {
+            Some(KeySource::Fixed(keys)) => Self::from_bound(Some(keys)),
+            Some(KeySource::Current(source)) => Self::from_bound(source().as_deref()),
+            None => Self::from_bound(None),
+        }
+    }
+
+    fn from_bound(bound: Option<&[(PadControl, Vec<u8>)]>) -> Self {
+        let mut labels = Self::EMPTY;
+        match bound {
+            Some(bound) => {
+                for (control, keys) in bound {
+                    let label = &mut labels.0[*control as usize];
+                    if label.is_none() {
+                        *label = keys.iter().find_map(|&key| key_label(key));
+                    }
+                }
+            }
+            None => {
+                for &control in PadControl::ALL {
+                    labels.0[control as usize] = key_label(fallback_key(control));
+                }
+            }
+        }
+        labels
+    }
+
+    fn for_controls(&self, controls: &[PadControl]) -> Option<Vec<&'static str>> {
+        controls.iter().map(|&control| self.0[control as usize]).collect()
+    }
+}
+
+#[cfg(test)]
 fn input_labels(controls: &[PadControl]) -> Option<Vec<&'static str>> {
-    labels_for(BOUND_KEYS.get().map(Vec::as_slice), controls)
+    labels_for(None, controls)
 }
 
-/// [`input_labels`] with the bound keys given: with them, a control shows
-/// the first of its keys that has a label; without, the stand-in pad's key.
-fn labels_for(
-    bound: Option<&[(PadControl, Vec<u8>)]>,
-    controls: &[PadControl],
-) -> Option<Vec<&'static str>> {
-    controls
-        .iter()
-        .map(|&control| match bound {
-            Some(bound) => bound
-                .iter()
-                .filter(|(bound_to, _)| *bound_to == control)
-                .flat_map(|(_, keys)| keys)
-                .find_map(|&key| key_label(key)),
-            None => key_label(fallback_key(control)),
-        })
-        .collect()
+#[cfg(test)]
+fn labels_for(bound: Option<&[(PadControl, Vec<u8>)]>, controls: &[PadControl]) -> Option<Vec<&'static str>> {
+    KeyLabels::from_bound(bound).for_controls(controls)
 }
 
 /// The key cap: a rounded square, clockwise.
@@ -494,12 +572,9 @@ fn read_icons(movie: &[u8]) -> Result<Icons<'_>, Refusal> {
 
 /// `movie` with each known icon drawn as a key cap, labelled with `glyph`'s
 /// outlines.
-#[cfg_attr(
-    not(any(windows, test)),
-    expect(dead_code, reason = "only the Windows hook draws key caps")
-)]
-pub(crate) fn key_caps(
+fn key_caps_with_labels(
     movie: &[u8],
+    labels: &KeyLabels,
     glyph: &dyn Fn(char) -> Option<Glyph>,
 ) -> Result<Vec<u8>, Refusal> {
     let Icons { movie, icons } = read_icons(movie)?;
@@ -508,7 +583,7 @@ pub(crate) fn key_caps(
     let mut glyphs: HashMap<char, Glyph> = HashMap::new();
     for character in icons
         .iter()
-        .filter_map(|&(number, _)| input_labels(controls(number)?))
+        .filter_map(|&(number, _)| labels.for_controls(controls(number)?))
         .flatten()
         .flat_map(str::chars)
     {
@@ -525,7 +600,7 @@ pub(crate) fn key_caps(
         let [back, front, rest @ ..] = shapes.as_slice() else {
             continue;
         };
-        let Some(keys) = controls(*number).and_then(input_labels) else {
+        let Some(keys) = controls(*number).and_then(|controls| labels.for_controls(controls)) else {
             continue;
         };
         let Some(label) = label(&keys, &glyphs).and_then(|label| gfx::shape(*front, BLACK, &label))
@@ -544,6 +619,11 @@ pub(crate) fn key_caps(
         return Err(Refusal::NothingDrawn);
     }
     movie.replace_shapes(&bodies).ok_or(Refusal::Unreadable)
+}
+
+#[cfg(test)]
+fn key_caps(movie: &[u8], glyph: &dyn Fn(char) -> Option<Glyph>) -> Result<Vec<u8>, Refusal> {
+    key_caps_with_labels(movie, &KeyLabels::from_bound(None), glyph)
 }
 
 /// Hand-built movies for the tests of this module and of [`hook`].
@@ -1048,6 +1128,23 @@ mod tests {
         assert_eq!(key_label(b'Q'), Some("Q"));
         assert_eq!(key_label(0x70), Some("F1"));
         assert_eq!(key_label(0xFF), None);
+    }
+
+    #[test]
+    fn rebound_keycaps_name_numpad_punctuation_and_side_specific_modifiers() {
+        use super::labels_for;
+
+        let bound = [
+            (PadControl::A, vec![0xFF, 0x69]),
+            (PadControl::B, vec![0xBB, b'G']),
+            (PadControl::X, vec![0xA3]),
+            (PadControl::Y, vec![]),
+        ];
+        assert_eq!(
+            labels_for(Some(&bound), &[PadControl::A, PadControl::B, PadControl::X]),
+            Some(vec!["Num9", "=", "RCtrl"]),
+        );
+        assert_eq!(labels_for(Some(&bound), &[PadControl::Y]), None);
     }
 
     #[test]
