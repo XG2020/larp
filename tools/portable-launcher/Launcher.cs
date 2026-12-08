@@ -29,7 +29,6 @@ internal sealed class Launcher : NavyWindow
     private static readonly Color NavText = Color.FromArgb(217, 230, 247);
     private static readonly Color Highlight = Color.FromArgb(37, 83, 190);
     private static readonly Color Pale = Color.FromArgb(231, 239, 252);
-    private static readonly Color Border = Color.FromArgb(225, 232, 242);
     private static readonly string[] Titles = { "启动游戏", "启动器设置", "使用说明" };
     private static readonly string[] Subtitles = {
         "选择游戏目录和主机模式。",
@@ -40,6 +39,7 @@ internal sealed class Launcher : NavyWindow
     private readonly string launcherHome;
     private readonly string defaultStateDirectory;
     private readonly LauncherPreferences preferences;
+    private readonly Icon executableIcon;
     private string stateDirectory;
 
     private readonly Panel[] pages = new Panel[3];
@@ -58,7 +58,6 @@ internal sealed class Launcher : NavyWindow
     private string optionsDirectory;
     private Button seriesS;
     private Button seriesX;
-    private Button resetClose;
     private NotifyIcon tray;
     private ContextMenuStrip trayMenu;
     private int activePage;
@@ -83,7 +82,8 @@ internal sealed class Launcher : NavyWindow
         }
 
         Text = LauncherBranding.Title;
-        Icon = SystemIcons.Application;
+        executableIcon = ReadExecutableIcon();
+        Icon = executableIcon ?? SystemIcons.Application;
         StartPosition = FormStartPosition.CenterScreen;
         Font = new Font(FontFamilyName, 9.5F);
         AutoScaleMode = AutoScaleMode.Font;
@@ -97,6 +97,14 @@ internal sealed class Launcher : NavyWindow
         RefreshSettings();
         SelectPage(0);
         SetStatus(String.IsNullOrEmpty(gameFolder.Text) ? "请选择游戏目录后启动。" : "就绪");
+    }
+
+    private static Icon ReadExecutableIcon()
+    {
+        try { return System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath); }
+        catch (ArgumentException) { return null; }
+        catch (IOException) { return null; }
+        catch (System.Runtime.InteropServices.ExternalException) { return null; }
     }
 
     private void BuildLayout()
@@ -123,7 +131,7 @@ internal sealed class Launcher : NavyWindow
         for (int index = 0; index < nav.Length; index++)
         {
             int page = index;
-            Button button = Action(nav[index], Sidebar, NavText);
+            Button button = LauncherButtons.Create(nav[index], Sidebar, NavText);
             button.Margin = new Padding(0, 0, 0, 5);
             button.Padding = new Padding(10, 0, 0, 0);
             button.TextAlign = ContentAlignment.MiddleLeft;
@@ -131,7 +139,7 @@ internal sealed class Launcher : NavyWindow
             navButtons[index] = button;
             menu.Controls.Add(button, 0, index + 3);
         }
-        Button logs = Action("打开日志", Color.FromArgb(37, 54, 80), NavText);
+        Button logs = LauncherButtons.Create("打开日志", Color.FromArgb(37, 54, 80), NavText);
         logs.Click += delegate { OpenLogs(); };
         menu.Controls.Add(logs, 0, 7);
         frame.Controls.Add(menu, 0, 0);
@@ -167,7 +175,7 @@ internal sealed class Launcher : NavyWindow
         folder.Controls.Add(LabelText("游戏目录", 10, FontStyle.Bold), 0, 0);
         gameFolder = PathField();
         gameFolder.AccessibleName = "游戏目录";
-        Button choose = Action("浏览…", Pale, Highlight);
+        Button choose = LauncherButtons.Create("浏览…", Pale, Highlight);
         choose.Click += delegate { BrowseFolder(gameFolder, false, "选择包含游戏程序的目录。"); };
         folder.Controls.Add(FieldRow(gameFolder, choose), 0, 1);
         content.Controls.Add(folder, 0, 0);
@@ -198,7 +206,7 @@ internal sealed class Launcher : NavyWindow
         summary.ForeColor = Muted;
         card.Controls.Add(title, 0, 0);
         card.Controls.Add(summary, 0, 1);
-        launch = Action(useSeriesS ? "启动 Series S" : "启动 Series X", useSeriesS ? Highlight : Pale,
+        launch = LauncherButtons.Create(useSeriesS ? "启动 Series S" : "启动 Series X", useSeriesS ? Highlight : Pale,
             useSeriesS ? Color.White : Highlight);
         launch.Font = new Font(FontFamilyName, 11F, FontStyle.Bold);
         launch.Click += async delegate { await LaunchAsync(useSeriesS); };
@@ -208,12 +216,12 @@ internal sealed class Launcher : NavyWindow
 
     private Control BuildSettings()
     {
-        var content = Grid(1, 127, 10, 103, 10, 82, 12, 38);
+        var content = Grid(1, 127, 8, 100, 8, 94, 8, 39);
         var data = Card(21, 32, 21, 27);
         data.Controls.Add(LabelText("数据目录", 11, FontStyle.Bold), 0, 0);
         customDataFolder = PathField();
         customDataFolder.AccessibleName = "自定义数据目录";
-        Button choose = Action("浏览…", Pale, Highlight);
+        Button choose = LauncherButtons.Create("浏览…", Pale, Highlight);
         choose.Click += delegate {
             BrowseFolder(customDataFolder, true, "选择存档、设置和日志所在的目录。");
             PreviewLaunchOptions();
@@ -229,7 +237,7 @@ internal sealed class Launcher : NavyWindow
         currentData = LabelText("", 9);
         currentData.ForeColor = Muted;
         currentData.AutoEllipsis = true;
-        Button open = Action("打开数据目录", Pale, Highlight);
+        Button open = LauncherButtons.Create("打开数据目录", Pale, Highlight);
         open.Margin = new Padding(8, 0, 0, 0);
         open.Click += delegate { OpenFolder(stateDirectory, "启动游戏后将在此保存数据。"); };
         current.Controls.Add(currentData, 0, 0);
@@ -265,7 +273,7 @@ internal sealed class Launcher : NavyWindow
         performance.Controls.Add(limits, 0, 1);
         content.Controls.Add(performance, 0, 2);
 
-        var behavior = Card(27, 31);
+        var behavior = Card(27, 43);
         intro = new CheckBox {
             Text = "播放游戏开场动画", Dock = DockStyle.Fill, Margin = Padding.Empty,
             ForeColor = Ink
@@ -273,12 +281,20 @@ internal sealed class Launcher : NavyWindow
         behavior.Controls.Add(intro, 0, 0);
         var closeRow = Grid(2);
         closeRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        closeRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 153));
+        closeRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         closeStatus = LabelText("", 10);
         closeRow.Controls.Add(closeStatus, 0, 0);
-        resetClose = Action("恢复关闭时询问", Pale, Highlight);
-        resetClose.Margin = new Padding(0, 3, 0, 3);
-        resetClose.Click += delegate { SaveCloseAction(CloseAction.Ask); };
+        Button resetClose = LauncherButtons.Create("恢复关闭时询问", Pale, Highlight, "RestoreClosePrompt");
+        resetClose.AutoSize = true;
+        resetClose.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        resetClose.Margin = new Padding(12, 3, 0, 3);
+        resetClose.Padding = new Padding(13, 0, 13, 0);
+        resetClose.Click += delegate {
+            if (preferences.CloseWindow == CloseAction.Ask)
+                SetStatus("关闭窗口时会询问处理方式。");
+            else
+                SaveCloseAction(CloseAction.Ask);
+        };
         closeRow.Controls.Add(resetClose, 1, 0);
         behavior.Controls.Add(closeRow, 0, 1);
         content.Controls.Add(behavior, 0, 4);
@@ -287,13 +303,13 @@ internal sealed class Launcher : NavyWindow
         saveRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 164));
         saveRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         saveRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 132));
-        Button advanced = Action("高级启动设置…", Pale, Highlight);
+        Button advanced = LauncherButtons.Create("高级启动设置…", Pale, Highlight);
         advanced.Click += delegate {
             try { StartupOptionsDialog.ShowFor(this, stateDirectory); }
             catch (Exception error) { ShowError("无法打开高级启动设置", error.Message); }
         };
         saveRow.Controls.Add(advanced, 0, 0);
-        Button save = Action("保存设置", Highlight, Color.White);
+        Button save = LauncherButtons.Create("保存设置", Highlight, Color.White);
         save.Click += delegate { SaveSettings(); };
         saveRow.Controls.Add(save, 2, 0);
         content.Controls.Add(saveRow, 0, 6);
@@ -351,8 +367,8 @@ internal sealed class Launcher : NavyWindow
         for (int index = 0; index < pages.Length; index++)
         {
             pages[index].Visible = index == page;
-            navButtons[index].BackColor = index == page ? Highlight : Sidebar;
-            navButtons[index].ForeColor = index == page ? Color.White : NavText;
+            LauncherButtons.SetColors(navButtons[index], index == page ? Highlight : Sidebar,
+                index == page ? Color.White : NavText);
         }
         pages[page].BringToFront();
         pageTitle.Text = Titles[page];
@@ -472,7 +488,6 @@ internal sealed class Launcher : NavyWindow
     {
         closeStatus.Text = preferences.CloseWindow == CloseAction.Hide ? "关闭窗口时隐藏到托盘"
             : preferences.CloseWindow == CloseAction.Exit ? "关闭窗口时退出启动器" : "关闭窗口时询问";
-        resetClose.Enabled = preferences.CloseWindow != CloseAction.Ask;
     }
 
     private void SaveCloseAction(CloseAction action)
@@ -483,7 +498,7 @@ internal sealed class Launcher : NavyWindow
             preferences.CloseWindow = action;
             preferences.Save();
             RefreshCloseStatus();
-            SetStatus("关闭窗口的行为已保存。");
+            SetStatus(action == CloseAction.Ask ? "已恢复为关闭窗口时询问。" : "关闭窗口的行为已保存。");
         }
         catch (Exception error)
         {
@@ -684,13 +699,13 @@ internal sealed class Launcher : NavyWindow
             buttons.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 34));
             buttons.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33));
             buttons.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33));
-            Button hide = Action("隐藏到托盘", Highlight, Color.White);
+            Button hide = LauncherButtons.Create("隐藏到托盘", Highlight, Color.White);
             hide.DialogResult = DialogResult.Yes;
             hide.Margin = new Padding(0, 0, 8, 0);
-            Button quit = Action("退出启动器", Pale, Highlight);
+            Button quit = LauncherButtons.Create("退出启动器", Pale, Highlight);
             quit.DialogResult = DialogResult.No;
             quit.Margin = new Padding(0, 0, 8, 0);
-            Button cancel = Action("取消", Color.White, Ink);
+            Button cancel = LauncherButtons.Create("取消", Color.White, Ink);
             cancel.DialogResult = DialogResult.Cancel;
             buttons.Controls.Add(hide, 0, 0);
             buttons.Controls.Add(quit, 1, 0);
@@ -720,6 +735,7 @@ internal sealed class Launcher : NavyWindow
             tips.Dispose();
         }
         base.Dispose(disposing);
+        if (disposing && executableIcon != null) executableIcon.Dispose();
     }
 
     private static Panel HostPage(Control inner)
@@ -771,14 +787,4 @@ internal sealed class Launcher : NavyWindow
         };
     }
 
-    private static Button Action(string text, Color background, Color foreground)
-    {
-        var button = new Button {
-            Text = text, Dock = DockStyle.Fill, Margin = Padding.Empty, FlatStyle = FlatStyle.Flat,
-            BackColor = background, ForeColor = foreground, Cursor = Cursors.Hand, UseVisualStyleBackColor = false
-        };
-        button.FlatAppearance.BorderSize = 1;
-        button.FlatAppearance.BorderColor = background.ToArgb() == Color.White.ToArgb() ? Border : background;
-        return button;
-    }
 }

@@ -114,7 +114,7 @@ internal static class StartupOptionsDialog
                 new Choice("auto", "自动切换"), new Choice("mnk", "键盘和鼠标"), new Choice("pad", "手柄"));
             AddField(options, "LARP_PROMPTS", "按键提示样式",
                 new Choice("auto", "自动识别"), new Choice("xbox", "Xbox"),
-                new Choice("playstation", "PlayStation"), new Choice("keys", "键盘"));
+                new Choice("playstation", "PlayStation"), new Choice("keys", "键盘（显示实际绑定）"));
             AddField(options, "LARP_DS_TRIGGERS", "DualSense 自适应扳机", Switches);
             AddField(options, "LARP_KEYBOARD_DRIVING", "键盘驾驶", Switches);
 
@@ -196,20 +196,20 @@ internal static class StartupOptionsDialog
             bar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 87));
             bar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 87));
             bar.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
-            Button reset = ActionButton("StartupOptionsRestoreDefaults", "恢复默认", Pale, Accent);
+            Button reset = LauncherButtons.Create("恢复默认", Pale, Accent, "StartupOptionsRestoreDefaults");
             reset.Click += delegate
             {
                 foreach (ComboBox field in fields) field.SelectedIndex = 0;
             };
             bar.Controls.Add(reset, 0, 0);
 
-            Button cancel = ActionButton("StartupOptionsCancel", "取消", Color.White, Ink);
+            Button cancel = LauncherButtons.Create("取消", Color.White, Ink, "StartupOptionsCancel");
             cancel.Margin = new Padding(0, 0, 7, 0);
             cancel.DialogResult = DialogResult.Cancel;
             bar.Controls.Add(cancel, 2, 0);
             CancelButton = cancel;
 
-            Button save = ActionButton("StartupOptionsSave", "保存", Accent, Color.White);
+            Button save = LauncherButtons.Create("保存", Accent, Color.White, "StartupOptionsSave");
             save.Click += Save;
             bar.Controls.Add(save, 3, 0);
             AcceptButton = save;
@@ -262,15 +262,5 @@ internal static class StartupOptionsDialog
             };
         }
 
-        private static Button ActionButton(string name, string text, Color background, Color foreground)
-        {
-            var button = new Button {
-                Name = name, Text = text, Dock = DockStyle.Fill, Margin = Padding.Empty,
-                FlatStyle = FlatStyle.Flat, BackColor = background, ForeColor = foreground,
-                UseVisualStyleBackColor = false
-            };
-            button.FlatAppearance.BorderSize = 0;
-            return button;
-        }
     }
 }

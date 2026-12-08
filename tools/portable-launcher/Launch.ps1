@@ -46,7 +46,7 @@ $env:LARP_LANGUAGE = 'zh-CN'
 $env:LARP_DLSS_PATH = Join-Path $bin 'dlss'
 $env:LARP_FSR_PATH = Join-Path $bin 'fsr'
 $env:LARP_DS_TRIGGERS = '1'
-$env:LARP_PROMPTS = 'auto'
+# The game's saved prompt choice applies unless the launcher sets an explicit override.
 $env:LARP_TRAINER = '1'
 # Launcher startup overrides follow the selected data folder.
 $startupOptions = Join-Path $here 'startup-options.ini'

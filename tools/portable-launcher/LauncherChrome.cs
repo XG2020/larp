@@ -158,8 +158,7 @@ internal class NavyWindow : Form
 
     private int ChromeHit(IntPtr position)
     {
-        int packed = unchecked((int)position.ToInt64());
-        Point local = PointToClient(new Point(unchecked((short)packed), unchecked((short)(packed >> 16))));
+        Point local = PointToClient(UnpackPoint(position));
         if (!ClientRectangle.Contains(local)) return 0;
         if (resizable && WindowState == FormWindowState.Normal)
         {
@@ -175,9 +174,15 @@ internal class NavyWindow : Form
         if (caption.Bounds.Contains(local))
         {
             local.Offset(-caption.Left, -caption.Top);
-            if (caption.GetChildAtPoint(local) == null) return 2;
+            if (!caption.HasButtonAt(local)) return 2;
         }
         return 1;
+    }
+
+    internal static Point UnpackPoint(IntPtr value)
+    {
+        int packed = unchecked((int)value.ToInt64());
+        return new Point(unchecked((short)packed), unchecked((short)(packed >> 16)));
     }
 
     private static void FitMaximizedClient(IntPtr buffer)
@@ -315,12 +320,19 @@ internal sealed class TitleBar : Panel
             args.Graphics.DrawLine(rule, 0, Height - 1, ClientSize.Width, Height - 1);
     }
 
+    internal bool HasButtonAt(Point local)
+    {
+        return GetChildAtPoint(local, GetChildAtPointSkip.Invisible | GetChildAtPointSkip.Disabled) is CaptionButton;
+    }
+
     protected override void WndProc(ref Message message)
     {
         if (message.Msg == 0x0084)
         {
-            // Native hit testing continues through the passive title surface.
-            message.Result = new IntPtr(-1);
+            // Keep the button strip in the client input path. Only the passive
+            // title surface falls back to the form's native caption hit.
+            Point local = PointToClient(NavyWindow.UnpackPoint(message.LParam));
+            message.Result = new IntPtr(HasButtonAt(local) ? 1 : -1);
             return;
         }
         base.WndProc(ref message);
@@ -339,7 +351,8 @@ internal sealed class CaptionButton : Button
     private readonly CaptionAction action;
     private bool isRestore;
     private bool hover;
-    private bool pressed;
+    private bool pointerDown;
+    private bool spaceDown;
 
     internal CaptionButton(CaptionAction action, Color background)
     {
@@ -352,6 +365,7 @@ internal sealed class CaptionButton : Button
         AccessibleName = action == CaptionAction.Minimize ? "最小化"
             : action == CaptionAction.Maximize ? "最大化" : "关闭启动器";
         AccessibleRole = AccessibleRole.PushButton;
+        CausesValidation = false;
         TabStop = true;
         TabIndex = (int)action;
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint, true);
@@ -369,24 +383,77 @@ internal sealed class CaptionButton : Button
         }
     }
 
-    protected override void OnMouseEnter(EventArgs args) { base.OnMouseEnter(args); hover = true; Invalidate(); }
-    protected override void OnMouseLeave(EventArgs args) { base.OnMouseLeave(args); hover = false; pressed = false; Invalidate(); }
-    protected override void OnMouseDown(MouseEventArgs args)
+    protected override void WndProc(ref Message message)
     {
-        base.OnMouseDown(args);
-        if (args.Button == MouseButtons.Left) { pressed = true; Invalidate(); }
+        const int leftDown = 0x0201;
+        const int leftUp = 0x0202;
+        const int leftDoubleClick = 0x0203;
+        if (message.Msg == leftDown || message.Msg == leftDoubleClick)
+        {
+            if (Enabled && ClientRectangle.Contains(NavyWindow.UnpackPoint(message.LParam)))
+            {
+                Focus();
+                Capture = true;
+                pointerDown = true;
+                hover = true;
+                Invalidate();
+                Update();
+            }
+            message.Result = IntPtr.Zero;
+            return;
+        }
+        if (message.Msg == leftUp)
+        {
+            bool inside = ClientRectangle.Contains(NavyWindow.UnpackPoint(message.LParam));
+            bool click = pointerDown && inside && Enabled;
+            pointerDown = false;
+            hover = inside;
+            if (Capture) Capture = false;
+            Invalidate();
+            message.Result = IntPtr.Zero;
+            if (click) OnClick(EventArgs.Empty);
+            return;
+        }
+        base.WndProc(ref message);
     }
-    protected override void OnMouseUp(MouseEventArgs args) { base.OnMouseUp(args); pressed = false; Invalidate(); }
+
+    protected override void OnMouseEnter(EventArgs args) { base.OnMouseEnter(args); hover = true; Invalidate(); }
+    protected override void OnMouseLeave(EventArgs args) { base.OnMouseLeave(args); hover = false; Invalidate(); }
+    protected override void OnMouseMove(MouseEventArgs args)
+    {
+        base.OnMouseMove(args);
+        bool inside = ClientRectangle.Contains(args.Location);
+        if (hover != inside) { hover = inside; Invalidate(); }
+    }
+
+    protected override void OnMouseCaptureChanged(EventArgs args)
+    {
+        base.OnMouseCaptureChanged(args);
+        if (!Capture && pointerDown) { pointerDown = false; Invalidate(); }
+    }
+
+    protected override void OnKeyDown(KeyEventArgs args)
+    {
+        base.OnKeyDown(args);
+        if (args.KeyCode == Keys.Space) { spaceDown = true; Invalidate(); Update(); }
+    }
+
+    protected override void OnKeyUp(KeyEventArgs args)
+    {
+        if (args.KeyCode == Keys.Space) { spaceDown = false; Invalidate(); }
+        base.OnKeyUp(args);
+    }
     protected override void OnGotFocus(EventArgs args) { base.OnGotFocus(args); Invalidate(); }
-    protected override void OnLostFocus(EventArgs args) { base.OnLostFocus(args); Invalidate(); }
+    protected override void OnLostFocus(EventArgs args) { base.OnLostFocus(args); spaceDown = false; Invalidate(); }
 
     protected override void OnPaint(PaintEventArgs args)
     {
+        bool pressed = (pointerDown && hover) || spaceDown;
         Color highlighted = action == CaptionAction.Close
             ? (pressed ? Color.FromArgb(157, 32, 35) : Color.FromArgb(198, 45, 54))
-            : (pressed ? Color.FromArgb(40, 58, 86) : Color.FromArgb(50, 72, 105));
+            : (pressed ? Color.FromArgb(62, 104, 170) : Color.FromArgb(50, 72, 105));
         Graphics graphics = args.Graphics;
-        graphics.Clear(hover ? highlighted : BackColor);
+        graphics.Clear(hover || pressed ? highlighted : BackColor);
         if (Focused && ShowFocusCues)
             ControlPaint.DrawFocusRectangle(graphics, Rectangle.Inflate(ClientRectangle, -4, -4), ForeColor, BackColor);
         float x = Width / 2.0F;
