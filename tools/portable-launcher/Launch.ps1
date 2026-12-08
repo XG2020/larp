@@ -1,0 +1,132 @@
+# Starts the game with the program in this folder, in its window, and waits for it to end. Started by
+# series-x.cmd (the game sees an Xbox Series X) and series-s.cmd (which passes -SeriesS); both hand on
+# -Intro, which keeps the game's intro video.
+#
+# The game's folder, options, shader cache, saves, and logs live in the package's folder by default.
+# The standalone launcher can supply a separate writable state directory for these files.
+param([switch]$Intro, [switch]$SeriesS, [string]$StateDirectory)
+$ErrorActionPreference = 'Stop'
+$bin = $PSScriptRoot
+$here = if ($StateDirectory) { [IO.Path]::GetFullPath($StateDirectory) } else { Split-Path -Parent $bin }
+
+$gameFile = Join-Path $here 'game-dir.txt'
+if (-not (Test-Path -LiteralPath $gameFile -PathType Leaf)) { throw 'no game-dir.txt: run configure.cmd first' }
+$gameDir = (Get-Content -LiteralPath $gameFile -Encoding UTF8 -TotalCount 1).Trim()
+$title = Join-Path $gameDir 'game_scarlett_master.exe'
+if (-not (Test-Path -LiteralPath $title -PathType Leaf)) { throw "no game at ${title}: run configure.cmd again" }
+
+# options.ini: `key = value` lines, `;` starts a comment. A key left out keeps the value below.
+$ini = Join-Path $here 'options.ini'
+$opt = @{ frame_rate = '60'; stream_budget = 'default' }
+if (Test-Path -LiteralPath $ini -PathType Leaf) {
+    foreach ($line in Get-Content -LiteralPath $ini -Encoding UTF8) {
+        $t = ($line -replace '[;#].*$', '').Trim()
+        if (-not $t) { continue }
+        $k, $v = $t -split '=', 2 | ForEach-Object { $_.Trim().ToLowerInvariant() }
+        if ($null -eq $v -or -not $opt.ContainsKey($k)) { throw "${ini}: not an option: $line" }
+        $opt[$k] = $v
+    }
+}
+if ($opt['frame_rate'] -notin '30', '40', '60') {
+    throw "${ini}: frame_rate is 30, 40 or 60, not $($opt['frame_rate'])"
+}
+if ($opt['stream_budget'] -notmatch '^(default|[1-9][0-9]{0,6})$') {
+    throw "${ini}: stream_budget is default or a number of MB (as 2000), not $($opt['stream_budget'])"
+}
+
+# Only these switches: none taken over from the shell this is started in.
+Get-ChildItem env:LARP_* | ForEach-Object { Remove-Item "env:$($_.Name)" }
+$env:LARP_CACHE_DIR = Join-Path $here 'cache'
+$env:LARP_DATA_DIR = Join-Path $here 'data'
+$env:LARP_CONTROLS_INI = Join-Path $here 'controls.ini'
+$env:LARP_KEYBOARD_DRIVING = '1'
+$env:LARP_MOUSE_CAMERA = 'direct'
+$env:LARP_FRAME_RATE = $opt['frame_rate']
+$env:LARP_LANGUAGE = 'zh-CN'
+$env:LARP_DLSS_PATH = Join-Path $bin 'dlss'
+$env:LARP_FSR_PATH = Join-Path $bin 'fsr'
+$env:LARP_DS_TRIGGERS = '1'
+$env:LARP_PROMPTS = 'auto'
+$env:LARP_TRAINER = '1'
+# Launcher startup overrides follow the selected data folder.
+$startupOptions = Join-Path $here 'startup-options.ini'
+if (Test-Path -LiteralPath $startupOptions -PathType Leaf) {
+    $validOptions = @{
+        LARP_DISPLAY_MODE = '^(windowed|borderless)$'
+        LARP_RESOLUTION = '^(1280x720|1664x936|1920x1080|2560x1440|3840x2160)$'
+        LARP_HDR = '^[01]$'
+        LARP_STRETCH = '^[01]$'
+        LARP_CONTROLS = '^(auto|mnk|pad)$'
+        LARP_PROMPTS = '^(auto|xbox|playstation|keys)$'
+        LARP_DS_TRIGGERS = '^[01]$'
+        LARP_KEYBOARD_DRIVING = '^[01]$'
+        LARP_PERF_OVERLAY = '^[01]$'
+        LARP_NO_ADVISOR = '^[01]$'
+        LARP_PRELOAD_THREADS = '^(low|medium|high|max|[1-9]|[12][0-9]|3[0-2])$'
+        LARP_PIPELINE_WAIT_MS = '^(0|4|8|16|32)$'
+        LARP_MFG_UNLOCKER = '^[01]$'
+        LARP_CVV = '^[01]$'
+        LARP_DARK_TITLE = '^(auto|0|1)$'
+    }
+    foreach ($line in Get-Content -LiteralPath $startupOptions -Encoding UTF8) {
+        $entry = ($line -replace '[;#].*$', '').Trim()
+        if (!$entry) { continue }
+        $key, $value = $entry -split '=', 2 | ForEach-Object { $_.Trim() }
+        if (!$validOptions.ContainsKey($key) -or $value -notmatch $validOptions[$key]) {
+            throw "Invalid launcher startup option in ${startupOptions}: $line"
+        }
+        [Environment]::SetEnvironmentVariable($key, $value, 'Process')
+    }
+}
+
+$logs = Join-Path $here 'logs'
+foreach ($folder in $env:LARP_CACHE_DIR, $env:LARP_DATA_DIR, $logs) {
+    $null = [IO.Directory]::CreateDirectory($folder)
+}
+$log = Join-Path $logs 'play.log'
+$args_ = @('run', "`"$title`"", '--execute')
+if ($SeriesS) { $args_ += @('--console', 'series-s') }
+if ($opt['stream_budget'] -ne 'default') { $args_ += @('--stream-budget', $opt['stream_budget']) }
+$args_ += '--'
+if (-not $Intro) { $args_ += '-skipToIIS' }
+Write-Host "game: $title, as an Xbox Series $(if ($SeriesS) { 'S' } else { 'X' })"
+Write-Host "options.ini: $($opt['frame_rate']) frames a second, stream budget $($opt['stream_budget'])"
+Write-Host "log:  $log"
+$start = [Diagnostics.ProcessStartInfo]::new()
+$start.FileName = Join-Path $bin 'larp.exe'
+$start.WorkingDirectory = $here
+$start.Arguments = $args_ -join ' '
+$start.UseShellExecute = $false
+$start.CreateNoWindow = $true
+$start.RedirectStandardOutput = $true
+$start.RedirectStandardError = $true
+
+# Use literal filesystem paths rather than PowerShell's wildcard path provider.
+$process = [Diagnostics.Process]::new()
+$process.StartInfo = $start
+$errorLog = "$log.err"
+$output = $null
+$errors = $null
+try {
+    $output = [IO.File]::Open($log, 'Create', 'Write', 'Read')
+    $errors = [IO.File]::Open($errorLog, 'Create', 'Write', 'Read')
+    if (!$process.Start()) { throw 'Could not start larp.exe' }
+    $copyOutput = $process.StandardOutput.BaseStream.CopyToAsync($output)
+    $copyErrors = $process.StandardError.BaseStream.CopyToAsync($errors)
+    $process.WaitForExit()
+    [void]$copyOutput.GetAwaiter().GetResult()
+    [void]$copyErrors.GetAwaiter().GetResult()
+    $code = $process.ExitCode
+
+    $errors.Dispose()
+    $errors = $null
+    $errorReader = [IO.File]::OpenRead($errorLog)
+    try { $errorReader.CopyTo($output) } finally { $errorReader.Dispose() }
+} finally {
+    if ($errors) { $errors.Dispose() }
+    if ($output) { $output.Dispose() }
+    $process.Dispose()
+}
+[IO.File]::Delete($errorLog)
+Write-Host "exit $code"
+exit $code

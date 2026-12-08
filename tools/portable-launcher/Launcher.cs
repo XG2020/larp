@@ -1,0 +1,786 @@
+using System;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Text;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+
+internal static class LauncherProgram
+{
+    [STAThread]
+    private static void Main()
+    {
+        Application.EnableVisualStyles();
+        Application.SetCompatibleTextRenderingDefault(false);
+        Application.Run(new Launcher());
+    }
+}
+
+internal sealed partial class Launcher : Form
+{
+    private const string GameExecutable = "game_scarlett_master.exe";
+    private const string ProjectUrl = "https://github.com/XG2020/larp";
+    private const string FontFamilyName = "Microsoft YaHei UI";
+    private static readonly Color Canvas = Color.FromArgb(242, 246, 251);
+    private static readonly Color Ink = Color.FromArgb(22, 33, 54);
+    private static readonly Color Muted = Color.FromArgb(70, 89, 112);
+    private static readonly Color Sidebar = Color.FromArgb(23, 35, 57);
+    private static readonly Color NavText = Color.FromArgb(217, 230, 247);
+    private static readonly Color Highlight = Color.FromArgb(37, 83, 190);
+    private static readonly Color Pale = Color.FromArgb(231, 239, 252);
+    private static readonly Color Border = Color.FromArgb(225, 232, 242);
+    private static readonly string[] Titles = { "启动游戏", "启动器设置", "使用说明" };
+    private static readonly string[] Subtitles = {
+        "选择游戏目录和主机模式。",
+        "管理存档与配置所在的目录、开场动画和窗口行为。",
+        "游戏运行时可按以下快捷键。"
+    };
+
+    private readonly string launcherHome;
+    private readonly string defaultStateDirectory;
+    private readonly LauncherPreferences preferences;
+    private string stateDirectory;
+
+    private readonly Panel[] pages = new Panel[3];
+    private readonly Button[] navButtons = new Button[3];
+    private readonly ToolTip tips = new ToolTip();
+    private Label pageTitle;
+    private Label pageSubtitle;
+    private Label status;
+    private Label currentData;
+    private Label closeStatus;
+    private TextBox gameFolder;
+    private TextBox customDataFolder;
+    private CheckBox intro;
+    private ComboBox frameRateDropdown;
+    private TextBox streamBudgetField;
+    private string optionsDirectory;
+    private Button seriesS;
+    private Button seriesX;
+    private Button resetClose;
+    private NotifyIcon tray;
+    private ContextMenuStrip trayMenu;
+    private int activePage;
+    private bool launching;
+    private bool explicitExit;
+
+    internal Launcher()
+        : this(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LarpLauncher"))
+    {
+    }
+
+    internal Launcher(string home)
+    {
+        launcherHome = home;
+        defaultStateDirectory = Path.Combine(launcherHome, "profile");
+        preferences = new LauncherPreferences(launcherHome);
+        try { stateDirectory = ResolveStateDirectory(preferences.DataDirectory); }
+        catch (Exception error)
+        {
+            if (!(error is IOException) && !(error is ArgumentException) && !(error is NotSupportedException)) throw;
+            stateDirectory = defaultStateDirectory;
+        }
+
+        Text = LauncherBranding.Title;
+        Icon = SystemIcons.Application;
+        StartPosition = FormStartPosition.CenterScreen;
+        Font = new Font(FontFamilyName, 9.5F);
+        AutoScaleMode = AutoScaleMode.Font;
+        FormBorderStyle = FormBorderStyle.None;
+        Size = new Size(878 + 2 * ResizeEdge, 555 + CaptionHeight + ResizeEdge);
+        MinimumSize = new Size(815 + 2 * ResizeEdge, 526 + CaptionHeight + ResizeEdge);
+        BackColor = Sidebar;
+        ForeColor = Ink;
+
+        BuildLayout();
+        BuildChrome();
+        BuildTray();
+        gameFolder.Text = FirstGameDirectory(stateDirectory, preferences.GameDirectory);
+        RefreshSettings();
+        SelectPage(0);
+        SetStatus(String.IsNullOrEmpty(gameFolder.Text) ? "请选择游戏目录后启动。" : "就绪");
+    }
+
+    private void BuildLayout()
+    {
+        var frame = Grid(2);
+        frame.BackColor = Canvas;
+        frame.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 164));
+        frame.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        frame.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        Controls.Add(frame);
+
+        var menu = Grid(1, 46, 24, 24, 44, 44, 44);
+        menu.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        menu.RowStyles.Add(new RowStyle(SizeType.Absolute, 37));
+        menu.Padding = new Padding(16, 25, 16, 18);
+        menu.BackColor = Sidebar;
+        var brand = LabelText(LauncherBranding.Brand, 28, FontStyle.Bold);
+        brand.ForeColor = Color.White;
+        menu.Controls.Add(brand, 0, 0);
+        var version = LabelText(LauncherBranding.Version, 10);
+        version.ForeColor = NavText;
+        menu.Controls.Add(version, 0, 1);
+        string[] nav = { "启动", "设置", "使用说明" };
+        for (int index = 0; index < nav.Length; index++)
+        {
+            int page = index;
+            Button button = Action(nav[index], Sidebar, NavText);
+            button.Margin = new Padding(0, 0, 0, 5);
+            button.Padding = new Padding(10, 0, 0, 0);
+            button.TextAlign = ContentAlignment.MiddleLeft;
+            button.Click += delegate { SelectPage(page); };
+            navButtons[index] = button;
+            menu.Controls.Add(button, 0, index + 3);
+        }
+        Button logs = Action("打开日志", Color.FromArgb(37, 54, 80), NavText);
+        logs.Click += delegate { OpenLogs(); };
+        menu.Controls.Add(logs, 0, 7);
+        frame.Controls.Add(menu, 0, 0);
+
+        var main = Grid(1, 44, 29);
+        main.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        main.RowStyles.Add(new RowStyle(SizeType.Absolute, 30));
+        main.Padding = new Padding(28, 17, 28, 10);
+        pageTitle = LabelText("", 24, FontStyle.Bold);
+        pageSubtitle = LabelText("", 10);
+        pageSubtitle.ForeColor = Muted;
+        main.Controls.Add(pageTitle, 0, 0);
+        main.Controls.Add(pageSubtitle, 0, 1);
+
+        var stage = new Panel { Dock = DockStyle.Fill, Margin = new Padding(0, 11, 0, 0) };
+        pages[0] = HostPage(BuildHome());
+        pages[1] = HostPage(BuildSettings());
+        pages[2] = HostPage(BuildHelp());
+        foreach (Panel panel in pages) stage.Controls.Add(panel);
+        main.Controls.Add(stage, 0, 2);
+
+        status = LabelText("", 9);
+        status.ForeColor = Muted;
+        status.AutoEllipsis = true;
+        main.Controls.Add(status, 0, 3);
+        frame.Controls.Add(main, 1, 0);
+    }
+
+    private Control BuildHome()
+    {
+        var content = Grid(1, 101, 16, 176, 47);
+        var folder = Card(25, 35);
+        folder.Controls.Add(LabelText("游戏目录", 10, FontStyle.Bold), 0, 0);
+        gameFolder = PathField();
+        gameFolder.AccessibleName = "游戏目录";
+        Button choose = Action("浏览…", Pale, Highlight);
+        choose.Click += delegate { BrowseFolder(gameFolder, false, "选择包含游戏程序的目录。"); };
+        folder.Controls.Add(FieldRow(gameFolder, choose), 0, 1);
+        content.Controls.Add(folder, 0, 0);
+
+        var modes = Grid(2);
+        modes.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        modes.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        modes.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        Control preferred = MakeMode(true, out seriesS);
+        Control fidelity = MakeMode(false, out seriesX);
+        preferred.Margin = new Padding(0, 0, 7, 0);
+        fidelity.Margin = new Padding(7, 0, 0, 0);
+        modes.Controls.Add(preferred, 0, 0);
+        modes.Controls.Add(fidelity, 1, 0);
+        content.Controls.Add(modes, 0, 2);
+
+        var shortcuts = LabelText("F9  监控面板     F10  设置菜单     Alt + Enter  切换全屏", 9.5F);
+        shortcuts.ForeColor = Muted;
+        content.Controls.Add(shortcuts, 0, 3);
+        return content;
+    }
+
+    private Control MakeMode(bool useSeriesS, out Button launch)
+    {
+        var card = Card(34, 43, 10, 43);
+        var title = LabelText(useSeriesS ? "Xbox Series S" : "Xbox Series X", 15, FontStyle.Bold);
+        var summary = LabelText(useSeriesS ? "较低画质，适合 8 GB 显存。" : "较高画质，帧率通常较低。", 10);
+        summary.ForeColor = Muted;
+        card.Controls.Add(title, 0, 0);
+        card.Controls.Add(summary, 0, 1);
+        launch = Action(useSeriesS ? "启动 Series S" : "启动 Series X", useSeriesS ? Highlight : Pale,
+            useSeriesS ? Color.White : Highlight);
+        launch.Font = new Font(FontFamilyName, 11F, FontStyle.Bold);
+        launch.Click += async delegate { await LaunchAsync(useSeriesS); };
+        card.Controls.Add(launch, 0, 3);
+        return card;
+    }
+
+    private Control BuildSettings()
+    {
+        var content = Grid(1, 127, 10, 103, 10, 82, 12, 38);
+        var data = Card(21, 32, 21, 27);
+        data.Controls.Add(LabelText("数据目录", 11, FontStyle.Bold), 0, 0);
+        customDataFolder = PathField();
+        customDataFolder.AccessibleName = "自定义数据目录";
+        Button choose = Action("浏览…", Pale, Highlight);
+        choose.Click += delegate {
+            BrowseFolder(customDataFolder, true, "选择存档、设置和日志所在的目录。");
+            PreviewLaunchOptions();
+        };
+        customDataFolder.Validated += delegate { PreviewLaunchOptions(); };
+        data.Controls.Add(FieldRow(customDataFolder, choose), 0, 1);
+        var instruction = LabelText("留空使用默认目录。存档、设置、日志和缓存都保存在生效的目录下。", 9);
+        instruction.ForeColor = Muted;
+        data.Controls.Add(instruction, 0, 2);
+        var current = Grid(2);
+        current.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        current.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 113));
+        currentData = LabelText("", 9);
+        currentData.ForeColor = Muted;
+        currentData.AutoEllipsis = true;
+        Button open = Action("打开数据目录", Pale, Highlight);
+        open.Margin = new Padding(8, 0, 0, 0);
+        open.Click += delegate { OpenFolder(stateDirectory, "启动游戏后将在此保存数据。"); };
+        current.Controls.Add(currentData, 0, 0);
+        current.Controls.Add(open, 1, 0);
+        data.Controls.Add(current, 0, 3);
+        content.Controls.Add(data, 0, 0);
+
+        var performance = Card(25, 51);
+        performance.Controls.Add(LabelText("启动性能", 11, FontStyle.Bold), 0, 0);
+        var limits = Grid(2);
+        limits.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        limits.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        var frameRate = Grid(1, 20, 27);
+        frameRate.Margin = new Padding(0, 0, 10, 0);
+        frameRate.Controls.Add(LabelText("帧率上限（FPS）", 9), 0, 0);
+        frameRateDropdown = new ComboBox {
+            AccessibleName = "帧率上限", Dock = DockStyle.Fill,
+            DropDownStyle = ComboBoxStyle.DropDownList, Margin = Padding.Empty
+        };
+        frameRateDropdown.Items.AddRange(new object[] { "30", "40", "60" });
+        frameRate.Controls.Add(frameRateDropdown, 0, 1);
+        limits.Controls.Add(frameRate, 0, 0);
+
+        var budget = Grid(1, 20, 27);
+        budget.Margin = new Padding(10, 0, 0, 0);
+        budget.Controls.Add(LabelText("纹理流送预算（MB，default 使用游戏默认）", 9), 0, 0);
+        streamBudgetField = PathField();
+        streamBudgetField.AccessibleName = "纹理流送预算";
+        streamBudgetField.Margin = Padding.Empty;
+        tips.SetToolTip(streamBudgetField, "输入 default 使用游戏默认预算，或输入 1 至 9999999 MB。");
+        budget.Controls.Add(streamBudgetField, 0, 1);
+        limits.Controls.Add(budget, 1, 0);
+        performance.Controls.Add(limits, 0, 1);
+        content.Controls.Add(performance, 0, 2);
+
+        var behavior = Card(27, 31);
+        intro = new CheckBox {
+            Text = "播放游戏开场动画", Dock = DockStyle.Fill, Margin = Padding.Empty,
+            ForeColor = Ink
+        };
+        behavior.Controls.Add(intro, 0, 0);
+        var closeRow = Grid(2);
+        closeRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        closeRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 153));
+        closeStatus = LabelText("", 10);
+        closeRow.Controls.Add(closeStatus, 0, 0);
+        resetClose = Action("恢复关闭时询问", Pale, Highlight);
+        resetClose.Margin = new Padding(0, 3, 0, 3);
+        resetClose.Click += delegate { SaveCloseAction(CloseAction.Ask); };
+        closeRow.Controls.Add(resetClose, 1, 0);
+        behavior.Controls.Add(closeRow, 0, 1);
+        content.Controls.Add(behavior, 0, 4);
+
+        var saveRow = Grid(3);
+        saveRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 164));
+        saveRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        saveRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 132));
+        Button advanced = Action("高级启动设置…", Pale, Highlight);
+        advanced.Click += delegate {
+            try { StartupOptionsDialog.ShowFor(this, stateDirectory); }
+            catch (Exception error) { ShowError("无法打开高级启动设置", error.Message); }
+        };
+        saveRow.Controls.Add(advanced, 0, 0);
+        Button save = Action("保存设置", Highlight, Color.White);
+        save.Click += delegate { SaveSettings(); };
+        saveRow.Controls.Add(save, 2, 0);
+        content.Controls.Add(saveRow, 0, 6);
+        return content;
+    }
+
+    private Control BuildHelp()
+    {
+        var content = Grid(1, 182, 14, 119, 14, 30);
+        var keys = Card(26, 39, 39, 39);
+        keys.Controls.Add(LabelText("快捷键", 11, FontStyle.Bold), 0, 0);
+        keys.Controls.Add(Shortcut("F9", "打开监控面板，查看帧率、帧时间和显存。"), 0, 1);
+        keys.Controls.Add(Shortcut("F10", "打开设置菜单，调整画面和控制。"), 0, 2);
+        keys.Controls.Add(Shortcut("Alt + Enter", "在全屏与窗口模式之间切换。"), 0, 3);
+        content.Controls.Add(keys, 0, 0);
+
+        var modes = Card(24, 27, 26);
+        modes.Controls.Add(LabelText("主机模式", 11, FontStyle.Bold), 0, 0);
+        modes.Controls.Add(LabelText("Xbox Series S（XSS）画质较低，适合 8 GB 显存。", 9.5F), 0, 1);
+        modes.Controls.Add(LabelText("Xbox Series X（XSX）画质较高，帧率通常较低。", 9.5F), 0, 2);
+        content.Controls.Add(modes, 0, 2);
+
+        var project = new LinkLabel {
+            Name = "ProjectLink", Text = "XG.GM", Tag = ProjectUrl,
+            AccessibleName = "XG.GM GitHub 项目", Dock = DockStyle.Fill, Margin = Padding.Empty,
+            TextAlign = ContentAlignment.MiddleRight, LinkColor = Highlight, ActiveLinkColor = Ink,
+            LinkBehavior = LinkBehavior.HoverUnderline, TabStop = true
+        };
+        project.LinkClicked += delegate {
+            try { Process.Start(new ProcessStartInfo((string)project.Tag) { UseShellExecute = true }); }
+            catch (Exception error) { SetStatus("无法打开项目页面：" + error.Message); }
+        };
+        content.Controls.Add(project, 0, 4);
+        return content;
+    }
+
+    private static Control Shortcut(string key, string explanation)
+    {
+        var row = Grid(2);
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 110));
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        var cap = LabelText(key, 9, FontStyle.Bold);
+        cap.TextAlign = ContentAlignment.MiddleCenter;
+        cap.ForeColor = Highlight;
+        cap.BackColor = Pale;
+        cap.Margin = new Padding(0, 5, 15, 5);
+        row.Controls.Add(cap, 0, 0);
+        row.Controls.Add(LabelText(explanation, 9.5F), 1, 0);
+        return row;
+    }
+
+    private void SelectPage(int page)
+    {
+        activePage = page;
+        for (int index = 0; index < pages.Length; index++)
+        {
+            pages[index].Visible = index == page;
+            navButtons[index].BackColor = index == page ? Highlight : Sidebar;
+            navButtons[index].ForeColor = index == page ? Color.White : NavText;
+        }
+        pages[page].BringToFront();
+        pageTitle.Text = Titles[page];
+        pageSubtitle.Text = Subtitles[page];
+        AcceptButton = page == 0 && !launching ? seriesS : null;
+    }
+
+    private string ResolveStateDirectory(string value)
+    {
+        return String.IsNullOrWhiteSpace(value) ? defaultStateDirectory : LauncherFiles.AbsoluteDirectory(value);
+    }
+
+    private string FirstGameDirectory(string state, string currentGame)
+    {
+        string[] candidates = {
+            LauncherFiles.ReadGameDirectory(state),
+            currentGame,
+            LauncherFiles.ReadGameDirectory(defaultStateDirectory),
+            LauncherFiles.ReadGameDirectory(Application.StartupPath)
+        };
+        foreach (string candidate in candidates)
+            if (IsGameDirectory(candidate)) return LauncherFiles.AbsoluteDirectory(candidate);
+        return "";
+    }
+
+    private static bool IsGameDirectory(string value)
+    {
+        if (String.IsNullOrWhiteSpace(value)) return false;
+        try { return File.Exists(Path.Combine(LauncherFiles.AbsoluteDirectory(value), GameExecutable)); }
+        catch (Exception exception)
+        {
+            if (exception is IOException || exception is ArgumentException
+                || exception is NotSupportedException || exception is UnauthorizedAccessException) return false;
+            throw;
+        }
+    }
+
+    private void BrowseFolder(TextBox target, bool allowNew, string description)
+    {
+        using (var chooser = new FolderBrowserDialog {
+            Description = description, ShowNewFolderButton = allowNew
+        })
+        {
+            string value = target.Text.Trim();
+            if (Directory.Exists(value)) chooser.SelectedPath = value;
+            if (chooser.ShowDialog(this) == DialogResult.OK) target.Text = chooser.SelectedPath;
+        }
+    }
+
+    private void SaveSettings()
+    {
+        string oldData = preferences.DataDirectory;
+        string oldGame = preferences.GameDirectory;
+        bool oldIntro = preferences.PlayIntro;
+        try
+        {
+            string newState = ResolveStateDirectory(customDataFolder.Text);
+            LoadLaunchOptions(newState);
+            LauncherLaunchOptions options = SelectedLaunchOptions();
+            options.Save(newState);
+            string selected = String.Equals(newState, stateDirectory, StringComparison.OrdinalIgnoreCase)
+                && IsGameDirectory(gameFolder.Text) ? LauncherFiles.AbsoluteDirectory(gameFolder.Text)
+                : FirstGameDirectory(newState, gameFolder.Text);
+            preferences.DataDirectory = String.IsNullOrWhiteSpace(customDataFolder.Text) ? "" : newState;
+            if (!String.IsNullOrEmpty(selected)) preferences.GameDirectory = selected;
+            preferences.PlayIntro = intro.Checked;
+            preferences.Save();
+            stateDirectory = newState;
+            gameFolder.Text = selected;
+            RefreshSettings();
+            SetStatus("设置已保存。");
+        }
+        catch (Exception error)
+        {
+            preferences.DataDirectory = oldData;
+            preferences.GameDirectory = oldGame;
+            preferences.PlayIntro = oldIntro;
+            ShowError("无法保存设置", error.Message);
+        }
+    }
+
+    private void RefreshSettings()
+    {
+        customDataFolder.Text = preferences.DataDirectory;
+        intro.Checked = preferences.PlayIntro;
+        currentData.Text = "当前：" + stateDirectory;
+        tips.SetToolTip(currentData, stateDirectory);
+        RefreshCloseStatus();
+        PreviewLaunchOptions();
+    }
+
+    private void PreviewLaunchOptions()
+    {
+        try { LoadLaunchOptions(ResolveStateDirectory(customDataFolder.Text)); }
+        catch (Exception error)
+        {
+            SetStatus("无法读取该目录的启动设置：" + error.Message);
+        }
+    }
+
+    private void LoadLaunchOptions(string directory)
+    {
+        if (String.Equals(optionsDirectory, directory, StringComparison.OrdinalIgnoreCase)) return;
+        LauncherLaunchOptions options = LauncherLaunchOptions.Read(directory);
+        frameRateDropdown.SelectedItem = frameRateDropdown.Items.Contains(options.FrameRate)
+            ? options.FrameRate : LauncherLaunchOptions.DefaultFrameRate;
+        streamBudgetField.Text = options.StreamBudget;
+        optionsDirectory = directory;
+    }
+
+    private LauncherLaunchOptions SelectedLaunchOptions()
+    {
+        return new LauncherLaunchOptions(Convert.ToString(frameRateDropdown.SelectedItem), streamBudgetField.Text);
+    }
+
+    private void RefreshCloseStatus()
+    {
+        closeStatus.Text = preferences.CloseWindow == CloseAction.Hide ? "关闭窗口时隐藏到托盘"
+            : preferences.CloseWindow == CloseAction.Exit ? "关闭窗口时退出启动器" : "关闭窗口时询问";
+        resetClose.Enabled = preferences.CloseWindow != CloseAction.Ask;
+    }
+
+    private void SaveCloseAction(CloseAction action)
+    {
+        CloseAction previous = preferences.CloseWindow;
+        try
+        {
+            preferences.CloseWindow = action;
+            preferences.Save();
+            RefreshCloseStatus();
+            SetStatus("关闭窗口的行为已保存。");
+        }
+        catch (Exception error)
+        {
+            preferences.CloseWindow = previous;
+            ShowError("无法保存关闭窗口的设置", error.Message);
+        }
+    }
+
+    private async Task LaunchAsync(bool useSeriesS)
+    {
+        if (launching) return;
+        if (!IsGameDirectory(gameFolder.Text))
+        {
+            ShowError("请选择有效的游戏目录", "目录中应包含 " + GameExecutable + "。");
+            gameFolder.Focus();
+            return;
+        }
+        string game = LauncherFiles.AbsoluteDirectory(gameFolder.Text);
+        string state = stateDirectory;
+        string mode = useSeriesS ? "Series S" : "Series X";
+        bool playIntro = preferences.PlayIntro;
+        SetLaunching(true);
+        SetStatus("正在准备 " + mode + "…");
+        try
+        {
+            LauncherLaunchOptions options = String.Equals(optionsDirectory, state, StringComparison.OrdinalIgnoreCase)
+                ? SelectedLaunchOptions() : LauncherLaunchOptions.Read(state);
+            options.Validate();
+            string runtime = await Task.Run(delegate { return StandaloneRuntime.Prepare(Path.Combine(launcherHome, "runtime")); });
+            if (IsDisposed || explicitExit) return;
+
+            LauncherFiles.InitializeProfile(state, runtime, game);
+            options.Save(state);
+            preferences.GameDirectory = game;
+            preferences.Save();
+            var launch = new ProcessStartInfo {
+                FileName = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe"),
+                Arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "
+                    + LauncherFiles.QuoteArgument(Path.Combine(runtime, "bin", "launch.ps1"))
+                    + " -StateDirectory " + LauncherFiles.QuoteArgument(state)
+                    + (useSeriesS ? " -SeriesS" : "") + (playIntro ? " -Intro" : ""),
+                WorkingDirectory = state,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardError = true,
+                StandardErrorEncoding = Encoding.UTF8
+            };
+            using (Process process = new Process { StartInfo = launch })
+            {
+                var errors = new StringBuilder();
+                process.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs args) {
+                    if (!String.IsNullOrWhiteSpace(args.Data) && errors.Length < 6000)
+                        errors.AppendLine(args.Data);
+                };
+                if (!process.Start()) throw new IOException("系统无法启动游戏进程。");
+                process.BeginErrorReadLine();
+                Task<int> finished = Task.Run(delegate {
+                    process.WaitForExit();
+                    return process.ExitCode;
+                });
+                if (await Task.WhenAny(finished, Task.Delay(550)) != finished || await finished == 0)
+                {
+                    if (IsDisposed) return;
+                    SetStatus(mode + " 正在运行");
+                    if (Visible) WindowState = FormWindowState.Minimized;
+                }
+                int exit = await finished;
+                if (IsDisposed) return;
+                if (exit == 0)
+                    SetStatus(mode + " 已退出。");
+                else
+                {
+                    SetStatus(mode + " 已结束，退出代码 " + exit + "。");
+                    string message = errors.ToString().Trim();
+                    if (message.Length > 800) message = message.Substring(0, 800) + "…";
+                    if (Visible && WindowState != FormWindowState.Minimized)
+                        ShowError("游戏未能正常运行", (message.Length == 0 ? "" : message + "\n\n")
+                            + "可在「打开日志」中查看运行详情。");
+                }
+            }
+        }
+        catch (Exception error)
+        {
+            if (!IsDisposed)
+            {
+                SetStatus("启动失败。");
+                if (!Visible) RestoreWindow();
+                ShowError("无法启动 " + mode, error.Message);
+            }
+        }
+        finally
+        {
+            if (!IsDisposed) SetLaunching(false);
+        }
+    }
+
+    private void SetLaunching(bool value)
+    {
+        launching = value;
+        seriesS.Enabled = !value;
+        seriesX.Enabled = !value;
+        AcceptButton = activePage == 0 && !value ? seriesS : null;
+    }
+
+    private void SetStatus(string message)
+    {
+        status.Text = message;
+    }
+
+    private void OpenLogs()
+    {
+        OpenFolder(Path.Combine(stateDirectory, "logs"), "首次运行游戏后会生成日志。");
+    }
+
+    private void OpenFolder(string folder, string emptyMessage)
+    {
+        try
+        {
+            if (!Directory.Exists(folder))
+            {
+                SetStatus(emptyMessage);
+                return;
+            }
+            Process.Start(new ProcessStartInfo(folder) { UseShellExecute = true });
+        }
+        catch (Exception error)
+        {
+            ShowError("无法打开目录", error.Message);
+        }
+    }
+
+    private void ShowError(string title, string detail)
+    {
+        MessageBox.Show(this, detail, title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+    }
+
+    private void BuildTray()
+    {
+        trayMenu = new ContextMenuStrip();
+        trayMenu.Items.Add("显示启动器", null, delegate { RestoreWindow(); });
+        trayMenu.Items.Add("打开日志", null, delegate { OpenLogs(); });
+        trayMenu.Items.Add(new ToolStripSeparator());
+        trayMenu.Items.Add("退出启动器", null, delegate {
+            explicitExit = true;
+            Close();
+        });
+        tray = new NotifyIcon { Text = Text, Icon = Icon, ContextMenuStrip = trayMenu };
+        tray.DoubleClick += delegate { RestoreWindow(); };
+    }
+
+    private void RestoreWindow()
+    {
+        Show();
+        WindowState = FormWindowState.Normal;
+        Activate();
+        tray.Visible = false;
+    }
+
+    protected override void OnFormClosing(FormClosingEventArgs args)
+    {
+        if (!explicitExit && args.CloseReason == CloseReason.UserClosing)
+        {
+            CloseAction choice = preferences.CloseWindow;
+            if (choice == CloseAction.Ask)
+            {
+                bool remember;
+                choice = AskClose(out remember);
+                if (remember && choice != CloseAction.Ask) SaveCloseAction(choice);
+            }
+            if (choice == CloseAction.Ask)
+                args.Cancel = true;
+            else if (choice == CloseAction.Hide)
+            {
+                args.Cancel = true;
+                tray.Visible = true;
+                Hide();
+            }
+        }
+        base.OnFormClosing(args);
+    }
+
+    private CloseAction AskClose(out bool remember)
+    {
+        using (var dialog = new Form {
+            Text = "关闭启动器", ClientSize = new Size(486, 177),
+            StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.FixedDialog,
+            MaximizeBox = false, MinimizeBox = false, ShowInTaskbar = false, Font = Font,
+            BackColor = Canvas, ForeColor = Ink, AutoScaleMode = AutoScaleMode.Font
+        })
+        {
+            var body = Grid(1, 29, 27, 38, 40);
+            body.Padding = new Padding(18, 15, 18, 14);
+            body.Controls.Add(LabelText("如何关闭启动器？", 13, FontStyle.Bold), 0, 0);
+            body.Controls.Add(LabelText("隐藏到托盘后，可双击任务栏的托盘图标恢复窗口。", 9), 0, 1);
+            var keep = new CheckBox { Text = "记住选择，下次直接执行", Dock = DockStyle.Fill, Margin = Padding.Empty };
+            body.Controls.Add(keep, 0, 2);
+            var buttons = Grid(3);
+            buttons.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 34));
+            buttons.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33));
+            buttons.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33));
+            Button hide = Action("隐藏到托盘", Highlight, Color.White);
+            hide.DialogResult = DialogResult.Yes;
+            hide.Margin = new Padding(0, 0, 8, 0);
+            Button quit = Action("退出启动器", Pale, Highlight);
+            quit.DialogResult = DialogResult.No;
+            quit.Margin = new Padding(0, 0, 8, 0);
+            Button cancel = Action("取消", Color.White, Ink);
+            cancel.DialogResult = DialogResult.Cancel;
+            buttons.Controls.Add(hide, 0, 0);
+            buttons.Controls.Add(quit, 1, 0);
+            buttons.Controls.Add(cancel, 2, 0);
+            body.Controls.Add(buttons, 0, 3);
+            dialog.Controls.Add(body);
+            dialog.AcceptButton = hide;
+            dialog.CancelButton = cancel;
+            DialogResult answer = dialog.ShowDialog(this);
+            remember = keep.Checked;
+            return answer == DialogResult.Yes ? CloseAction.Hide
+                : answer == DialogResult.No ? CloseAction.Exit : CloseAction.Ask;
+        }
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            if (tray != null)
+            {
+                tray.Visible = false;
+                tray.Dispose();
+            }
+            if (trayMenu != null) trayMenu.Dispose();
+            tips.Dispose();
+        }
+        base.Dispose(disposing);
+    }
+
+    private static Panel HostPage(Control inner)
+    {
+        var box = new Panel { Dock = DockStyle.Fill, AutoScroll = true, Visible = false };
+        inner.Dock = DockStyle.Top;
+        inner.Height = ((TableLayoutPanel)inner).GetPreferredSize(new Size(600, 0)).Height;
+        box.Controls.Add(inner);
+        return box;
+    }
+
+    private static TableLayoutPanel FieldRow(TextBox input, Button button)
+    {
+        var field = Grid(2);
+        field.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        field.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 100));
+        input.Margin = new Padding(0, 4, 9, 0);
+        field.Controls.Add(input, 0, 0);
+        field.Controls.Add(button, 1, 0);
+        return field;
+    }
+
+    private static TextBox PathField()
+    {
+        return new TextBox { Dock = DockStyle.Fill, BorderStyle = BorderStyle.FixedSingle, ForeColor = Ink };
+    }
+
+    private static TableLayoutPanel Card(params int[] heights)
+    {
+        var card = Grid(1, heights);
+        card.BackColor = Color.White;
+        card.Padding = new Padding(16, 12, 16, 12);
+        return card;
+    }
+
+    private static TableLayoutPanel Grid(int columns, params int[] rowHeight)
+    {
+        var layout = new TableLayoutPanel { ColumnCount = columns, Dock = DockStyle.Fill, Margin = Padding.Empty };
+        if (columns == 1) layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        foreach (int height in rowHeight) layout.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
+        return layout;
+    }
+
+    private static Label LabelText(string text, float size, FontStyle style = FontStyle.Regular)
+    {
+        return new Label {
+            Text = text, Dock = DockStyle.Fill, Margin = Padding.Empty,
+            Font = new Font(FontFamilyName, size, style), ForeColor = Ink, TextAlign = ContentAlignment.MiddleLeft
+        };
+    }
+
+    private static Button Action(string text, Color background, Color foreground)
+    {
+        var button = new Button {
+            Text = text, Dock = DockStyle.Fill, Margin = Padding.Empty, FlatStyle = FlatStyle.Flat,
+            BackColor = background, ForeColor = foreground, Cursor = Cursors.Hand, UseVisualStyleBackColor = false
+        };
+        button.FlatAppearance.BorderSize = 1;
+        button.FlatAppearance.BorderColor = background.ToArgb() == Color.White.ToArgb() ? Border : background;
+        return button;
+    }
+}
