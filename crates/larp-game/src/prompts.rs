@@ -301,10 +301,16 @@ pub fn use_bound_key_source(source: fn() -> Option<BoundKeys>) -> bool {
 /// The labels rendered into an icon movie. Only visible label changes
 /// require a new copy of that movie.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) struct KeyLabels([Option<&'static str>; PadControl::ALL.len()]);
+pub(crate) struct KeyLabels {
+    primary: [Option<&'static str>; PadControl::ALL.len()],
+    alternate_a: Option<&'static str>,
+}
 
 impl KeyLabels {
-    const EMPTY: Self = Self([None; PadControl::ALL.len()]);
+    const EMPTY: Self = Self {
+        primary: [None; PadControl::ALL.len()],
+        alternate_a: None,
+    };
 
     fn current() -> Self {
         match KEY_SOURCE.get() {
@@ -319,15 +325,29 @@ impl KeyLabels {
         match bound {
             Some(bound) => {
                 for (control, keys) in bound {
-                    let label = &mut labels.0[*control as usize];
-                    if label.is_none() {
-                        *label = keys.iter().find_map(|&key| key_label(key));
+                    let mut named = keys.iter().filter_map(|&key| match key {
+                        VK_RETURN => Some("Enter"),
+                        key => key_label(key),
+                    });
+                    let primary = labels.primary[*control as usize].or_else(|| named.next());
+                    labels.primary[*control as usize] = primary;
+                    if *control == PadControl::A
+                        && let Some(primary) = primary
+                    {
+                        // The same icon is used for confirmation and gameplay.
+                        // Keep the actual Enter binding visible even if the
+                        // gameplay mapping has several alternative keys.
+                        if primary != "Enter" && keys.contains(&VK_RETURN) {
+                            labels.alternate_a = Some("Enter");
+                        } else if labels.alternate_a.is_none() {
+                            labels.alternate_a = named.find(|&name| name != primary);
+                        }
                     }
                 }
             }
             None => {
                 for &control in PadControl::ALL {
-                    labels.0[control as usize] = key_label(fallback_key(control));
+                    labels.primary[control as usize] = key_label(fallback_key(control));
                 }
             }
         }
@@ -335,7 +355,12 @@ impl KeyLabels {
     }
 
     fn for_controls(&self, controls: &[PadControl]) -> Option<Vec<&'static str>> {
-        controls.iter().map(|&control| self.0[control as usize]).collect()
+        controls.iter().map(|&control| self.primary[control as usize]).collect()
+    }
+
+    fn for_icon(&self, controls: &[PadControl]) -> Option<(Vec<&'static str>, Option<&'static str>)> {
+        let alternate = if controls == [PadControl::A] { self.alternate_a } else { None };
+        Some((self.for_controls(controls)?, alternate))
     }
 }
 
@@ -381,6 +406,13 @@ fn label(keys: &[&str], glyphs: &HashMap<char, Glyph>) -> Option<Vec<Contour>> {
     } else {
         vec![keys.concat()]
     };
+    label_rows(rows.iter().map(String::as_str), glyphs)
+}
+
+fn label_rows<'a>(
+    rows: impl IntoIterator<Item = &'a str>,
+    glyphs: &HashMap<char, Glyph>,
+) -> Option<Vec<Contour>> {
     // Each row's contours, x from the row's start, y down from the first
     // row's baseline.
     let mut placed: Vec<Vec<Contour<EmPoint>>> = Vec::new();
@@ -583,8 +615,8 @@ fn key_caps_with_labels(
     let mut glyphs: HashMap<char, Glyph> = HashMap::new();
     for character in icons
         .iter()
-        .filter_map(|&(number, _)| labels.for_controls(controls(number)?))
-        .flatten()
+        .filter_map(|&(number, _)| labels.for_icon(controls(number)?))
+        .flat_map(|(keys, alternate)| keys.into_iter().chain(alternate))
         .flat_map(str::chars)
     {
         if asked.insert(character)
@@ -600,10 +632,13 @@ fn key_caps_with_labels(
         let [back, front, rest @ ..] = shapes.as_slice() else {
             continue;
         };
-        let Some(keys) = controls(*number).and_then(|controls| labels.for_controls(controls)) else {
+        let Some((keys, alternate)) = controls(*number).and_then(|controls| labels.for_icon(controls)) else {
             continue;
         };
-        let Some(label) = label(&keys, &glyphs).and_then(|label| gfx::shape(*front, BLACK, &label))
+        let two_rows = alternate.and_then(|alt| label_rows([keys[0], alt], &glyphs));
+        let Some(label) = two_rows
+            .or_else(|| label(&keys, &glyphs))
+            .and_then(|label| gfx::shape(*front, BLACK, &label))
         else {
             continue;
         };
@@ -1163,6 +1198,46 @@ mod tests {
         assert_eq!(labels_for(Some(&bound), &[PadControl::RightStickUp]), None);
         // Without bindings, the stand-in pad's keys.
         assert_eq!(labels_for(None, &[PadControl::A]), Some(vec!["\u{21B5}"]));
+    }
+
+    #[test]
+    fn shared_a_icon_shows_enter_and_shift_without_changing_the_space_icon() {
+        use super::{KeyLabels, key_caps_with_labels, label_rows};
+        use std::cell::RefCell;
+
+        let bindings = [
+            (PadControl::A, vec![0x10, 0x20, VK_RETURN]),
+            (PadControl::X, vec![0x20]),
+        ];
+        let labels = KeyLabels::from_bound(Some(&bindings));
+        assert_eq!(labels.for_icon(controls(30).unwrap()), Some((vec!["Shift"], Some("Enter"))));
+        assert_eq!(labels.for_icon(controls(32).unwrap()), Some((vec!["Space"], None)));
+
+        let original = icon_movie(&known_icons());
+        let characters = RefCell::new(String::new());
+        let glyph = |character| {
+            characters.borrow_mut().push(character);
+            square(character)
+        };
+        key_caps_with_labels(&original, &labels, &glyph).unwrap();
+        assert!(characters.into_inner().contains('E'));
+
+        let rows = label_rows(["Shift", "Enter"], &squares("ShiftEnter")).unwrap();
+        assert!(rows[0].start.y < rows[5].start.y);
+    }
+
+    #[test]
+    fn shared_a_icon_uses_a_custom_alternate_and_deduplicates_enter() {
+        use super::KeyLabels;
+
+        let bindings = [
+            (PadControl::A, vec![VK_RETURN, VK_RETURN, b'G']),
+            (PadControl::X, vec![b'G']),
+        ];
+        let labels = KeyLabels::from_bound(Some(&bindings));
+        assert_eq!(labels.for_icon(controls(30).unwrap()), Some((vec!["Enter"], Some("G"))));
+        let cleared = KeyLabels::from_bound(Some(&[(PadControl::A, vec![])]));
+        assert_eq!(cleared.for_icon(controls(30).unwrap()), None);
     }
 
     fn line(x: i32, y: i32) -> Edge {

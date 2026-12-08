@@ -13744,6 +13744,7 @@ impl Host {
                 tracing::warn!(error = %e, "window: DXGI still handles Alt+Enter (its full-screen state shows nothing)");
             }
             SHOWN_IN.store(hwnd.0 as usize, Ordering::Release);
+            set_bundled_window_icon(hwnd);
             // Apply startup display mode (`LARP_DISPLAY_MODE=borderless|fullscreen|windowed`)
             // asynchronously via PostMessageW to the window thread so we never deadlock the
             // Win32 message loop from the render thread (Issue #31 & Wine PR #23).
@@ -13787,6 +13788,38 @@ impl Host {
                 hwnd,
                 meter: Meter::new(),
             })
+        }
+    }
+}
+
+/// Use the optional icon from a portable bundle for the actual presentation window.
+fn set_bundled_window_icon(hwnd: HWND) {
+    use std::os::windows::ffi::OsStrExt;
+
+    // Keep both loaded icon handles alive for all windows until process exit.
+    static ICONS: OnceLock<[usize; 2]> = OnceLock::new();
+    let icons = ICONS.get_or_init(|| {
+        let Some(path) = std::env::current_exe().ok()
+            .and_then(|exe| exe.parent().map(|dir| dir.join("window.ico")))
+        else {
+            return [0; 2];
+        };
+        let name: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        [(SM_CXICON, SM_CYICON), (SM_CXSMICON, SM_CYSMICON)].map(|(x, y)| {
+            // SAFETY: name is a live, NUL-terminated filename, and the loaded icon is retained.
+            unsafe {
+                LoadImageW(
+                    None, PCWSTR(name.as_ptr()), IMAGE_ICON,
+                    GetSystemMetrics(x), GetSystemMetrics(y), LR_LOADFROMFILE,
+                )
+                .map_or(0, |icon| icon.0 as usize)
+            }
+        })
+    });
+    for (kind, icon) in [ICON_BIG, ICON_SMALL].into_iter().zip(icons.iter().copied()) {
+        if icon != 0 {
+            // SAFETY: hwnd is the current presentation window. Posting avoids waiting on its thread.
+            let _ = unsafe { PostMessageW(Some(hwnd), WM_SETICON, WPARAM(kind as usize), LPARAM(icon as isize)) };
         }
     }
 }

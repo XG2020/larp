@@ -8,10 +8,17 @@ internal class NavyWindow : Form
 {
     private const int CaptionHeight = 42;
     private const int ResizeEdge = 6;
+    private const int WmActivate = 0x0006;
+    private const int WmShowWindow = 0x0018;
     private const int WmNcCalcSize = 0x0083;
     private const int WmNcHitTest = 0x0084;
+    private const int WmNcPaint = 0x0085;
+    private const int WmNcActivate = 0x0086;
     private const int WmGetMinMaxInfo = 0x0024;
     private const int WmSysCommand = 0x0112;
+    private const int WmThemeChanged = 0x031a;
+    private const int WmDwmCompositionChanged = 0x031e;
+    private const int WmDwmColorizationChanged = 0x0320;
     private const int ScMinimize = 0xf020;
     private const int ScMaximize = 0xf030;
     private const int ScRestore = 0xf120;
@@ -38,10 +45,9 @@ internal class NavyWindow : Form
 
     internal void SetContentSize(Size size, Size minimum)
     {
-        int edge = resizable ? ResizeEdge : 1;
-        Size = new Size(size.Width + 2 * edge, size.Height + CaptionHeight + edge);
+        Size = new Size(size.Width, size.Height + CaptionHeight);
         if (!minimum.IsEmpty)
-            MinimumSize = new Size(minimum.Width + 2 * edge, minimum.Height + CaptionHeight + edge);
+            MinimumSize = new Size(minimum.Width, minimum.Height + CaptionHeight);
     }
 
     protected override CreateParams CreateParams
@@ -96,15 +102,15 @@ internal class NavyWindow : Form
     {
         if (caption == null) return;
         bool expanded = WindowState == FormWindowState.Maximized;
-        int edge = expanded ? 0 : resizable ? ResizeEdge : 1;
-        var insets = new Padding(edge, CaptionHeight, edge, edge);
+        // Keep resize hit targets without reserving a visible client border.
+        var insets = new Padding(0, CaptionHeight, 0, 0);
         if (Padding != insets) Padding = insets;
         if (maximize != null)
         {
             maximize.Restore = expanded;
             if (chromeTips != null) chromeTips.SetToolTip(maximize, maximize.AccessibleName);
         }
-        caption.ResizeInset = resizable ? edge : 0;
+        caption.ResizeInset = resizable && !expanded ? ResizeEdge : 0;
         PositionCaption();
     }
 
@@ -130,14 +136,45 @@ internal class NavyWindow : Form
     protected override void OnHandleCreated(EventArgs args)
     {
         base.OnHandleCreated(args);
+        ApplyDwmFrame(Handle);
+    }
+
+    private void ApplyDwmFrame(IntPtr window)
+    {
+        const int immersiveDarkMode = 20;
+        const int cornerPreference = 33;
         const int borderColor = 34;
-        int colorNone = unchecked((int)0xfffffffeU);
-        // Windows versions without this DWM attribute keep their default shadow.
-        DwmSetWindowAttribute(Handle, borderColor, ref colorNone, sizeof(int));
+        int dark = 1;
+        int rounded = windowButtons ? 2 : 3; // DWMWCP_ROUND / DWMWCP_ROUNDSMALL
+        int colorNone = unchecked((int)0xfffffffeU); // DWMWA_COLOR_NONE
+        // Older Windows versions can ignore these attributes. The custom client
+        // frame still fills the window and keeps the same resize hit targets.
+        DwmSetWindowAttribute(window, immersiveDarkMode, ref dark, sizeof(int));
+        DwmSetWindowAttribute(window, borderColor, ref colorNone, sizeof(int));
+        DwmSetWindowAttribute(window, cornerPreference, ref rounded, sizeof(int));
     }
 
     protected override void WndProc(ref Message message)
     {
+        if (message.Msg == WmShowWindow && message.WParam != IntPtr.Zero)
+            ApplyDwmFrame(message.HWnd);
+        if (message.Msg == WmNcPaint)
+        {
+            // The whole frame is painted in the client area, including during
+            // the native move/resize loop.
+            message.Result = IntPtr.Zero;
+            return;
+        }
+        if (message.Msg == WmNcActivate)
+        {
+            ApplyDwmFrame(message.HWnd);
+            // Keep native activation, but avoid the default frame repaint.
+            Message activation = message;
+            activation.LParam = new IntPtr(-1);
+            base.WndProc(ref activation);
+            message.Result = activation.Result;
+            return;
+        }
         if (message.Msg == WmNcCalcSize)
         {
             // Retain the native move and size styles with a full client frame.
@@ -154,6 +191,9 @@ internal class NavyWindow : Form
         base.WndProc(ref message);
         if (message.Msg == WmGetMinMaxInfo && message.LParam != IntPtr.Zero)
             ConstrainMaximizedFrame(message.HWnd, message.LParam);
+        else if (message.Msg == WmActivate || message.Msg == WmThemeChanged || message.Msg == WmDwmCompositionChanged
+            || message.Msg == WmDwmColorizationChanged)
+            ApplyDwmFrame(message.HWnd);
     }
 
     private int ChromeHit(IntPtr position)
@@ -300,7 +340,7 @@ internal sealed class TitleBar : Panel
     protected override void OnLayout(LayoutEventArgs args)
     {
         base.OnLayout(args);
-        int start = ClientSize.Width - ButtonWidth * Controls.Count;
+        int start = ClientSize.Width - inset - ButtonWidth * Controls.Count;
         for (int index = 0; index < Controls.Count; index++)
         {
             var button = Controls[index];
@@ -312,7 +352,7 @@ internal sealed class TitleBar : Panel
     protected override void OnPaint(PaintEventArgs args)
     {
         base.OnPaint(args);
-        var titleBounds = new Rectangle(16, 0, Math.Max(0, ClientSize.Width - ButtonWidth * Controls.Count - 24), Height);
+        var titleBounds = new Rectangle(16, 0, Math.Max(0, ClientSize.Width - inset - ButtonWidth * Controls.Count - 24), Height);
         TextRenderer.DrawText(args.Graphics, title, Font, titleBounds, Color.FromArgb(228, 239, 251),
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine
             | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);

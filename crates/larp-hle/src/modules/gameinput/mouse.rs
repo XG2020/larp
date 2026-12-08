@@ -373,9 +373,9 @@ pub(crate) const CONTROLS: &[ControlMeta] = &[
     },
 ];
 
-/// The keys that fly an aircraft from the pilot's seat (`flight_*`,
-/// `flight_gear` in `controls.ini`). All unbound by default (the Modern PC
-/// profile): mouse & keyboard then flies as before, through the on-foot keys.
+/// The keys that fly an aircraft from the pilot's seat (`flight_*` in `controls.ini`).
+/// The two presets share the pilot layout. Without flight bindings, aircraft
+/// use the ordinary movement and button bindings.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct FlightBinds {
     throttle_up: Vec<u8>,
@@ -454,7 +454,7 @@ struct Bindings {
     radio_vks: Vec<u8>,
     /// Held while driving: headlights (presses B). None by default.
     headlights_vks: Vec<u8>,
-    /// Held: the mouse places the left / right stick (puzzle drag). None by default.
+    /// Held: the mouse places the left / right stick for puzzles.
     left_drag_vks: Vec<u8>,
     right_drag_vks: Vec<u8>,
     /// Pilot-seat keys. None by default.
@@ -1288,9 +1288,9 @@ pub(crate) fn clear_control(control_key: &str) -> Result<PathBuf, String> {
 
 /// A set of key & mouse bindings the F10 Controls tab can switch between.
 ///
-/// `Modern` is the built-in layout (a file without binding keys); `Classic` is the
-/// classic PC action-game layout (`CLASSIC_PRESET`); `Custom` is whatever the file
-/// says, and is what any single rebind, clear or hand-edit turns the profile into.
+/// `Modern` is the default ground layout with pilot and puzzle bindings.
+/// `Classic` uses the classic PC action-game layout. `Custom` uses the file's
+/// bindings and is the profile selected after editing or clearing a key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Profile {
     Modern,
@@ -1326,15 +1326,22 @@ impl Profile {
         }
     }
 
-    /// The `controls.ini` entries the profile sets (every binding key it does
-    /// not list is unbound from the file, i.e. at the built-in default).
-    fn preset(self) -> &'static [(&'static str, &'static str)] {
-        match self {
-            Profile::Classic => CLASSIC_PRESET,
-            Profile::Modern | Profile::Custom => &[],
-        }
+    /// Entries set by the preset. Omitted keys use the built-in ground layout.
+    fn preset(self) -> impl Iterator<Item = (&'static str, &'static str)> {
+        let (ground, flight) = match self {
+            Profile::Modern => (MODERN_PRESET, FLIGHT_PRESET),
+            Profile::Classic => (CLASSIC_PRESET, FLIGHT_PRESET),
+            Profile::Custom => (&[][..], &[][..]),
+        };
+        ground.iter().chain(flight).copied()
     }
 }
+
+// Keep the side mouse buttons available for the default shoulder actions.
+const MODERN_PRESET: &[(&str, &str)] = &[
+    ("left_stick_drag", "COMMA"),
+    ("right_stick_drag", "PERIOD"),
+];
 
 /// The Classic PC layout, mapped onto the title's Default pad scheme.
 ///
@@ -1381,11 +1388,12 @@ const CLASSIC_PRESET: &[(&str, &str)] = &[
     // Q in a vehicle -> D-pad Left (radio on foot; indicator / vehicle menu at the wheel).
     ("radio_wheel", "Q"),
     ("headlights", "H"),
-    // Added after the profile shipped (see `PRESET_ADDITIONS`): puzzle drag
-    // on the mouse's side buttons, and classic PC flight keys (pilot seat only).
     ("left_stick_drag", "MOUSE4"),
     ("right_stick_drag", "MOUSE5"),
-    // W/S control throttle, A/D yaw, and the numpad steers pitch and roll.
+];
+
+// W/S control throttle, A/D yaw, and the numpad steers pitch and roll.
+const FLIGHT_PRESET: &[(&str, &str)] = &[
     ("flight_throttle_up", "W, NUMADD"),
     ("flight_throttle_down", "S, NUMSUBTRACT"),
     ("flight_yaw_left", "A"),
@@ -1398,10 +1406,8 @@ const CLASSIC_PRESET: &[(&str, &str)] = &[
     ("flight_gear", "G"),
 ];
 
-/// Preset keys added after `profile = classic` files were already written. A
-/// file that names the profile but not these keys is still that profile:
-/// the missing keys take the preset's value (filled in at load, so the
-/// Classic PC profile picks up new bindings without turning Custom).
+/// Preset keys added after older files were written. Missing entries take
+/// their preset's value when the file is loaded.
 const PRESET_ADDITIONS: &[&str] = &[
     "left_stick_drag",
     "right_stick_drag",
@@ -1420,7 +1426,8 @@ const PRESET_ADDITIONS: &[&str] = &[
 /// `entries` with every [`PRESET_ADDITIONS`] key it lacks set to `p`'s value.
 fn with_preset_additions(entries: &HashMap<String, String>, p: Profile) -> HashMap<String, String> {
     let mut filled = entries.clone();
-    for &(key, value) in p.preset() {
+    let modern = (p == Profile::Modern).then(|| build_bindings(entries));
+    for (key, value) in p.preset() {
         if !PRESET_ADDITIONS.contains(&key) {
             continue;
         }
@@ -1428,8 +1435,23 @@ fn with_preset_additions(entries: &HashMap<String, String>, p: Profile) -> HashM
             || CONTROLS.iter().find(|meta| meta.key == key).is_some_and(|meta| {
                 meta.aliases.iter().any(|&alias| filled.contains_key(alias))
             });
-        if !named {
-            filled.insert(key.to_owned(), value.to_owned());
+        if named {
+            continue;
+        }
+        let value = if let Some(saved) = &modern {
+            value.split(", ").filter(|name| {
+                parse_vk(name).is_some_and(|vk| {
+                    !saved.flight.claims(vk)
+                        && !saved.left_drag_vks.contains(&vk)
+                        && !saved.right_drag_vks.contains(&vk)
+                        && (key.starts_with("flight_") || !saved.walk_vks.contains(&vk))
+                })
+            }).collect::<Vec<_>>().join(", ")
+        } else {
+            value.to_owned()
+        };
+        if !value.is_empty() {
+            filled.insert(key.to_owned(), value);
         }
     }
     filled
@@ -1478,8 +1500,7 @@ fn infer_profile(entries: &HashMap<String, String>) -> Profile {
     let matches = |p: Profile| {
         let preset: HashMap<String, String> = p
             .preset()
-            .iter()
-            .map(|&(k, v)| (k.to_owned(), v.to_owned()))
+            .map(|(k, v)| (k.to_owned(), v.to_owned()))
             .collect();
         build_bindings(&preset) == build_bindings(&with_preset_additions(entries, p))
     };
@@ -1499,20 +1520,35 @@ fn infer_profile(entries: &HashMap<String, String>) -> Profile {
     }
 }
 
-/// Apply the default only when the file selects neither a preset nor a binding.
-/// Older Classic files inherit just the flight and drag actions they did not have.
+/// Does an explicitly Modern file still use the built-in ground layout?
+/// Pilot and puzzle overrides may differ without preventing other new defaults.
+fn matches_modern_ground(entries: &HashMap<String, String>) -> bool {
+    let mut saved = build_bindings(entries);
+    saved.flight = FlightBinds::default();
+    saved.left_drag_vks.clear();
+    saved.right_drag_vks.clear();
+    saved == build_bindings(&HashMap::new())
+}
+
 fn initialize_profile(raw_text: &mut String, entries: &mut HashMap<String, String>) -> Profile {
     let selected = entries.get("profile").and_then(|value| Profile::parse(value));
-    if !binding_key_names().iter().any(|&key| entries.contains_key(key)) {
-        let profile = selected.unwrap_or(Profile::Classic);
-        if profile == Profile::Classic {
-            apply_profile_to(raw_text, entries, profile);
-        }
-        return profile;
+    if selected == Some(Profile::Classic)
+        && !binding_key_names().iter().any(|&key| entries.contains_key(key))
+    {
+        apply_profile_to(raw_text, entries, Profile::Classic);
+        return Profile::Classic;
     }
 
     let profile = infer_profile(entries);
-    let filled = with_preset_additions(entries, profile);
+    let preset = if selected == Some(Profile::Modern)
+        && profile == Profile::Custom
+        && matches_modern_ground(entries)
+    {
+        Profile::Modern
+    } else {
+        profile
+    };
+    let filled = with_preset_additions(entries, preset);
     for &key in PRESET_ADDITIONS {
         if !entries.contains_key(key)
             && let Some(value) = filled.get(key)
@@ -1543,7 +1579,7 @@ fn apply_profile_to(raw_text: &mut String, entries: &mut HashMap<String, String>
         let names = binding_key_names();
         *raw_text = remove_ini_keys(raw_text, &names);
         entries.retain(|k, _| !names.contains(&k.as_str()));
-        for &(k, v) in p.preset() {
+        for (k, v) in p.preset() {
             entries.insert(k.to_owned(), v.to_owned());
             *raw_text = upsert_ini_key(raw_text, k, &[], v);
         }
@@ -1595,8 +1631,8 @@ pub(crate) fn reset_defaults() -> Result<PathBuf, String> {
         s.wheel_invert = false;
         s.vehicle_auto_center = AutoCenterMode::On;
         s.enabled = controls_mode() != ControlsMode::Pad;
-        apply_profile_to(&mut s.raw_text, &mut s.entries, Profile::Classic);
-        s.profile = Profile::Classic;
+        apply_profile_to(&mut s.raw_text, &mut s.entries, Profile::Modern);
+        s.profile = Profile::Modern;
     })
 }
 
@@ -2724,7 +2760,7 @@ mod tests {
     }
 
     fn preset_map(p: Profile) -> HashMap<String, String> {
-        p.preset().iter().map(|&(k, v)| (k.to_owned(), v.to_owned())).collect()
+        p.preset().map(|(k, v)| (k.to_owned(), v.to_owned())).collect()
     }
 
     #[test]
@@ -2776,8 +2812,7 @@ mod tests {
         assert!(!parsed.contains_key("jump") && !parsed.contains_key("horn"));
         assert_eq!(parsed.get("sensitivity").map(String::as_str), Some("2.5"));
         assert_eq!(infer_profile(&parsed), Profile::Modern);
-        // Modern PC is exactly the default bindings.
-        assert_eq!(build_bindings(&parsed), build_bindings(&HashMap::new()));
+        assert_eq!(build_bindings(&parsed), build_bindings(&preset_map(Profile::Modern)));
 
         // Custom keeps the bindings, only names them.
         let mut text = "jump = J\n".to_owned();
@@ -2790,7 +2825,7 @@ mod tests {
     #[test]
     fn classic_preset_only_uses_known_binding_keys_and_valid_keys() {
         let names = binding_key_names();
-        for &(k, v) in CLASSIC_PRESET {
+        for (k, v) in Profile::Classic.preset() {
             assert!(names.contains(&k), "{k} is not a binding key");
             if !v.eq_ignore_ascii_case("none") {
                 for part in v.split(',') {
@@ -3147,42 +3182,80 @@ mod tests {
         assert!((dx.hypot(dy) - 1.0).abs() < 1e-5);
     }
     #[test]
-    fn controls_without_bindings_start_classic_and_keep_options() {
+    fn controls_without_bindings_start_modern_and_keep_options() {
         let mut text = "sensitivity = 2.0\n".to_owned();
         let mut entries = parse_ini_text(&text);
-        assert_eq!(initialize_profile(&mut text, &mut entries), Profile::Classic);
+        assert_eq!(initialize_profile(&mut text, &mut entries), Profile::Modern);
         assert_eq!(entries, parse_ini_text(&text));
         assert_eq!(entries.get("sensitivity").map(String::as_str), Some("2.0"));
-        assert_eq!(infer_profile(&entries), Profile::Classic);
-        assert_eq!(build_bindings(&entries).flight.throttle_up, vec![b'W', 0x6B]);
+        assert_eq!(infer_profile(&entries), Profile::Modern);
+        assert_eq!(build_bindings(&entries), build_bindings(&preset_map(Profile::Modern)));
     }
 
     #[test]
-    fn explicit_modern_and_custom_bindings_keep_their_layout() {
-        for (raw, expected) in [
-            ("profile = modern\n", Profile::Modern),
-            ("profile = custom\n", Profile::Custom),
-            ("sprint = J\nFlightPitchDown = none\n", Profile::Custom),
+    fn explicit_custom_and_remapped_ground_bindings_keep_their_layout() {
+        for raw in [
+            "profile = custom\n",
+            "profile = modern\nsprint = J\n",
+            "sprint = J\nFlightPitchDown = none\n",
         ] {
             let mut text = raw.to_owned();
             let mut entries = parse_ini_text(raw);
             let original = build_bindings(&entries);
-            assert_eq!(initialize_profile(&mut text, &mut entries), expected);
+            assert_eq!(initialize_profile(&mut text, &mut entries), Profile::Custom);
             assert_eq!(text, raw);
             assert_eq!(build_bindings(&entries), original);
         }
     }
 
     #[test]
-    fn modern_preset_binds_no_flight_or_drag_keys() {
-        let b = build_bindings(&HashMap::new());
-        assert!(!b.flight.any());
-        assert!(b.left_drag_vks.is_empty() && b.right_drag_vks.is_empty());
-        // The Modern PC profile is still a file that binds nothing.
-        assert_eq!(infer_profile(&HashMap::new()), Profile::Modern);
-        let mut modern = HashMap::new();
-        modern.insert("profile".to_owned(), "modern".to_owned());
-        assert_eq!(with_preset_additions(&modern, Profile::Modern), modern);
+    fn older_modern_config_gets_new_keys_without_changing_ground_bindings() {
+        for selection in ["", "profile = modern\r\n"] {
+            let raw = format!("{selection}sprint = Shift ; keep the comment\r\nconfirm = Enter\r\n");
+            let mut text = raw.clone();
+            let mut entries = parse_ini_text(&text);
+            assert_eq!(initialize_profile(&mut text, &mut entries), Profile::Modern);
+            assert!(text.starts_with(&raw));
+            assert_eq!(entries, parse_ini_text(&text));
+            let modern = build_bindings(&entries);
+            assert!(matches_modern_ground(&entries));
+            assert_eq!(modern.flight, build_bindings(&preset_map(Profile::Classic)).flight);
+            assert_eq!(modern.left_drag_vks, vec![0xBC]);
+            assert_eq!(modern.right_drag_vks, vec![0xBE]);
+        }
+    }
+
+    #[test]
+    fn modern_upgrade_keeps_disables_and_avoids_custom_flight_and_drag_claims() {
+        let raw = "profile = modern\nFlightPitchDown = none\nflight_fire = W\nleft_stick_drag = PERIOD\n";
+        let mut text = raw.to_owned();
+        let mut entries = parse_ini_text(raw);
+        assert_eq!(initialize_profile(&mut text, &mut entries), Profile::Custom);
+        assert!(text.starts_with(raw));
+        assert_eq!(entries, parse_ini_text(&text));
+        assert!(!entries.contains_key("flight_pitch_down"));
+        assert!(!entries.contains_key("right_stick_drag"));
+        let modern = build_bindings(&entries);
+        assert!(modern.flight.pitch_down.is_empty());
+        assert_eq!(modern.flight.fire, vec![b'W']);
+        assert_eq!(modern.flight.throttle_up, vec![0x6B]);
+        assert_eq!(modern.flight.throttle_down, vec![b'S', 0x6D]);
+        assert_eq!(modern.left_drag_vks, vec![0xBE]);
+        assert!(modern.right_drag_vks.is_empty());
+    }
+
+    #[test]
+    fn modern_prompt_bindings_still_list_shift_enter_space_and_mouse_shoulders() {
+        use larp_core::pad::PadControl as C;
+        let modern = build_bindings(&preset_map(Profile::Modern));
+        let bound = bound_keys_of(&modern);
+        assert_eq!(keys_of(&bound, C::A), vec![0x10, 0x0D]);
+        assert_eq!(keys_of(&bound, C::X), vec![0x20]);
+        assert_eq!(keys_of(&bound, C::LeftShoulder), vec![0x09, 0x05]);
+        assert_eq!(keys_of(&bound, C::RightShoulder), vec![b'Q', 0x06]);
+        assert_eq!(eval_buttons(&modern, &[], MB_X1, false, false, false), LEFT_SHOULDER);
+        assert_eq!(eval_buttons(&modern, &[], MB_X2, false, false, false), RIGHT_SHOULDER);
+        assert_eq!(eval_buttons(&modern, &[ks(0xBC), ks(0xBE)], 0, false, false, false), 0);
     }
 
     #[test]
@@ -3208,7 +3281,7 @@ mod tests {
         assert_eq!(b.left_drag_vks, vec![0x05]);
         assert_eq!(b.right_drag_vks, vec![0x06]);
         for k in PRESET_ADDITIONS {
-            assert!(CLASSIC_PRESET.iter().any(|&(n, _)| n == *k), "{k} is not in the preset");
+            assert!(Profile::Classic.preset().any(|(n, _)| n == *k), "{k} is not in the preset");
             assert!(CONTROLS.iter().any(|m| m.key == *k && m.default_text == "none"), "{k}: unbound by default");
         }
     }
@@ -3240,17 +3313,19 @@ mod tests {
     }
 
     #[test]
-    fn switching_to_modern_removes_flight_and_drag_keys() {
+    fn switching_presets_installs_their_flight_and_drag_keys() {
         let mut text = "sensitivity = 2.0\nflight_pitch_down = NUM8\nleft_stick_drag = MOUSE4\nprofile = classic\n".to_owned();
         let mut entries = parse_ini_text(&text);
         apply_profile_to(&mut text, &mut entries, Profile::Modern);
         let parsed = parse_ini_text(&text);
-        assert!(!parsed.contains_key("flight_pitch_down"));
-        assert!(!parsed.contains_key("left_stick_drag"));
+        assert_eq!(parsed.get("flight_pitch_down").map(String::as_str), Some("NUM8"));
+        assert_eq!(parsed.get("left_stick_drag").map(String::as_str), Some("COMMA"));
+        assert_eq!(infer_profile(&parsed), Profile::Modern);
         assert_eq!(parsed.get("sensitivity").map(String::as_str), Some("2.0"));
         apply_profile_to(&mut text, &mut entries, Profile::Classic);
         let parsed = parse_ini_text(&text);
         assert_eq!(parsed.get("flight_roll_right").map(String::as_str), Some("NUM6"));
+        assert_eq!(parsed.get("left_stick_drag").map(String::as_str), Some("MOUSE4"));
         assert_eq!(infer_profile(&parsed), Profile::Classic);
     }
 
