@@ -101,7 +101,7 @@ internal sealed class Launcher : NavyWindow
 
     private static Icon ReadExecutableIcon()
     {
-        try { return System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath); }
+        try { return System.Drawing.Icon.ExtractAssociatedIcon(typeof(Launcher).Assembly.Location); }
         catch (ArgumentException) { return null; }
         catch (IOException) { return null; }
         catch (System.Runtime.InteropServices.ExternalException) { return null; }
