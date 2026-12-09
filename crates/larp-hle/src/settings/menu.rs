@@ -2,8 +2,8 @@
 //! d-pad or left stick, A and B and the shoulders, or by the keyboard's
 //! arrows, Enter, Escape, Tab and the page keys (`crate::modules::gameinput`
 //! gives the buttons held at each of its polls). While it is open, and
-//! until everything is let go after it closes, the title is given no pad
-//! or keyboard input. Drawn by `larp_gpu::overlay`.
+//! briefly after it closes, the title is given no pad or keyboard input.
+//! Drawn by `larp_gpu::overlay`.
 
 use std::time::{Duration, Instant};
 
@@ -43,6 +43,37 @@ const DIRECTIONS: u32 = UP | DOWN | LEFT | RIGHT;
 /// A direction held repeats after this, then this often.
 const REPEAT_AFTER: Duration = Duration::from_millis(350);
 const REPEAT_EVERY: Duration = Duration::from_millis(90);
+/// A slow View + Menu release can take about a second. A stuck input must
+/// still let the player resume after a bounded wait.
+const SWALLOW_MAX: Duration = Duration::from_secs(2);
+
+/// Digital inputs held when the menu closes or a binding is captured.
+struct Swallow {
+    pad_buttons: u32,
+    keys: Vec<u8>,
+    deadline: Instant,
+}
+
+impl Swallow {
+    fn new(pad_buttons: u32, keys: &[u8], now: Instant) -> Self {
+        Self { pad_buttons, keys: keys.to_vec(), deadline: now + SWALLOW_MAX }
+    }
+
+    /// Keep blocking while a captured input is down, up to the deadline.
+    fn blocking(swallow: &mut Option<Self>, pad_buttons: u32, keys: &[u8], now: Instant) -> bool {
+        let Some(wait) = swallow else { return false };
+        let still_held = wait.pad_buttons & pad_buttons != 0
+            || wait.keys.iter().any(|key| keys.contains(key));
+        if still_held {
+            if now < wait.deadline {
+                return true;
+            }
+            tracing::warn!("settings menu: input still held after a two-second release wait");
+        }
+        *swallow = None;
+        false
+    }
+}
 
 const COLUMNS: u16 = 76;
 /// Options shown at once; the list scrolls past them.
@@ -117,14 +148,17 @@ pub(super) struct Menu {
     rebind: Option<Rebind>,
     /// The binding editor opened from the new-look Controls tab.
     key_bindings_open: bool,
-    /// Ignore navigation keys until all keys are released after a rebind finishes.
-    rebind_swallow: bool,
+    /// Ignore navigation input briefly after a rebind finishes.
+    rebind_swallow: Option<Swallow>,
     /// What was held at the last poll.
     held: u32,
+    /// Digital input snapshot from the poll while the menu was open.
+    last_pad_buttons: u32,
+    last_keys: Vec<u8>,
     /// The direction repeating and when it repeats next.
     repeat: Option<(u32, Instant)>,
-    /// Closed, and the title gets nothing until all is let go.
-    swallow: bool,
+    /// Closed, and the title gets nothing until the close inputs are released or the wait expires.
+    swallow: Option<Swallow>,
     /// A line for the next panel (a confirmation or refused change).
     pub(super) note: Option<String>,
     /// The menu's own file (style, console, see-through and the start
@@ -254,20 +288,22 @@ fn nearest_sens_idx(sens: f32) -> usize {
         .map_or(4, |(i, _)| i)
 }
 
-/// Legacy signature kept for callers/tests without raw key list.
-#[allow(dead_code)]
-pub fn input(held: u32, anything: bool) -> bool {
-    input_with_keys(held, anything, &[])
-}
-
-/// The menu's share of a poll of the input: `held` actions, `anything` pressed,
-/// and `raw_vks` (currently held keyboard virtual keys for live key rebinding).
+/// One menu poll with the held actions, digital pad buttons and keyboard virtual keys.
 /// Returns true if the title is to get no input from this poll.
-pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
+pub fn input(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
     let mut guard = state();
     let Some(s) = guard.as_mut() else {
         return false;
     };
+    poll(s, held, pad_buttons, raw_vks, Instant::now())
+}
+
+fn poll(s: &mut State, held: u32, pad_buttons: u32, raw_vks: &[u8], now: Instant) -> bool {
+    if s.menu.open {
+        s.menu.last_pad_buttons = pad_buttons;
+        s.menu.last_keys.clear();
+        s.menu.last_keys.extend_from_slice(raw_vks);
+    }
     // While listening for a keybind press, capture the next keyboard key.
     if s.menu.open
         && let Some(mut rb) = s.menu.rebind
@@ -286,7 +322,7 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
         if let Some(vk) = rebind_key(pressed, raw_vks) {
             s.menu.rebind = None;
             mouse::set_capturing_rebind(false);
-            s.menu.rebind_swallow = true;
+            s.menu.rebind_swallow = Some(Swallow::new(pad_buttons, raw_vks, now));
             let meta = mouse::CONTROLS[rb.control_idx];
             if vk == 0x1B {
                 s.menu.note = Some(t("controls.rebind.cancelled").to_owned());
@@ -322,13 +358,10 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
         return true;
     }
 
-    if s.menu.open && s.menu.rebind_swallow {
-        if !anything {
-            s.menu.rebind_swallow = false;
-            s.menu.held = 0;
-        } else {
-            s.menu.held = held;
-        }
+    if s.menu.open && s.menu.rebind_swallow.is_some() {
+        Swallow::blocking(&mut s.menu.rebind_swallow, pad_buttons, raw_vks, now);
+        // A key still down at timeout must not register as a new press.
+        s.menu.held = held;
         return true;
     }
 
@@ -349,19 +382,14 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
         } else {
             s.menu.open = true;
             super::set_menu_open(true);
-            s.menu.swallow = false;
+            s.menu.swallow = None;
             show(s);
         }
         return true;
     }
     if !s.menu.open {
-        if s.menu.swallow && anything {
-            return true;
-        }
-        s.menu.swallow = false;
-        return false;
+        return Swallow::blocking(&mut s.menu.swallow, pad_buttons, raw_vks, now);
     }
-    let now = Instant::now();
     let mut act = pressed;
     match s.menu.repeat {
         _ if pressed & DIRECTIONS != 0 => {
@@ -404,11 +432,11 @@ pub(super) fn close(s: &mut State) {
     s.menu.edit = None;
     s.menu.rebind = None;
     s.menu.key_bindings_open = false;
-    s.menu.rebind_swallow = false;
+    s.menu.rebind_swallow = None;
     mouse::set_capturing_rebind(false);
     s.menu.repeat = None;
     s.menu.note = None;
-    s.menu.swallow = true;
+    s.menu.swallow = Some(Swallow::new(s.menu.last_pad_buttons, &s.menu.last_keys, Instant::now()));
     overlay::hide();
 }
 
@@ -1204,22 +1232,26 @@ fn show_classic(s: &State) {
 mod tests {
     use super::*;
 
-    #[test]
-    fn new_look_key_bindings_returns_to_the_same_selection() {
-        let mut s = State {
+    fn state_for_menu(menu: Menu) -> State {
+        State {
             path: std::path::PathBuf::new(),
             file: file::File::parse(""),
             opts: Vec::new(),
-            menu: Menu {
-                open: true,
-                page: TAB_UNTESTED,
-                values: Some([("style".to_owned(), "new".to_owned())].into()),
-                ..Menu::default()
-            },
+            menu,
             manager: None,
             live: false,
             applied: false,
-        };
+        }
+    }
+
+    #[test]
+    fn new_look_key_bindings_returns_to_the_same_selection() {
+        let mut s = state_for_menu(Menu {
+            open: true,
+            page: TAB_UNTESTED,
+            values: Some([("style".to_owned(), "new".to_owned())].into()),
+            ..Menu::default()
+        });
 
         act_on(&mut s, NEXT_PAGE);
         act_on(&mut s, RIGHT);
@@ -1255,5 +1287,43 @@ mod tests {
     fn gamepad_back_cancels_a_rebind_even_when_a_keyboard_key_is_down() {
         assert_eq!(rebind_key(BACK, &[b'Q']), Some(0x1B));
         assert_eq!(rebind_key(0, &[b'Q']), Some(b'Q'));
+    }
+
+    #[test]
+    fn f10_close_releases_input_on_button_release_or_timeout() {
+        const MENU: u32 = 0x1;
+        const VIEW: u32 = 0x2;
+
+        let mut s = state_for_menu(Menu { open: true, ..Menu::default() });
+        assert!(poll(&mut s, TOGGLE | RIGHT, VIEW | MENU, &[], Instant::now()));
+        assert!(!s.menu.open);
+        let deadline = s.menu.swallow.as_ref().unwrap().deadline;
+        assert!(poll(&mut s, RIGHT, VIEW, &[], deadline - Duration::from_secs(1)));
+        // A stick still held right and a new key must not delay release.
+        assert!(!poll(&mut s, RIGHT, 0, &[b'W'], deadline - Duration::from_millis(100)));
+
+        s.menu.open = true;
+        let f10 = &[0x79];
+        assert!(poll(&mut s, TOGGLE, 0, f10, Instant::now()));
+        let deadline = s.menu.swallow.as_ref().unwrap().deadline;
+        assert!(poll(&mut s, TOGGLE, 0, f10, deadline - Duration::from_millis(1)));
+        assert!(!poll(&mut s, TOGGLE, 0, f10, deadline));
+        assert!(!poll(&mut s, TOGGLE, 0, f10, deadline + Duration::from_millis(8)));
+        assert!(!s.menu.open);
+    }
+
+    #[test]
+    fn f10_rebind_wait_keeps_held_actions_from_firing_at_timeout() {
+        let now = Instant::now();
+        let mut s = state_for_menu(Menu {
+            open: true,
+            rebind_swallow: Some(Swallow::new(0, &[0x79], now)),
+            held: TOGGLE,
+            ..Menu::default()
+        });
+        assert!(poll(&mut s, TOGGLE, 0, &[0x79], now + SWALLOW_MAX));
+        assert!(s.menu.rebind_swallow.is_none());
+        assert!(poll(&mut s, TOGGLE, 0, &[0x79], now + SWALLOW_MAX + Duration::from_millis(8)));
+        assert!(s.menu.open);
     }
 }
