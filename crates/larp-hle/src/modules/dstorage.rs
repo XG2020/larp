@@ -762,12 +762,21 @@ fn staging_bytes(request: &Request) -> u64 {
         + u64::from(two_stages) * u64::from(request.intermediate_size)
 }
 
+/// Releases a transient mip destination from a read that will never run.
+/// Call this outside the scheduler lock.
+fn drop_unrun(command: Command) {
+    if let Command::Read(_, Some(into)) = command {
+        larp_gpu::mips::landed(into, false);
+    }
+}
+
 /// Ends a queue: what was not started is dropped, and this waits for the
 /// reads already running (they write title memory).
 fn close_lane(id: u64) {
     let Some(scheduler) = scheduler() else {
         return;
     };
+    let mut dropped = Vec::new();
     let mut lanes = scheduler.lock();
     let Lanes { lanes: queues, destinations, .. } = &mut *lanes;
     let Some(lane) = queues.get_mut(&id) else {
@@ -775,9 +784,19 @@ fn close_lane(id: u64) {
     };
     lane.closed = true;
     for command in lane.unsubmitted.drain(..) {
-        if let Command::Read(r, _) = command { destinations.remove(r.address_destination()); }
+        if let Command::Read(r, into) = command {
+            destinations.remove(r.address_destination());
+            if let Some(into) = into {
+                dropped.push(into);
+            }
+        }
     }
-    for (_, r, _, _) in lane.reads.drain(..) { destinations.remove(r.address_destination()); }
+    for (_, r, _, into) in lane.reads.drain(..) {
+        destinations.remove(r.address_destination());
+        if let Some(into) = into {
+            dropped.push(into);
+        }
+    }
     lane.statuses.clear(); // releases their arrays
     while lanes.lanes.get(&id).is_some_and(|l| !l.running.is_empty()) {
         lanes = scheduler
@@ -787,6 +806,10 @@ fn close_lane(id: u64) {
     }
     lanes.lanes.remove(&id);
     scheduler.finished.notify_all();
+    drop(lanes);
+    for into in dropped {
+        larp_gpu::mips::landed(into, false);
+    }
 }
 
 /// A read request as the title builds it, 0x48 bytes.
@@ -938,12 +961,15 @@ fn queue(this: QueueRef, command: Command) {
     // SAFETY: a queue we created and the title still holds.
     let id = unsafe { &*this }.state.id;
     let Some(scheduler) = scheduler() else {
+        drop_unrun(command);
         return;
     };
     let mut lanes = scheduler.lock();
     loop {
         let Some(lane) = lanes.lanes.get(&id).filter(|l| !l.closed) else {
-            return; // closed: dropped (a status releases its array)
+            drop(lanes);
+            drop_unrun(command);
+            return;
         };
         // One slot stays free, as the console's count of empty slots says.
         if lane.entries() + 1 < lane.capacity.max(2) {
@@ -963,6 +989,8 @@ fn queue(this: QueueRef, command: Command) {
     }
     let Lanes { lanes: queues, destinations, .. } = &mut *lanes;
     let Some(lane) = queues.get_mut(&id) else {
+        drop(lanes);
+        drop_unrun(command);
         return;
     };
     if let Command::Read(r, _) = &command { destinations.add(r.address_destination()); }
@@ -1500,8 +1528,17 @@ mod queue_tests {
         raw.cast()
     }
 
+    /// Tests share the scheduler, including its staging budget, and the
+    /// process-wide mip destination table. Keep a new buffer from reusing an
+    /// address before the test that freed it has checked the table.
+    fn queue_test_guard() -> MutexGuard<'static, ()> {
+        static ONE: Mutex<()> = Mutex::new(());
+        ONE.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     #[test]
     fn cancelling_a_queue_leaves_an_overlapping_running_read_protected() {
+        let _one = queue_test_guard();
         let (a, b) = (queue_for_test(), queue_for_test());
         let mut bytes = [0u8; 96];
         let source = [1u8; 32];
@@ -1533,5 +1570,112 @@ mod queue_tests {
         assert!(!destination_in_flight(at, 32));
         release(a);
         release(b);
+    }
+
+    const MIP_TEST_BYTES: u32 = 64;
+
+    fn mip_read_fixture(options: u64) -> (u64, *mut u8, Request) {
+        let len = u64::from(MIP_TEST_BYTES);
+        let handle = larp_gpu::mips::hand_out(&larp_gpu::mips::Range {
+            kind: larp_gpu::mips::Kind::Whole,
+            texinfo: 0x1000,
+            class: 0,
+            desc: [0; 14],
+            first: 0,
+            size: len,
+            cpu_read: true,
+            shifted: false,
+            content: None,
+        });
+        let ptr = larp_gpu::mips::read_into(handle, 0, len);
+        larp_gpu::mips::issued(handle);
+        assert!(larp_gpu::mips::reads_pending(handle));
+        assert!(matches!(
+            larp_gpu::mips::destination(ptr as usize, MIP_TEST_BYTES as usize),
+            Destination::Buffer(_)
+        ));
+
+        let request = Request {
+            options,
+            destination: ptr.cast(),
+            _page_offset: 0,
+            destination_size: MIP_TEST_BYTES,
+            source: std::ptr::null(),
+            offset: 0,
+            source_size: MIP_TEST_BYTES,
+            intermediate_size: 0,
+            tag: 0,
+            name: std::ptr::null(),
+        };
+        (handle, ptr, request)
+    }
+
+    fn assert_mip_destination_released(handle: u64, ptr: *mut u8) {
+        let len = MIP_TEST_BYTES as usize;
+        assert!(!destination_in_flight(ptr as usize, len));
+        assert!(!larp_gpu::mips::reads_pending(handle));
+        assert!(matches!(
+            larp_gpu::mips::destination(ptr as usize, len),
+            Destination::Title
+        ));
+        larp_gpu::mips::release(handle);
+    }
+
+    #[test]
+    fn close_lane_releases_unsubmitted_mip_destinations() {
+        let _one = queue_test_guard();
+        let q = queue_for_test();
+        let (handle, ptr, request) = mip_read_fixture(MEMORY_SOURCE);
+        enqueue_request(q, &request);
+        close(q);
+        release(q);
+
+        assert_mip_destination_released(handle, ptr);
+    }
+
+    #[test]
+    fn close_lane_releases_submitted_unstarted_mip_destinations() {
+        let _one = queue_test_guard();
+        let q = queue_for_test();
+        let (handle, ptr, mut request) = mip_read_fixture(0);
+        let scheduler = scheduler().unwrap();
+        {
+            // A whole-budget read cannot start while another read holds
+            // one byte. Keep it pending for close() to discard.
+            let mut lanes = scheduler.lock();
+            request.source_size = u32::try_from(lanes.staging.max(1)).unwrap();
+            lanes.staged += 1;
+        }
+        enqueue_request(q, &request);
+        let waiting = {
+            let mut lanes = scheduler.lock();
+            // SAFETY: this test holds the queue until release(q).
+            let id = unsafe { (*q).state.id };
+            lanes.submit(id);
+            lanes.lanes[&id].reads.len()
+        };
+        close(q);
+        {
+            let mut lanes = scheduler.lock();
+            lanes.staged -= 1;
+            scheduler.work.notify_all();
+        }
+        release(q);
+
+        assert_eq!(waiting, 1);
+        assert_mip_destination_released(handle, ptr);
+    }
+
+    #[test]
+    fn enqueue_on_closed_queue_releases_mip_destination() {
+        let _one = queue_test_guard();
+        let q = queue_for_test();
+        close(q);
+
+        let (handle, ptr, request) = mip_read_fixture(MEMORY_SOURCE);
+        enqueue_request(q, &request);
+        release(q);
+
+        assert_mip_destination_released(handle, ptr);
     }
 }

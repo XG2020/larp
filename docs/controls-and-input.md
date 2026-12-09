@@ -14,37 +14,59 @@ Stock `larp` only supported keyboard-as-gamepad buttons with no mouse input. Our
 
 ### Default PC Keyboard & Mouse Bindings
 
+The PC presets follow the game's **Default** controller layout. These keys send the Xbox inputs shown here. The game selects the action for the current context.
+
 | Action | Default Key / Mouse Button | Xbox Equivalent |
 |---|---|---|
 | **Move / Steer** | `W` `A` `S` `D` | Left Stick |
 | **Camera Look / Aim** | **Mouse Movement** *(or `I` `J` `K` `L`)* | Right Stick |
 | **Shoot / Accelerate (Gas)** | **Left Mouse Button** *(or `X`)* | Right Trigger (`RT`) |
 | **Aim / Brake / Reverse** | **Right Mouse Button** *(or `Z`)* | Left Trigger (`LT`) |
-| **Sprint** | `Left Shift` | `A` |
+| **Sprint** | `Shift` | Left Stick Click (`L3`) |
 | **Confirm / Accept** | `Enter` | `A` |
-| **Jump / Handbrake** | `Space` | `X` |
-| **Reload / Cancel / Back** | `R` / `Backspace` | `B` |
-| **Enter / Exit Vehicle** | `F` | `Y` |
-| **Interact / Context** | `E` | D-Pad Right |
+| **Jump / Climb / Handbrake** | `Space` | `A` |
+| **Melee / Reload** | `R` | `X` |
+| **Cancel / Back** | `Backspace` | `B` |
+| **Interact / Enter or Exit Vehicle** | `F` / `E` | `Y` |
 | **Weapon Wheel** | `Tab` / **Mouse Side Button 4** | Left Bumper (`LB`) |
 | **Take Cover** | `Q` / **Mouse Side Button 5** | Right Bumper (`RB`) |
 | **Cycle Weapons / D-Pad Left-Right** | **Mouse Scroll Wheel** | D-Pad Left / Right |
-| **Crouch / Stealth** | `Left Ctrl` | Left Stick Click (`L3`) |
+| **Crouch** | `Ctrl` | `B` |
 | **Look Behind** | `C` / **Middle Mouse Click** | Right Stick Click (`R3`) |
 | **Phone / D-Pad** | `1` `2` `3` `4` *(or Arrow Keys)* | D-Pad Up / Down / Left / Right |
-| **Camera Mode / View** | `V` | View / Select |
-| **Pause / Map** | `Esc` / `P` / `M` | Menu / Start |
-| **Larp Settings Menu** | **`F10`** | — |
-| **Larp Performance Overlay** | **`F9`** | — |
-| **Borderless Window Toggle** | **`Alt + Enter`** | — |
+| **Change Camera View** | `V` | D-Pad Down + `X` |
+| **Map** | `M` | View / Select |
+| **Pause** | `Esc` / `P` | Menu / Start |
+
+### In-game shortcuts
+
+| Shortcut | Action and availability |
+|---|---|
+| `F4` | Check the installed Trainer's shortcut or the game's custom bindings. |
+| `F5` / `F6` | With keyboard and mouse input enabled, `F5` temporarily forces on-foot bindings and `F6` captures or releases the mouse. |
+| `F7` | Toggle first-person view in regular builds. Requires game version 1.0.2.1. |
+| `F8` | Cycle vehicle camera auto-center through Auto, Off, and On when keyboard and mouse input and the camera hook are available. |
+| `[` / `]` | Lower or raise look sensitivity while the mouse is captured. |
+| `F9` | Cycle through the mini panel, the detailed panel, and Off. The mini panel shows base FPS, frame time, 1% low, and presented FPS when frame generation is active. The startup performance panel option opens the detailed panel. |
+| `F10` | Open or close Larp Settings. On a controller, press View + Menu (Create or Share + Options on PlayStation) or LB + RB + View. |
+| `Alt + Enter` / `Alt + F4` | Toggle borderless fullscreen or close the game window, respectively. |
+
+In the settings menu, use the arrows or the controller's D-pad/left stick to move, Enter or A to confirm, and Esc or B to go back. Use Q/E, Page Up/Down, or LB/RB to change tabs. Tab goes to the next tab. In the new settings layout, Space or X resets the current row. F or Y asks to reset the current tab.
+
+Diagnostic builds assign F7 to frame capture, which writes files when `LARP_CAPTURE` points to a capture folder. When `LARP_RECORD` is enabled, F8 starts or stops continuous render-pass recording.
 
 ### Controls profiles
-Use **F10 → Controls → Controls profile** to select a preset. **Modern PC** is the default for new configurations and after resetting controls. The table above shows its ground layout. **Classic PC** keeps its separate ground layout, including `F` / `E` for entering or interacting and `Up` to open the phone. Both presets include pilot-seat keys and puzzle drag. See [controls.example.ini](controls.example.ini) for the full Modern PC layout.
+Use **F10 → Controls → Controls profile** to select a preset. **Modern PC** is the default for new configurations and after resetting controls. The table above shows its ground layout. **Classic PC** uses `V` or `M` for the map and `Up` or `T` to open the phone. Both presets use `F` or `E` to interact and include pilot-seat keys and puzzle drag. See [controls.example.ini](controls.example.ini) for the full Modern PC layout.
 
-Selecting either preset replaces its bindings and keeps settings such as sensitivity. Editing a key switches to **Custom**. Older preset files acquire missing compatible flight and puzzle bindings at startup. Existing assignments and keys explicitly set to `none` are preserved.
+Selecting either preset replaces its bindings and keeps settings such as sensitivity. Editing a key switches to **Custom**.
+
+At startup, files that explicitly select Modern PC and still use the old standard ground bindings switch to the corrected layout. Custom bindings keep the Xbox buttons they already send. Preset files acquire missing compatible flight and puzzle bindings, and keys explicitly set to `none` stay unbound.
+
+The legacy `controls.ini` names still select fixed Xbox buttons. `sprint` sends **A**, `jump` sends **X**, `reload` sends **B**, and `crouch` sends **L3**. Custom files keep their existing `map` and `view` keys. `map` sends **Menu**, and `view` (also `back` or `select`) sends **View**. `camera` is a separate binding for **D-pad Down + X**. `interact` is an extra key for **D-pad Right** alongside the regular `dpad_right` binding.
 
 ### Vehicle controls
-- **Keyboard driving** (`keyboard_driving = 1` in `controls.ini`, or `LARP_KEYBOARD_DRIVING=1`): in the driver's seat (not aircraft), `W` / `S` are gas / brake, `Shift` / `Ctrl` lean, and the right / left mouse buttons are `LB` / `RB`.
+- **Keyboard driving** (`keyboard_driving = 1` in `controls.ini`, or `LARP_KEYBOARD_DRIVING=1`): in the driver's seat of a car, bike, or boat, `W` / `S` are gas / brake and `Shift` / `Ctrl` lean. In normal driving, the left mouse button sends `RB` while the radial wheel is closed. In Cinematic Camera, the left and right mouse buttons send `RT` and `LT`, respectively.
+- **Handbrake and Auto Drive** (`handbrake`, Space by default): with keyboard driving enabled, the configured key sends `A` for the handbrake in normal driving. In Cinematic Camera the same key sends `B` to toggle Auto Drive.
 - **No vehicle camera auto-center** (`vehicle_auto_center = 0`, or `LARP_VEHICLE_AUTO_CENTER=0`): in a vehicle the camera stays where you left it.
 
 - **Horn / radio / headlights** (`horn = G`, `radio_wheel = Q`, `headlights = H` in the Classic PC profile): while driving with `keyboard_driving` on, hold to sound the horn (`LS`), send D-pad Left (radio on foot, indicator / vehicle menu at the wheel), or toggle headlights (`B`). The key's on-foot action is replaced at the wheel.
@@ -125,5 +147,5 @@ Enhanced `larp.exe` loads `.dll` and `.asi` mods natively at startup — no `xin
 
 1. Create a **`mods`** folder inside your `Larp\` folder (`Larp\mods\`).
 2. Drop your trainer `.dll` or `.asi` (e.g., `worldsmith.dll`) into `Larp\mods\`.
-3. **Z-ROX Controller Hold (`LARP_TRAINER=1`):** When `LARP_TRAINER=1` is set, `larp.exe` maps the shared Z-ROX memory page (`0x5A52_4F58_0000`) so navigating the Z-ROX menu on a gamepad pauses D-Pad / A / B / LB / RB inputs in-game automatically.
+3. The portable launcher sets `LARP_TRAINER=1` for Z-ROX controller sharing. When Z-ROX reports that its menu is open, Larp holds back D-Pad / A / B / LB / RB from the game so those buttons navigate the Trainer. Use the installed Trainer's own keyboard shortcut to open its menu.
 4. Set `$env:LARP_NO_MODS = '1'` if you want to temporarily boot with all mods disabled.

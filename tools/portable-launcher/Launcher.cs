@@ -217,7 +217,7 @@ internal sealed class Launcher : NavyWindow
         modes.Controls.Add(fidelity, 1, 0);
         content.Controls.Add(modes, 0, 4);
 
-        var shortcuts = LabelText("F9  监控面板     F10  设置菜单     Alt + Enter  切换全屏", 9.5F);
+        var shortcuts = LabelText("F9  性能面板     F10  设置菜单     Alt + Enter  无边框全屏", 9.5F);
         shortcuts.ForeColor = Muted;
         content.Controls.Add(shortcuts, 0, 5);
         return content;
@@ -330,7 +330,7 @@ internal sealed class Launcher : NavyWindow
         saveRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 132));
         Button advanced = LauncherButtons.Create("高级启动设置…", Pale, Highlight);
         advanced.Click += delegate {
-            try { StartupOptionsDialog.ShowFor(this, stateDirectory); }
+            try { StartupOptionsDialog.ShowFor(this, stateDirectory, gameFolder.Text); }
             catch (Exception error) { ShowError("无法打开高级启动设置", error.Message); }
         };
         saveRow.Controls.Add(advanced, 0, 0);
@@ -351,8 +351,21 @@ internal sealed class Launcher : NavyWindow
             keys.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F / 3));
         keys.Controls.Add(Shortcut("F9", "性能面板", 45), 0, 0);
         keys.Controls.Add(Shortcut("F10", "游戏设置", 45), 1, 0);
-        keys.Controls.Add(Shortcut("Alt + Enter", "切换全屏", 88), 2, 0);
+        keys.Controls.Add(Shortcut("Alt + Enter", "无边框全屏", 88), 2, 0);
         AddHelpBlock(content, keys, 62);
+
+        AddHelpCard(content, "游戏内快捷键", new[,] {
+            { "F4 / Alt + F4", "F4 的用途由当前安装的修改器或自定义键位决定。Alt + F4 关闭游戏窗口。" },
+            { "Backspace", "外置 MFG Unlocker 成功加载后，打开插件菜单。" },
+            { "F5 / F6", "键鼠输入可用时，F5 临时切换步行键位，F6 捕获或释放鼠标。" },
+            { "F7", "在常规构建中切换第一人称视角，需游戏版本 1.0.2.1。" },
+            { "F8", "键鼠输入与车辆镜头功能可用时，循环自动、关闭、开启三种镜头回正模式。" },
+            { "[ / ]", "鼠标被捕获时，按 [ 降低视角灵敏度，按 ] 提高。" },
+            { "F9", "依次切换迷你面板、详细面板和关闭。迷你显示基础帧率、帧时间、1% Low 以及启用补帧时的呈现帧率。" },
+            { "手柄组合键", "按 View + Menu（PS 为 Create／Share + Options）或 LB + RB + View 开关设置菜单。" },
+            { "F10 设置菜单", "方向键导航，Enter 确认，Esc 返回，Q／E 切换标签。新版菜单用 Space 重置当前项，F 请求重置本页。" },
+            { "诊断版 F7 / F8", "F7 用于抓帧，需设置 LARP_CAPTURE。启用 LARP_RECORD 后，F8 开始或停止连续渲染记录。" }
+        });
 
         AddHelpCard(content, "启动", new[,] {
             { "游戏目录", "点「浏览…」选择包含游戏程序的目录。" },
@@ -367,7 +380,8 @@ internal sealed class Launcher : NavyWindow
         AddHelpCard(content, "高级启动设置", new[,] {
             { "显示", "在「设置」打开「高级启动设置…」，可选显示模式和输出分辨率。使用 HDR10 前先启用 Windows HDR。" },
             { "输入", "「输入方式」支持自动切换、键鼠和手柄。「按键提示样式」可显示键盘实际绑定。" },
-            { "性能与加载", "「预编译线程」跟随默认时按系统内存限制并发。排查掉帧时可开启「启动时显示性能面板」。" },
+            { "预编译线程", "自动检测时按系统内存限制并发。" },
+            { "启动性能面板", "便携高级启动可选详细或关闭。直接运行原生程序时，LARP_PERF_OVERLAY=mini 可在启动时显示迷你面板。" },
             { "游戏内画面", "DLSS、FSR 和帧生成在游戏内 F10 调整。排查帧时间时可先关闭帧生成。" }
         });
 

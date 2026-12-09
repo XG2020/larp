@@ -1,21 +1,22 @@
 # Windows NVIDIA 低配置与稳定性回移清单
 
-核查基线为便携版 1.1.14 的 `5c5a9ed`。对照 LarpCity v1.3.0 的 `f2d29fe` 与主分支 `9135afc`。以下是待回移或待验证的候选。性能数字来自各条 PR 或 issue 的记录，本地环境缺少游戏本体，尚未进行游戏内对照。 [v1.3.0 发行说明](https://github.com/larpcity/larp/releases/tag/v1.3.0) · [主分支对照提交](https://github.com/larpcity/larp/commit/9135afc812c1e42a41f1f9ef49b0fd6ad336aa4a)
+初次核查以便携版 1.1.14 的 `5c5a9ed` 为基线，对照 LarpCity v1.3.0 的 `f2d29fe` 与主分支 `9135afc`。下文标明 1.1.15 的回移状态。性能数字来自对应的上游 PR 或 issue，游戏内帧时间仍待在本分支对照。 [v1.3.0 发行说明](https://github.com/larpcity/larp/releases/tag/v1.3.0) · [主分支对照提交](https://github.com/larpcity/larp/commit/9135afc812c1e42a41f1f9ef49b0fd6ad336aa4a)
 
 ## 当前版本已有的保护
 
 - 小于 10 GiB 显存的自动纹理流送预算、主机可用内存不足时暂停新增显存拷贝、提前回收闲置 mip 和上传内存，以及逐个处理缓存中的管线预热配方，均已随底包带入。 [#1122](https://github.com/larpcity/larp/pull/1122) · [#1162](https://github.com/larpcity/larp/pull/1162) · [#1256](https://github.com/larpcity/larp/pull/1256) · [#1240](https://github.com/larpcity/larp/pull/1240)
 - 已回移确认无寻道惩罚时的 DirectStorage 并行读盘。测试低内存优化时，同时记录冷缓存加载时间和读取队列延迟，便于察觉并发降低带来的影响。 [#3951](https://github.com/larpcity/larp/pull/3951)
 
-## 建议优先回移
+## 1.1.15 已回移
 
-| 顺序 | 候选 | 依据与回移范围 |
-| --- | --- | --- |
-| 1 | 取消 DirectStorage 读取时回收纹理缓冲 | 当前关闭队列或拒绝入队可能留下临时 mip 缓冲和等待计数。回移 `21c1c03`，同时适配 `d4ebcd8` 对共享状态的回归测试串行化。三项测试串行化后重复 1,500 轮未出现此前的偶发失败。 [#2231](https://github.com/larpcity/larp/pull/2231) · [#3216](https://github.com/larpcity/larp/pull/3216) |
-| 2 | 销毁描述符堆时清理进程内缓存 | 避免新堆复用地址后继承旧堆的资源及描述符状态。`3b064ae` 可独立应用，相关 D3D12 对象回归测试已在 RTX 3090 上通过。 [#1836](https://github.com/larpcity/larp/pull/1836) |
-| 3 | 限制低内存机器的 DirectStorage 默认线程数 | 当前默认按可用逻辑线程数启动工作线程。建议先拆出 `a9a94f5` 的内存限额，16 GiB 档最多 4 个线程，24 GiB 档最多 6 个，并保留现有手动覆盖。队列旁路和暂存释放时机另批验证。已有线程数边界单测，加载速度和内存峰值待本分支对照。 [#1549](https://github.com/larpcity/larp/pull/1549) |
+- 取消 DirectStorage 读取时回收纹理缓冲。回移 `21c1c03`，并适配 `d4ebcd8`，让使用共享资源表的回归测试串行运行。上游三项测试串行化后连续通过 1,500 轮。 [#2231](https://github.com/larpcity/larp/pull/2231) · [#3216](https://github.com/larpcity/larp/pull/3216)
+- 销毁描述符堆时清理进程内缓存。回移 `3b064ae`，清理绘制与内存模块按堆地址索引的记录。 [#1836](https://github.com/larpcity/larp/pull/1836)
 
-首批三个候选的着色器缓存影响均为 `NONE`。
+这两项的着色器缓存影响均为 `NONE`。
+
+## 低内存候选待验证
+
+- 限制 DirectStorage 默认线程数。当前按可用逻辑线程数启动。在本机 32 GiB 上，`a9a94f5` 的内存限制会把默认线程数从 32 降至 12。可用已有的 `DARNER_DSTORAGE_WORKERS` 对照这两个值，记录加载速度、读取延迟与内存峰值。队列旁路和暂存释放时机另行验证。 [#1549](https://github.com/larpcity/larp/pull/1549)
 
 ## 后续正确性修复
 

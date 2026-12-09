@@ -14673,6 +14673,20 @@ pub fn set_borderless(on: bool) -> bool {
     }
 }
 
+const ENTER_UP: u8 = 0;
+const ENTER_PLAIN: u8 = 1;
+const ENTER_SHORTCUT: u8 = 2;
+static ENTER_STATE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(ENTER_UP);
+
+/// Whether the current Enter press was consumed, if the window has seen it.
+pub fn alt_enter_held() -> Option<bool> {
+    match ENTER_STATE.load(Ordering::Acquire) {
+        ENTER_PLAIN => Some(false),
+        ENTER_SHORTCUT => Some(true),
+        _ => None,
+    }
+}
+
 pub fn alt_enter(hwnd: *mut std::ffi::c_void, message: u32, wparam: usize, lparam: isize) -> bool {
     if message == WM_APP_BORDERLESS {
         if WINDOWED.lock().unwrap_or_else(|e| e.into_inner()).is_none() {
@@ -14687,13 +14701,16 @@ pub fn alt_enter(hwnd: *mut std::ffi::c_void, message: u32, wparam: usize, lpara
         return true;
     }
     if message == WM_ACTIVATE && hwnd as usize == SHOWN_IN.load(Ordering::Acquire) {
+        let active = (wparam & 0xFFFF) != WA_INACTIVE as usize;
+        if !active {
+            ENTER_STATE.store(ENTER_UP, Ordering::Release);
+        }
         let topmost = WINDOWED
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
             .is_some_and(|w| w.hwnd == hwnd as usize && w.topmost);
         if topmost {
-            let active = (wparam & 0xFFFF) != WA_INACTIVE as usize;
             let z_after = if active { HWND_TOPMOST } else { HWND_NOTOPMOST };
             // SAFETY: the shown window on its own thread; Z-order update only.
             unsafe {
@@ -14715,20 +14732,27 @@ pub fn alt_enter(hwnd: *mut std::ffi::c_void, message: u32, wparam: usize, lpara
     // The key was already down: a repeat.
     const REPEAT: isize = 1 << 30;
     const VK_RETURN: usize = 0x0D;
-    let enter = match message {
-        WM_SYSKEYDOWN => wparam == VK_RETURN,
-        // The character the key makes, which the default procedure would
-        // turn into the window menu's key.
-        WM_SYSCHAR => wparam == usize::from(b'\r'),
-        _ => false,
-    };
-    if !enter || lparam & ALT == 0 || hwnd as usize != SHOWN_IN.load(Ordering::Acquire) {
+    // Both Enter's virtual key and the character it generates are 0x0D.
+    if wparam != VK_RETURN || hwnd as usize != SHOWN_IN.load(Ordering::Acquire) {
         return false;
     }
-    if message == WM_SYSKEYDOWN && lparam & REPEAT == 0 {
-        switch_borderless(HWND(hwnd));
+    match message {
+        WM_KEYUP | WM_SYSKEYUP => ENTER_STATE.swap(ENTER_UP, Ordering::AcqRel) == ENTER_SHORTCUT,
+        WM_KEYDOWN | WM_SYSKEYDOWN => {
+            if lparam & REPEAT != 0 {
+                return alt_enter_held() == Some(true);
+            }
+            let shortcut = message == WM_SYSKEYDOWN && lparam & ALT != 0;
+            ENTER_STATE.store(if shortcut { ENTER_SHORTCUT } else { ENTER_PLAIN }, Ordering::Release);
+            if shortcut {
+                switch_borderless(HWND(hwnd));
+            }
+            shortcut
+        }
+        // Repeats can become regular characters once Alt is released first.
+        WM_CHAR | WM_SYSCHAR => alt_enter_held() == Some(true) || (message == WM_SYSCHAR && lparam & ALT != 0),
+        _ => false,
     }
-    true
 }
 
 /// How a window was before [`switch_borderless`] made it cover its monitor.

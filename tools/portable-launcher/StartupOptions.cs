@@ -3,14 +3,13 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.Globalization;
 using System.IO;
-using System.Text;
 using System.Windows.Forms;
 
 internal static class StartupOptionsDialog
 {
-    internal static void ShowFor(IWin32Window owner, string stateDirectory)
+    internal static void ShowFor(IWin32Window owner, string stateDirectory, string gameDirectory)
     {
-        using (var dialog = new StartupOptionsForm(stateDirectory))
+        using (var dialog = new StartupOptionsForm(stateDirectory, gameDirectory))
             dialog.ShowDialog(owner);
     }
 
@@ -43,12 +42,15 @@ internal static class StartupOptionsDialog
 
         private readonly string path;
         private readonly Dictionary<string, string> values;
-        private readonly List<ComboBox> fields = new List<ComboBox>();
+        private readonly StartupOptionValues inherited;
+        private readonly Dictionary<ComboBox, Choice> fields = new Dictionary<ComboBox, Choice>();
+        private readonly Dictionary<string, string> edits = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
-        internal StartupOptionsForm(string stateDirectory) : base(true, false)
+        internal StartupOptionsForm(string stateDirectory, string gameDirectory) : base(true, false)
         {
             path = Path.Combine(stateDirectory, "startup-options.ini");
-            values = ReadOptions(path);
+            values = StartupOptionValues.ReadOverrides(path);
+            inherited = new StartupOptionValues(stateDirectory, gameDirectory);
 
             Text = "高级启动设置";
             Name = "StartupOptions";
@@ -75,7 +77,7 @@ internal static class StartupOptionsDialog
             var title = TextLabel("启动选项");
             title.Font = new Font(Font.FontFamily, 17F, FontStyle.Bold);
             header.Controls.Add(title, 0, 0);
-            var hint = TextLabel("选项在下次启动时生效。选择“跟随默认”会沿用现有设置。");
+            var hint = TextLabel("显示下次启动使用的值。修改的选项在下次启动时生效。");
             hint.ForeColor = Muted;
             header.Controls.Add(hint, 0, 1);
             layout.Controls.Add(header, 0, 0);
@@ -107,7 +109,7 @@ internal static class StartupOptionsDialog
             AddField(options, "LARP_HDR", "HDR10", Switches);
             AddField(options, "LARP_STRETCH", "拉伸画面", Switches);
             AddField(options, "LARP_DARK_TITLE", "窗口标题栏主题",
-                new Choice("auto", "跟随系统"), new Choice("0", "浅色"), new Choice("1", "深色"));
+                new Choice("auto", "系统主题"), new Choice("0", "窗口原主题"), new Choice("1", "深色"));
 
             AddHeading(options, "输入");
             AddField(options, "LARP_CONTROLS", "输入方式",
@@ -133,7 +135,7 @@ internal static class StartupOptionsDialog
             }
             AddField(options, "LARP_PRELOAD_THREADS", "预编译线程", workers.ToArray());
             AddField(options, "LARP_PIPELINE_WAIT_MS", "管线等待时间上限",
-                new Choice("0", "关闭"), new Choice("4", "4 毫秒"), new Choice("8", "8 毫秒"),
+                new Choice("0", "不设单帧上限"), new Choice("4", "4 毫秒"), new Choice("8", "8 毫秒"),
                 new Choice("16", "16 毫秒"), new Choice("32", "32 毫秒"));
 
             AddHeading(options, "NVIDIA 兼容性");
@@ -158,31 +160,50 @@ internal static class StartupOptionsDialog
         {
             int row = options.RowCount++;
             options.RowStyles.Add(new RowStyle(SizeType.Absolute, 36));
-            var label = TextLabel(text);
+            bool fileControlsDriving = key == "LARP_KEYBOARD_DRIVING" && inherited.SavedKeyboardDriving != null;
+            var label = TextLabel(fileControlsDriving ? text + "（控制配置）" : text);
             label.Padding = new Padding(10, 0, 0, 0);
             options.Controls.Add(label, 0, row);
 
             var field = new StyledComboBox {
-                Name = key, AccessibleName = text, AccessibleDescription = "选择下次启动时使用的值",
+                Name = key, AccessibleName = text, Enabled = !fileControlsDriving,
+                AccessibleDescription = fileControlsDriving ? "由控制配置决定，可在游戏的 F10 控制页修改" : "选择下次启动时使用的值",
                 Anchor = AnchorStyles.Left | AnchorStyles.Right,
                 Margin = new Padding(5, 0, 6, 0), MaxDropDownItems = 11,
                 TabIndex = fields.Count
             };
-            field.Items.Add(new Choice("", "跟随默认"));
+            string effective = inherited.Inherited(key);
+            Choice defaultChoice = Array.Find(choices, choice => choice.Value == effective);
+            if (defaultChoice == null)
+            {
+                // Both buttons can still use a game-selected resolution or
+                // its own console preset. A worker count can stay automatic.
+                string description = key == "LARP_PRELOAD_THREADS" ? "自动检测" :
+                    effective == null ? "游戏主机预设" : effective.Replace("x", " × ");
+                defaultChoice = new Choice("", description);
+                field.Items.Add(defaultChoice);
+            }
             field.Items.AddRange(choices);
             string saved;
-            field.SelectedIndex = 0;
-            if (values.TryGetValue(key, out saved))
+            Choice selected = defaultChoice;
+            if (!fileControlsDriving && values.TryGetValue(key, out saved))
             {
-                for (int index = 0; index < choices.Length; index++)
+                selected = Array.Find(choices, choice => choice.Value.Equals(saved, StringComparison.OrdinalIgnoreCase));
+                if (selected == null)
                 {
-                    if (!String.Equals(choices[index].Value, saved, StringComparison.OrdinalIgnoreCase)) continue;
-                    field.SelectedIndex = index + 1;
-                    break;
+                    selected = new Choice(saved, "不支持的已保存值");
+                    field.Items.Add(selected);
                 }
             }
+            field.SelectedItem = selected;
+            field.SelectedIndexChanged += delegate
+            {
+                var choice = (Choice)field.SelectedItem;
+                if (ReferenceEquals(choice, selected)) edits.Remove(key);
+                else if (choice != null) edits[key] = choice.Value;
+            };
             options.Controls.Add(field, 1, row);
-            fields.Add(field);
+            fields.Add(field, defaultChoice);
         }
 
         private Control BuildActions()
@@ -199,7 +220,11 @@ internal static class StartupOptionsDialog
             Button reset = LauncherButtons.Create("恢复默认", Pale, Accent, "StartupOptionsRestoreDefaults");
             reset.Click += delegate
             {
-                foreach (ComboBox field in fields) field.SelectedIndex = 0;
+                foreach (var field in fields)
+                {
+                    field.Key.SelectedItem = field.Value;
+                    edits[field.Key.Name] = "";
+                }
             };
             bar.Controls.Add(reset, 0, 0);
 
@@ -218,17 +243,9 @@ internal static class StartupOptionsDialog
 
         private void Save(object sender, EventArgs args)
         {
-            var text = new StringBuilder();
-            foreach (ComboBox field in fields)
-            {
-                var choice = (Choice)field.SelectedItem;
-                if (choice.Value.Length != 0)
-                    text.Append(field.Name).Append('=').Append(choice.Value).Append('\n');
-            }
             try
             {
-                if (text.Length != 0 || File.Exists(path))
-                    LauncherFiles.WriteText(path, text.ToString());
+                StartupOptionValues.SaveOverrides(path, edits);
                 DialogResult = DialogResult.OK;
             }
             catch (IOException error) { ShowSaveError(error); }
@@ -239,19 +256,6 @@ internal static class StartupOptionsDialog
         {
             MessageBox.Show(this, "无法保存启动选项。\n" + error.Message, Text,
                 MessageBoxButtons.OK, MessageBoxIcon.Error);
-        }
-
-        private static Dictionary<string, string> ReadOptions(string path)
-        {
-            var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            if (!File.Exists(path)) return result;
-            foreach (string line in File.ReadLines(path, Encoding.UTF8))
-            {
-                int separator = line.IndexOf('=');
-                if (separator > 0)
-                    result[line.Substring(0, separator).Trim()] = line.Substring(separator + 1).Trim();
-            }
-            return result;
         }
 
         private static Label TextLabel(string text)

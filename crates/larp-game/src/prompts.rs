@@ -150,10 +150,10 @@ const FACE_BUTTONS: [PadControl; 4] = [PadControl::A, PadControl::B, PadControl:
 /// One icon cell: 64 pixels of 20 twips, the size of the title's own icon
 /// pictures (Series 1.0.2.1).
 const CELL_TWIPS: i32 = 1280;
-/// The cap's distance from the cell's edge and its corner radius.
+/// The round cap's distance from the cell's edge.
 const CAP_MARGIN_TWIPS: i32 = 50;
-const CAP_RADIUS_TWIPS: i32 = 220;
-/// The label's distance from the cell's edge.
+const CAP_RADIUS_TWIPS: i32 = CELL_TWIPS / 2 - CAP_MARGIN_TWIPS;
+/// Inset the label into a square whose corners fit inside the cap's circle.
 const LABEL_MARGIN_TWIPS: i32 = 250;
 /// The tallest a row of a label is drawn: half the cell, so that a letter
 /// and a sign of one key are drawn the same height.
@@ -176,17 +176,35 @@ pub(crate) struct Glyph {
     pub(crate) advance_ems: f64,
 }
 
-/// What a key cap shows for a virtual key; `None` for a key without one.
-/// Mouse buttons (virtual keys 1, 2, 4, 5 and 6) and the modifiers are there
-/// for the mouse and keyboard bindings ([`use_bound_keys`]); the stand-in
-/// pad binds none of them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MouseButton {
+    Left,
+    Right,
+    Middle,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum KeyLabel {
+    Text(&'static str),
+    Mouse(MouseButton),
+}
+
+impl KeyLabel {
+    fn from_key(virtual_key: u8) -> Option<Self> {
+        match virtual_key {
+            0x01 => Some(Self::Mouse(MouseButton::Left)),
+            0x02 => Some(Self::Mouse(MouseButton::Right)),
+            0x04 => Some(Self::Mouse(MouseButton::Middle)),
+            key => key_label(key).map(Self::Text),
+        }
+    }
+}
+
+/// A textual label for a key with no dedicated outline.
 fn key_label(virtual_key: u8) -> Option<&'static str> {
     const LETTERS: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
     const DIGITS: &str = "0123456789";
     Some(match virtual_key {
-        0x01 => "LMB",
-        0x02 => "RMB",
-        0x04 => "MMB",
         0x05 => "M4",
         0x06 => "M5",
         VK_BACK => "\u{232B}",
@@ -302,14 +320,14 @@ pub fn use_bound_key_source(source: fn() -> Option<BoundKeys>) -> bool {
 /// require a new copy of that movie.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct KeyLabels {
-    primary: [Option<&'static str>; PadControl::ALL.len()],
-    alternate_a: Option<&'static str>,
+    primary: [Option<KeyLabel>; PadControl::ALL.len()],
+    a_binds_enter: bool,
 }
 
 impl KeyLabels {
     const EMPTY: Self = Self {
         primary: [None; PadControl::ALL.len()],
-        alternate_a: None,
+        a_binds_enter: false,
     };
 
     fn current() -> Self {
@@ -325,112 +343,215 @@ impl KeyLabels {
         match bound {
             Some(bound) => {
                 for (control, keys) in bound {
-                    let mut named = keys.iter().filter_map(|&key| match key {
-                        VK_RETURN => Some("Enter"),
-                        key => key_label(key),
+                    let primary = &mut labels.primary[*control as usize];
+                    *primary = primary.or_else(|| {
+                        keys.iter().find_map(|&key| match key {
+                            VK_RETURN => Some(KeyLabel::Text("Enter")),
+                            key => KeyLabel::from_key(key),
+                        })
                     });
-                    let primary = labels.primary[*control as usize].or_else(|| named.next());
-                    labels.primary[*control as usize] = primary;
-                    if *control == PadControl::A
-                        && let Some(primary) = primary
-                    {
-                        // The same icon is used for confirmation and gameplay.
-                        // Keep the actual Enter binding visible even if the
-                        // gameplay mapping has several alternative keys.
-                        if primary != "Enter" && keys.contains(&VK_RETURN) {
-                            labels.alternate_a = Some("Enter");
-                        } else if labels.alternate_a.is_none() {
-                            labels.alternate_a = named.find(|&name| name != primary);
-                        }
+                    if *control == PadControl::A && keys.contains(&VK_RETURN) {
+                        labels.a_binds_enter = true;
                     }
                 }
             }
             None => {
                 for &control in PadControl::ALL {
-                    labels.primary[control as usize] = key_label(fallback_key(control));
+                    labels.primary[control as usize] = KeyLabel::from_key(fallback_key(control));
                 }
             }
         }
         labels
     }
 
-    fn for_controls(&self, controls: &[PadControl]) -> Option<Vec<&'static str>> {
+    fn for_controls(&self, controls: &[PadControl]) -> Option<Vec<KeyLabel>> {
         controls.iter().map(|&control| self.primary[control as usize]).collect()
     }
 
-    fn for_icon(&self, controls: &[PadControl]) -> Option<(Vec<&'static str>, Option<&'static str>)> {
-        let mut keys = self.for_controls(controls)?;
-        let mut alternate = if controls == [PadControl::A] { self.alternate_a } else { None };
-        if alternate == Some("Enter") {
-            // This shared single icon serves as a confirmation hint. Keep
-            // gameplay chords on their usual primary bindings.
-            alternate = Some(std::mem::replace(&mut keys[0], "Enter"));
+    fn for_icon(&self, controls: &[PadControl]) -> Option<Vec<KeyLabel>> {
+        // The shared A icon uses Enter as its first choice for confirmation.
+        // Combined icons use the primary binding of each control.
+        if controls == [PadControl::A] && self.a_binds_enter {
+            return Some(vec![KeyLabel::Text("Enter")]);
         }
-        Some((keys, alternate))
+        self.for_controls(controls)
     }
 }
 
 #[cfg(test)]
-fn input_labels(controls: &[PadControl]) -> Option<Vec<&'static str>> {
+fn input_labels(controls: &[PadControl]) -> Option<Vec<KeyLabel>> {
     labels_for(None, controls)
 }
 
 #[cfg(test)]
-fn labels_for(bound: Option<&[(PadControl, Vec<u8>)]>, controls: &[PadControl]) -> Option<Vec<&'static str>> {
+fn labels_for(bound: Option<&[(PadControl, Vec<u8>)]>, controls: &[PadControl]) -> Option<Vec<KeyLabel>> {
     KeyLabels::from_bound(bound).for_controls(controls)
 }
 
-/// The key cap: a rounded square, clockwise.
-fn cap() -> Contour {
-    let (low, high) = (CAP_MARGIN_TWIPS, CELL_TWIPS - CAP_MARGIN_TWIPS);
-    let (near, far) = (low + CAP_RADIUS_TWIPS, high - CAP_RADIUS_TWIPS);
-    let point = |x, y| Point { x, y };
-    let corner = |cx, cy, x, y| Edge::Curve {
-        control: point(cx, cy),
-        to: point(x, y),
+/// A circle of eight curves, clockwise when `filled`.
+fn circle(middle: [f64; 2], radius: f64, filled: bool) -> Contour<[f64; 2]> {
+    const CURVES: u32 = 8;
+    let step = std::f64::consts::TAU / f64::from(CURVES) * if filled { 1.0 } else { -1.0 };
+    let reach = radius / (step / 2.0).cos();
+    let at = |angle: f64, from: f64| {
+        [
+            middle[0] + from * angle.cos(),
+            middle[1] + from * angle.sin(),
+        ]
     };
+    let start = at(0.0, radius);
+    let edges = (1..=CURVES)
+        .map(|index| Edge::Curve {
+            control: at((f64::from(index) - 0.5) * step, reach),
+            to: if index == CURVES {
+                start
+            } else {
+                at(f64::from(index) * step, radius)
+            },
+        })
+        .collect();
+    Contour { start, edges }
+}
+
+#[expect(clippy::cast_possible_truncation, reason = "a position near one icon")]
+fn round_twips([x, y]: [f64; 2]) -> Point {
+    Point {
+        x: x.round() as i32,
+        y: y.round() as i32,
+    }
+}
+
+fn cap() -> Contour {
+    let middle = [f64::from(CELL_TWIPS) / 2.0; 2];
+    circle(middle, f64::from(CAP_RADIUS_TWIPS), true).map(round_twips)
+}
+
+/// A filled box around `middle`, `half` its width and height, its corners
+/// rounded by `radius`; clockwise.
+fn rounded_box(middle: [f64; 2], half: [f64; 2], radius: f64) -> Contour<[f64; 2]> {
+    let [x, y] = middle;
+    let (left, right, top, bottom) = (x - half[0], x + half[0], y - half[1], y + half[1]);
+    let corner = |control: [f64; 2], to: [f64; 2]| Edge::Curve { control, to };
+    let start = [left + radius, top];
     Contour {
-        start: point(near, low),
+        start,
         edges: vec![
-            Edge::Line(point(far, low)),
-            corner(high, low, high, near),
-            Edge::Line(point(high, far)),
-            corner(high, high, far, high),
-            Edge::Line(point(near, high)),
-            corner(low, high, low, far),
-            Edge::Line(point(low, near)),
-            corner(low, low, near, low),
+            Edge::Line([right - radius, top]),
+            corner([right, top], [right, top + radius]),
+            Edge::Line([right, bottom - radius]),
+            corner([right, bottom], [right - radius, bottom]),
+            Edge::Line([left + radius, bottom]),
+            corner([left, bottom], [left, bottom - radius]),
+            Edge::Line([left, top + radius]),
+            corner([left, top], start),
         ],
     }
 }
 
-/// The labels of `keys` placed in the cell, from `glyphs`: in one row, or
-/// in two rows of two keys for four. `None` when a character has no glyph.
-fn label(keys: &[&str], glyphs: &HashMap<char, Glyph>) -> Option<Vec<Contour>> {
-    let rows: Vec<String> = if keys.len() == 4 {
-        keys.chunks(2).map(<[&str]>::concat).collect()
-    } else {
-        vec![keys.concat()]
-    };
-    label_rows(rows.iter().map(String::as_str), glyphs)
+/// `contour` run the other way round: a filled outline becomes a hole.
+fn reversed(contour: &Contour<[f64; 2]>) -> Contour<[f64; 2]> {
+    // The points the edges run through, the start first and last.
+    let mut points = vec![contour.start];
+    points.extend(contour.edges.iter().map(|edge| match *edge {
+        Edge::Line(to) | Edge::Curve { to, .. } => to,
+    }));
+    let edges = contour
+        .edges
+        .iter()
+        .enumerate()
+        .rev()
+        .map(|(index, edge)| match *edge {
+            Edge::Line(_) => Edge::Line(points[index]),
+            Edge::Curve { control, .. } => Edge::Curve {
+                control,
+                to: points[index],
+            },
+        })
+        .collect();
+    Contour {
+        start: *points.last().unwrap_or(&contour.start),
+        edges,
+    }
 }
 
-fn label_rows<'a>(
-    rows: impl IntoIterator<Item = &'a str>,
-    glyphs: &HashMap<char, Glyph>,
-) -> Option<Vec<Contour>> {
+/// A mouse with a solid rim, a divided button area and a central wheel.
+/// The cutouts show the cap's white fill. The pressed part stays solid black.
+fn mouse_glyph(button: MouseButton) -> Glyph {
+    const WIDTH: f64 = 0.74;
+    const CENTER_X: f64 = WIDTH / 2.0;
+    let curve = |control, to| Edge::Curve { control, to };
+    let outer = rounded_box([CENTER_X, 0.50], [CENTER_X, 0.50], 0.29);
+    let upper_left = Contour {
+        start: [0.334, 0.067],
+        edges: vec![
+            Edge::Line([0.292, 0.067]),
+            curve([0.068, 0.067], [0.068, 0.294]),
+            Edge::Line([0.068, 0.375]),
+            Edge::Line([0.272, 0.375]),
+            Edge::Line([0.272, 0.281]),
+            curve([0.272, 0.225], [0.334, 0.199]),
+            Edge::Line([0.334, 0.067]),
+        ],
+    };
+    let lower = Contour {
+        start: [0.068, 0.44],
+        edges: vec![
+            Edge::Line([0.068, 0.71]),
+            curve([0.068, 0.931], [0.294, 0.931]),
+            Edge::Line([0.446, 0.931]),
+            curve([0.672, 0.931], [0.672, 0.71]),
+            Edge::Line([0.672, 0.44]),
+            Edge::Line([0.463, 0.44]),
+            curve([0.443, 0.503], [CENTER_X, 0.503]),
+            curve([0.297, 0.503], [0.277, 0.44]),
+            Edge::Line([0.068, 0.44]),
+        ],
+    };
+    let mut contours = vec![outer, lower];
+    if button != MouseButton::Right {
+        let mirrored = upper_left.map(|[x, y]| [WIDTH - x, y]);
+        contours.push(reversed(&mirrored));
+    }
+    if button != MouseButton::Left {
+        contours.push(upper_left);
+    }
+    if button != MouseButton::Middle {
+        let wheel = rounded_box([CENTER_X, 0.347], [0.036, 0.091], 0.035);
+        contours.push(reversed(&wheel));
+    }
+    Glyph {
+        contours: contours
+            .iter()
+            .map(|contour| contour.map(|[x, y]| [x, -y]))
+            .collect(),
+        advance_ems: WIDTH + 0.10,
+    }
+}
+
+/// Place each label in the cap. Groups of four use two rows of two.
+fn label(keys: &[KeyLabel], glyphs: &HashMap<char, Glyph>) -> Option<Vec<Contour>> {
     // Each row's contours, x from the row's start, y down from the first
     // row's baseline.
     let mut placed: Vec<Vec<Contour<EmPoint>>> = Vec::new();
     let mut down = 0.0;
-    for row in rows {
+    let per_row = if keys.len() == 4 { 2 } else { keys.len().max(1) };
+    for row in keys.chunks(per_row) {
         let mut contours = Vec::new();
         let mut pen = 0.0;
-        for character in row.chars() {
-            let glyph = glyphs.get(&character)?;
+        let mut place_glyph = |glyph: &Glyph| {
             let place = |[x, y]: EmPoint| [x + pen, down - y];
             contours.extend(glyph.contours.iter().map(|contour| contour.map(place)));
             pen += glyph.advance_ems;
+        };
+        for &key in row {
+            match key {
+                KeyLabel::Text(text) => {
+                    for character in text.chars() {
+                        place_glyph(glyphs.get(&character)?);
+                    }
+                }
+                KeyLabel::Mouse(button) => place_glyph(&mouse_glyph(button)),
+            }
         }
         placed.push(contours);
         down += ROW_EMS;
@@ -462,9 +583,10 @@ fn label_rows<'a>(
         return None;
     }
     let room = f64::from(CELL_TWIPS - 2 * LABEL_MARGIN_TWIPS);
+    let tallest = if matches!(keys, [KeyLabel::Mouse(_)]) { room } else { TALLEST_ROW_TWIPS };
     let scale = (room / widest)
         .min(room / (bottom - top))
-        .min(TALLEST_ROW_TWIPS / tallest_row);
+        .min(tallest / tallest_row);
     let middle = f64::from(CELL_TWIPS) / 2.0;
     let mut contours = Vec::new();
     for (row, (low, high)) in placed.iter().zip(&widths) {
@@ -622,7 +744,11 @@ fn key_caps_with_labels(
     for character in icons
         .iter()
         .filter_map(|&(number, _)| labels.for_icon(controls(number)?))
-        .flat_map(|(keys, alternate)| keys.into_iter().chain(alternate))
+        .flatten()
+        .filter_map(|key| match key {
+            KeyLabel::Text(text) => Some(text),
+            KeyLabel::Mouse(_) => None,
+        })
         .flat_map(str::chars)
     {
         if asked.insert(character)
@@ -632,25 +758,23 @@ fn key_caps_with_labels(
         }
     }
     let mut bodies: Vec<ShapeBody> = Vec::new();
+    let background = [cap()];
     for (number, shapes) in &icons {
         // The back shape becomes the cap, the next one the label, and any
         // further ones nothing.
         let [back, front, rest @ ..] = shapes.as_slice() else {
             continue;
         };
-        let Some((keys, alternate)) = controls(*number).and_then(|controls| labels.for_icon(controls)) else {
+        let Some(keys) = controls(*number).and_then(|controls| labels.for_icon(controls)) else {
             continue;
         };
-        let two_rows = alternate.and_then(|alt| label_rows([keys[0], alt], &glyphs));
-        let Some(label) = two_rows
-            .or_else(|| label(&keys, &glyphs))
-            .and_then(|label| gfx::shape(*front, BLACK, &label))
+        let Some(label) = label(&keys, &glyphs).and_then(|label| gfx::shape(*front, BLACK, &label))
         else {
             continue;
         };
         // Fill style 0, as the title's own shapes have it: with the cap's
         // colour as style 1, the first screen stayed black in one run.
-        bodies.push(gfx::shape(*back, WHITE, &[cap()]).ok_or(Refusal::Unreadable)?);
+        bodies.push(gfx::shape(*back, WHITE, &background).ok_or(Refusal::Unreadable)?);
         bodies.push(label);
         for &shape in rest {
             bodies.push(gfx::shape(shape, BLACK, &[]).ok_or(Refusal::Unreadable)?);
@@ -814,14 +938,21 @@ mod tests {
         DEFINE_SHAPE_3, PLACE_OBJECT_3, SHOW_FRAME, icon_movie, known_icons, mask, parts, picture,
         place, tag,
     };
-    use super::{Glyph, ICONS, Refusal, controls, icon_number, input_labels, key_caps, key_label, label};
+    use super::{
+        Glyph, ICONS, KeyLabel, MouseButton, Refusal, controls, icon_number, input_labels, key_caps,
+        key_label, label,
+    };
+
+    fn text_keys(keys: &[&'static str]) -> Vec<KeyLabel> {
+        keys.iter().copied().map(KeyLabel::Text).collect()
+    }
 
     #[test]
     fn look_prompts_match_the_stock_controls() {
         use PadControl as C;
         let move_right_stick = [C::RightStickUp, C::RightStickLeft];
-        assert_eq!(input_labels(&move_right_stick), Some(vec!["I", "J"]));
-        assert_eq!(input_labels(&[C::RightStick]), Some(vec!["H"]));
+        assert_eq!(input_labels(&move_right_stick), Some(text_keys(&["I", "J"])));
+        assert_eq!(input_labels(&[C::RightStick]), Some(text_keys(&["H"])));
     }
 
     /// A square half an em wide on the baseline, clockwise with y up.
@@ -1183,7 +1314,7 @@ mod tests {
         ];
         assert_eq!(
             labels_for(Some(&bound), &[PadControl::A, PadControl::B, PadControl::X]),
-            Some(vec!["Num9", "=", "RCtrl"]),
+            Some(text_keys(&["Num9", "=", "RCtrl"])),
         );
         assert_eq!(labels_for(Some(&bound), &[PadControl::Y]), None);
     }
@@ -1197,18 +1328,24 @@ mod tests {
             (PadControl::X, vec![0x20]),
             (PadControl::Y, vec![b'5']),
         ];
-        assert_eq!(labels_for(Some(&bound), &[PadControl::A]), Some(vec!["Shift"]));
-        assert_eq!(labels_for(Some(&bound), &[PadControl::RightTrigger]), Some(vec!["LMB"]));
-        assert_eq!(labels_for(Some(&bound), &[PadControl::X, PadControl::Y]), Some(vec!["Space", "5"]));
+        assert_eq!(labels_for(Some(&bound), &[PadControl::A]), Some(text_keys(&["Shift"])));
+        assert_eq!(
+            labels_for(Some(&bound), &[PadControl::RightTrigger]),
+            Some(vec![KeyLabel::Mouse(MouseButton::Left)])
+        );
+        assert_eq!(
+            labels_for(Some(&bound), &[PadControl::X, PadControl::Y]),
+            Some(text_keys(&["Space", "5"]))
+        );
         // Not bound (the right stick is the mouse): the gamepad picture stays.
         assert_eq!(labels_for(Some(&bound), &[PadControl::RightStickUp]), None);
         // Without bindings, the stand-in pad's keys.
-        assert_eq!(labels_for(None, &[PadControl::A]), Some(vec!["\u{21B5}"]));
+        assert_eq!(labels_for(None, &[PadControl::A]), Some(text_keys(&["\u{21B5}"])));
     }
 
     #[test]
-    fn shared_a_icon_shows_enter_and_shift_without_changing_the_space_icon() {
-        use super::{KeyLabels, key_caps_with_labels, label_rows};
+    fn shared_a_icon_shows_only_enter_and_the_space_icon_still_shows_space() {
+        use super::{KeyLabels, key_caps_with_labels};
         use std::cell::RefCell;
 
         let bindings = [
@@ -1216,9 +1353,12 @@ mod tests {
             (PadControl::X, vec![0x20]),
         ];
         let labels = KeyLabels::from_bound(Some(&bindings));
-        assert_eq!(labels.for_icon(controls(30).unwrap()), Some((vec!["Enter"], Some("Shift"))));
-        assert_eq!(labels.for_icon(controls(32).unwrap()), Some((vec!["Space"], None)));
-        assert_eq!(labels.for_icon(&[PadControl::A, PadControl::X]), Some((vec!["Shift", "Space"], None)));
+        assert_eq!(labels.for_icon(controls(30).unwrap()), Some(text_keys(&["Enter"])));
+        assert_eq!(labels.for_icon(controls(32).unwrap()), Some(text_keys(&["Space"])));
+        assert_eq!(
+            labels.for_icon(&[PadControl::A, PadControl::X]),
+            Some(text_keys(&["Shift", "Space"]))
+        );
 
         let original = icon_movie(&known_icons());
         let characters = RefCell::new(String::new());
@@ -1227,14 +1367,14 @@ mod tests {
             square(character)
         };
         key_caps_with_labels(&original, &labels, &glyph).unwrap();
-        assert!(characters.into_inner().contains('E'));
-
-        let rows = label_rows(["Enter", "Shift"], &squares("EnterShift")).unwrap();
-        assert!(rows[0].start.y < rows[5].start.y);
+        let characters = characters.into_inner();
+        assert!(characters.contains('E'));
+        assert!(characters.contains('S')); // Space
+        assert!(!characters.contains(['h', 'i', 'f'])); // Shift is not drawn.
     }
 
     #[test]
-    fn shared_a_icon_uses_a_custom_alternate_and_deduplicates_enter() {
+    fn shared_a_icon_falls_back_to_the_first_supported_key_when_enter_is_unbound() {
         use super::KeyLabels;
 
         let bindings = [
@@ -1242,15 +1382,107 @@ mod tests {
             (PadControl::X, vec![b'G']),
         ];
         let labels = KeyLabels::from_bound(Some(&bindings));
-        assert_eq!(labels.for_icon(controls(30).unwrap()), Some((vec!["Enter"], Some("G"))));
+        assert_eq!(labels.for_icon(controls(30).unwrap()), Some(text_keys(&["Enter"])));
         let separate = [(PadControl::A, vec![b'G']), (PadControl::A, vec![VK_RETURN])];
         let labels = KeyLabels::from_bound(Some(&separate));
-        assert_eq!(labels.for_icon(controls(30).unwrap()), Some((vec!["Enter"], Some("G"))));
-        let unbound_enter = [(PadControl::A, vec![b'G'])];
+        assert_eq!(labels.for_icon(controls(30).unwrap()), Some(text_keys(&["Enter"])));
+        let unbound_enter = [(PadControl::A, vec![0xFF, b'G', b'J'])];
         let labels = KeyLabels::from_bound(Some(&unbound_enter));
-        assert_eq!(labels.for_icon(controls(30).unwrap()), Some((vec!["G"], None)));
+        assert_eq!(labels.for_icon(controls(30).unwrap()), Some(text_keys(&["G"])));
         let cleared = KeyLabels::from_bound(Some(&[(PadControl::A, vec![])]));
         assert_eq!(cleared.for_icon(controls(30).unwrap()), None);
+    }
+
+    #[test]
+    fn mouse_buttons_have_distinct_outlines_without_a_font() {
+        use super::{KeyLabels, key_caps_with_labels};
+        let bound = [
+            (PadControl::A, vec![0x01]),
+            (PadControl::B, vec![0x02]),
+            (PadControl::X, vec![0x04]),
+        ];
+        let labels = KeyLabels::from_bound(Some(&bound));
+        let original = icon_movie(&known_icons());
+        let drawn = key_caps_with_labels(&original, &labels, &|_| {
+            panic!("mouse artwork should not request font glyphs");
+        }).unwrap();
+        redrawn_only(&drawn, |id| (30..=32).contains(&(id / 100)));
+
+        let artwork = [MouseButton::Left, MouseButton::Right, MouseButton::Middle]
+            .map(|button| label(&[KeyLabel::Mouse(button)], &HashMap::new()).unwrap());
+        assert_ne!(artwork[0], artwork[1]);
+        assert_ne!(artwork[0], artwork[2]);
+        assert_ne!(artwork[1], artwork[2]);
+        let mixed = [KeyLabel::Text("W"), KeyLabel::Mouse(MouseButton::Middle)];
+        assert!(label(&mixed, &squares("W")).is_some());
+    }
+
+    #[test]
+    fn mouse_outline_leaves_the_inactive_buttons_white() {
+        use super::mouse_glyph;
+
+        // These probes are away from the curved edges, so their winding can
+        // be checked using the segment endpoints.
+        let black = |glyph: &Glyph, x: f64, y: f64| {
+            let y = -y; // Glyph points use y-up coordinates.
+            let mut winding = 0;
+            for contour in &glyph.contours {
+                let mut from = contour.start;
+                for edge in &contour.edges {
+                    let to = edge.points()[1];
+                    if (from[1] > y) != (to[1] > y) {
+                        let crossing = from[0] + (to[0] - from[0]) * (y - from[1]) / (to[1] - from[1]);
+                        if crossing > x {
+                            winding += if to[1] > from[1] { 1 } else { -1 };
+                        }
+                    }
+                    from = to;
+                }
+            }
+            winding != 0
+        };
+
+        for (button, pressed) in [
+            (MouseButton::Left, [true, false, false]),
+            (MouseButton::Right, [false, true, false]),
+            (MouseButton::Middle, [false, false, true]),
+        ] {
+            let glyph = mouse_glyph(button);
+            assert_eq!(
+                [[0.17, 0.31], [0.57, 0.31], [0.37, 0.34]].map(|[x, y]| black(&glyph, x, y)),
+                pressed,
+            );
+            assert!(black(&glyph, 0.03, 0.54)); // Rim
+            assert!(black(&glyph, 0.37, 0.12)); // Center divider
+            assert!(black(&glyph, 0.17, 0.41)); // Horizontal divider
+            assert!(!black(&glyph, 0.37, 0.70)); // Lower shell
+        }
+    }
+
+    #[test]
+    fn circular_cap_keeps_the_icon_size_and_contains_long_and_grouped_labels() {
+        use super::{CAP_MARGIN_TWIPS, CAP_RADIUS_TWIPS, CELL_TWIPS, cap};
+
+        let background = cap();
+        assert_eq!(background.edges.len(), 8);
+        assert!(background.edges.iter().all(|edge| matches!(edge, Edge::Curve { .. })));
+        let middle = CELL_TWIPS / 2;
+        let edge = CELL_TWIPS - CAP_MARGIN_TWIPS;
+        assert_eq!(background.start, Point { x: edge, y: middle });
+        for point in [
+            Point { x: middle, y: edge },
+            Point { x: CAP_MARGIN_TWIPS, y: middle },
+            Point { x: middle, y: CAP_MARGIN_TWIPS },
+        ] {
+            assert!(background.points().any(|p| p == point));
+        }
+
+        for keys in [&["RShift"][..], &["LShift", "RCtrl", "Space", "PgDn"]] {
+            let contours = label(&text_keys(keys), &squares(&keys.concat())).unwrap();
+            assert!(contours.iter().flat_map(Contour::points).all(|p| {
+                (p.x - middle).pow(2) + (p.y - middle).pow(2) < CAP_RADIUS_TWIPS.pow(2)
+            }));
+        }
     }
 
     fn line(x: i32, y: i32) -> Edge {
@@ -1262,7 +1494,7 @@ mod tests {
         // Half an em drawn 640 twips tall, around the middle of a 1280-twip
         // cell.
         assert_eq!(
-            label(&["A"], &squares("A")),
+            label(&text_keys(&["A"]), &squares("A")),
             Some(vec![Contour {
                 start: Point { x: 320, y: 960 },
                 edges: vec![
@@ -1277,7 +1509,7 @@ mod tests {
 
     #[test]
     fn four_keys_are_set_in_two_rows_inside_the_margin() {
-        let contours = label(&["A", "B", "C", "D"], &squares("ABCD")).unwrap();
+        let contours = label(&text_keys(&["A", "B", "C", "D"]), &squares("ABCD")).unwrap();
 
         // 1.55 ems of height fill the 780 twips between the margins.
         let starts: Vec<Point> = contours.iter().map(|contour| contour.start).collect();
@@ -1303,7 +1535,7 @@ mod tests {
 
     #[test]
     fn two_keys_of_four_characters_stay_in_one_row() {
-        let contours = label(&["Esc", "\u{21B5}"], &squares("Esc\u{21B5}")).unwrap();
+        let contours = label(&text_keys(&["Esc", "\u{21B5}"]), &squares("Esc\u{21B5}")).unwrap();
 
         assert_eq!(contours.len(), 4);
         assert!(
@@ -1315,7 +1547,7 @@ mod tests {
 
     #[test]
     fn a_label_with_a_character_without_a_glyph_is_not_drawn() {
-        assert_eq!(label(&["A", "B"], &squares("A")), None);
+        assert_eq!(label(&text_keys(&["A", "B"]), &squares("A")), None);
         assert_eq!(label(&[], &squares("A")), None);
     }
 

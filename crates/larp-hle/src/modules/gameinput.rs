@@ -333,7 +333,7 @@ fn with_keys(pad: PadState, keys: &PadState) -> PadState {
 }
 
 /// The performance panel's key, F9 (`larp_gpu::overlay::perf`): each
-/// press shows or hides the panel. The title is not given the key.
+/// press cycles miniature, detailed and hidden. The title is not given the key.
 fn perf_key(mut keys: Vec<KeyState>) -> Vec<KeyState> {
     const F9: u8 = 0x78;
     static HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -1665,8 +1665,60 @@ mod host {
         }
     }
 
+    // Filter the shortcut before publishing either raw keyboard input or emulated
+    // pad buttons. Alt is also a default right-stick modifier.
+    fn filter_alt_enter(keys: &mut Vec<u8>, held: bool, window_consumed: Option<bool>) -> bool {
+        const ENTER: u8 = 0x0D;
+        let is_alt = |key| matches!(key, 0x12 | 0xA4 | 0xA5);
+        let suppress = keys.contains(&ENTER)
+            && window_consumed.unwrap_or_else(|| held || keys.iter().copied().any(is_alt));
+        if suppress {
+            keys.retain(|&key| key != ENTER && !is_alt(key));
+        }
+        suppress
+    }
+
+    #[test]
+    fn alt_enter_is_consumed_until_enter_releases_even_with_alt_released_first() {
+        const ENTER: u8 = 0x0D;
+        let mut only_enter = vec![ENTER];
+        assert!(!filter_alt_enter(&mut only_enter, false, None));
+        assert_eq!(only_enter, [ENTER]);
+
+        for alt in [0x12, 0xA4, 0xA5] {
+            let mut only_alt = vec![alt];
+            assert!(!filter_alt_enter(&mut only_alt, false, None));
+            assert_eq!(only_alt, [alt]);
+            let mut chord = vec![ENTER, alt, b'W'];
+            let held = filter_alt_enter(&mut chord, false, None);
+            assert!(held);
+            assert_eq!(chord, [b'W']);
+            let mut alt_already_up = vec![ENTER];
+            assert!(filter_alt_enter(&mut alt_already_up, held, None));
+            assert!(alt_already_up.is_empty());
+            assert!(!filter_alt_enter(&mut vec![b'W'], held, None));
+        }
+
+        let mut chord_between_polls = vec![ENTER];
+        assert!(filter_alt_enter(&mut chord_between_polls, false, Some(true)));
+        assert!(chord_between_polls.is_empty());
+    }
+
+    #[test]
+    fn a_fresh_plain_enter_clears_a_consumed_shortcut_between_polls() {
+        let mut plain_enter = vec![0x0D];
+        assert!(!filter_alt_enter(&mut plain_enter, true, Some(false)));
+        assert_eq!(plain_enter, [0x0D]);
+
+        plain_enter.push(0xA4); // Alt pressed after plain Enter.
+        assert!(!filter_alt_enter(&mut plain_enter, false, Some(false)));
+        assert_eq!(plain_enter, [0x0D, 0xA4]);
+    }
+
     /// Keys held down while our process has focus, none without it.
     pub(super) fn keys() -> Vec<KeyState> {
+        static HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        let window_consumed = larp_gpu::alt_enter_held();
         let mut down = Vec::new();
         if focused() {
             // Left/right modifier keys only, as devices report them; no
@@ -1678,6 +1730,12 @@ mod host {
                 .collect();
             down.extend(held);
         }
+        let held = filter_alt_enter(
+            &mut down,
+            HELD.load(Ordering::Relaxed),
+            larp_gpu::alt_enter_held().or(window_consumed),
+        );
+        HELD.store(held, Ordering::Relaxed);
         down.into_iter()
             .map(|vk| KeyState {
                 // SAFETY: plain query.

@@ -8,9 +8,10 @@
 //! process's and the card's memory (the card's as use / the limit of the
 //! kept textures / budget), what of the card's memory each of the layer's
 //! pools holds (`crate::hostmem`), and the host pipelines made and being
-//! made. Toggled with F9 (`larp_hle`'s
-//! gameinput), shown from the start with `LARP_PERF_OVERLAY=1`. The
-//! settings menu, in the middle, shows beside it.
+//! made. F9 cycles hidden, a single-line miniature and the detailed panel.
+//! At startup `LARP_PERF_OVERLAY=1` shows the detailed panel and
+//! `LARP_PERF_OVERLAY=mini` shows the miniature. The settings menu, in the
+//! middle, shows beside it.
 //!
 //! Hidden, a present reads one atomic here. Shown, each of the title's
 //! frames at the host's present notes its time ([`frame`]), and four times a
@@ -18,31 +19,61 @@
 //! frame line's per-second figures ([`second`]) and the system's memory
 //! queries; no lock of the submission path is taken.
 
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
 
-/// Toggles of the panel so far, odd while it shows; [`UNREAD`] until the
-/// environment was read.
-static TOGGLES: AtomicU32 = AtomicU32::new(UNREAD);
-const UNREAD: u32 = u32::MAX;
-
-/// [`TOGGLES`], read from the environment the first time.
-fn toggles() -> u32 {
-    let t = TOGGLES.load(Ordering::Acquire);
-    if t != UNREAD {
-        return t;
-    }
-    let on = std::env::var("LARP_PERF_OVERLAY").is_ok_and(|v| !matches!(v.trim(), "" | "0"));
-    let _ = TOGGLES.compare_exchange(UNREAD, u32::from(on), Ordering::AcqRel, Ordering::Acquire);
-    TOGGLES.load(Ordering::Acquire)
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+enum Mode {
+    Off = 0,
+    Mini = 1,
+    Detailed = 2,
 }
 
-/// Shows the panel if it is hidden, hides it if it shows.
+impl Mode {
+    fn from_startup(value: &str) -> Self {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "" | "0" | "off" => Self::Off,
+            "mini" | "small" => Self::Mini,
+            _ => Self::Detailed,
+        }
+    }
+
+    fn next(self) -> Self {
+        match self {
+            Self::Off => Self::Mini,
+            Self::Mini => Self::Detailed,
+            Self::Detailed => Self::Off,
+        }
+    }
+}
+
+const UNREAD: u8 = u8::MAX;
+static MODE: AtomicU8 = AtomicU8::new(UNREAD);
+
+fn mode() -> Mode {
+    let mut current = MODE.load(Ordering::Acquire);
+    if current == UNREAD {
+        let start = Mode::from_startup(&std::env::var("LARP_PERF_OVERLAY").unwrap_or_default());
+        current = MODE
+            .compare_exchange(UNREAD, start as u8, Ordering::AcqRel, Ordering::Acquire)
+            .map_or_else(|current| current, |_| start as u8);
+    }
+    match current {
+        1 => Mode::Mini,
+        2 => Mode::Detailed,
+        _ => Mode::Off,
+    }
+}
+
+/// Cycles from hidden to miniature to detailed, then hides the panel.
 pub fn toggle() {
-    toggles();
     // Under the sampler's lock, so that a panel being made as it is hidden
     // is not shown after.
-    let _sampler = sampler::lock();
-    if TOGGLES.fetch_add(1, Ordering::AcqRel).wrapping_add(1) % 2 == 0 {
+    let mut sampler = sampler::lock();
+    let next = mode().next();
+    MODE.store(next as u8, Ordering::Release);
+    if next == Mode::Off {
+        *sampler = None;
         super::hide_corner();
     }
 }
@@ -70,6 +101,26 @@ pub(crate) fn second(busy_percent: f64, copied_mb: f64) {
 
 pub(crate) use sampler::frame;
 
+/// Mean duration of the slowest 1% and 0.1% of frames, then the longest frame.
+fn frame_lows(times: impl ExactSizeIterator<Item = f32>) -> Option<[f32; 3]> {
+    let count = times.len();
+    if count < 100 {
+        return None;
+    }
+    let mut samples: Vec<_> = times.collect();
+    let one = count.div_ceil(100);
+    let tenth = count.div_ceil(1000);
+    let descending = |a: &f32, b: &f32| b.total_cmp(a);
+    samples.select_nth_unstable_by(one - 1, descending);
+    let tail = &mut samples[..one];
+    tail.sort_unstable_by(descending);
+    Some([
+        tail.iter().sum::<f32>() / one as f32,
+        tail[..tenth].iter().sum::<f32>() / tenth as f32,
+        tail[0],
+    ])
+}
+
 mod sampler {
     use std::collections::VecDeque;
     use std::sync::{Mutex, MutexGuard};
@@ -77,7 +128,7 @@ mod sampler {
 
     use super::super::{Band, Panel, Row, Span, Tone};
     use crate::hostmem::{Place, Pool};
-    use super::{BUSY, COPIED, Ordering, PRESENTS, TOGGLES, toggles};
+    use super::{BUSY, COPIED, Mode, Ordering, PRESENTS, frame_lows, mode};
 
     /// The panel's width in characters with English labels: its values are
     /// laid against it, and [`Panel::fit`] widens the panel when a
@@ -94,16 +145,14 @@ mod sampler {
     const RATE_OVER_MS: f32 = 1000.0;
     /// The frames the lows and the longest frame are of: the last minute's.
     const LOWS_OVER_MS: f32 = 60_000.0;
-    /// The lows have a figure from this many frames on.
-    const LOWS_LEAST: usize = 100;
+    /// Wait for enough frame time before first showing the miniature.
+    const MINI_WARMUP_MS: f32 = 100.0;
     /// The samples of the presents' count the presented rate is over (the
     /// last second's, at [`REFRESH`]).
     const PRESENT_SAMPLES: usize = 5;
 
     /// What the panel is made from, kept while it shows.
     pub(super) struct Sampler {
-        /// The [`TOGGLES`] it was started at: shown again, it starts anew.
-        toggles: u32,
         last: Instant,
         /// The last frames' times, milliseconds, oldest first.
         times: VecDeque<f32>,
@@ -120,6 +169,12 @@ mod sampler {
         columns: u16,
     }
 
+    struct Rates {
+        fps: f32,
+        frame_ms: f32,
+        presented_fps: Option<f64>,
+    }
+
     static SAMPLER: Mutex<Option<Sampler>> = Mutex::new(None);
 
     pub(super) fn lock() -> MutexGuard<'static, Option<Sampler>> {
@@ -129,29 +184,25 @@ mod sampler {
     /// One of the title's frames reached the host's present (on either
     /// path).
     pub(crate) fn frame() {
-        if toggles() % 2 == 0 {
+        if mode() == Mode::Off {
             return;
         }
         let mut held = lock();
-        let t = TOGGLES.load(Ordering::Acquire);
-        if t % 2 == 0 {
+        let mode = mode();
+        if mode == Mode::Off {
             return;
         }
         let now = Instant::now();
-        if held.as_ref().is_none_or(|s| s.toggles != t) {
-            *held = Some(Sampler {
-                toggles: t,
-                last: now,
-                times: VecDeque::with_capacity(graph(COLUMNS) + 1),
-                minute: VecDeque::new(),
-                minute_ms: 0.0,
-                refreshed: None,
-                presents: VecDeque::with_capacity(PRESENT_SAMPLES + 1),
-                columns: COLUMNS,
-            });
-        }
-        let s = held.as_mut().expect("made above");
-        if s.refreshed.is_some() {
+        let s = held.get_or_insert_with(|| Sampler {
+            last: now,
+            times: VecDeque::with_capacity(graph(COLUMNS) + 1),
+            minute: VecDeque::new(),
+            minute_ms: 0.0,
+            refreshed: None,
+            presents: VecDeque::with_capacity(PRESENT_SAMPLES + 1),
+            columns: COLUMNS,
+        });
+        if now > s.last {
             let ms = now.duration_since(s.last).as_secs_f32() * 1000.0;
             s.times.push_back(ms);
             while s.times.len() > graph(s.columns) {
@@ -164,6 +215,9 @@ mod sampler {
             }
         }
         s.last = now;
+        if mode == Mode::Mini && s.minute_ms < MINI_WARMUP_MS {
+            return;
+        }
         if s.refreshed.is_some_and(|at| now.duration_since(at) < REFRESH) {
             return;
         }
@@ -172,8 +226,14 @@ mod sampler {
         if s.presents.len() > PRESENT_SAMPLES {
             s.presents.pop_front();
         }
-        let panel = s.panel().fit(s.columns);
-        s.columns = panel.columns;
+        let panel = if mode == Mode::Mini {
+            let Some(panel) = s.mini_panel() else { return };
+            panel
+        } else {
+            let panel = s.panel().fit(s.columns);
+            s.columns = panel.columns;
+            panel
+        };
         super::super::show_in_corner(panel);
     }
 
@@ -295,12 +355,9 @@ mod sampler {
     }
 
     impl Sampler {
-        fn panel(&self) -> Panel {
-            // The title's frames: the last second's rate, large, and its
-            // frame time; after the rate, in brackets, what the swap chain
-            // was given while frame generation runs.
+        fn rates(&self) -> Option<Rates> {
             let each = crate::dlssfg::generated_each();
-            let shown = match (self.presents.front(), self.presents.back()) {
+            let presented_fps = match (self.presents.front(), self.presents.back()) {
                 (Some(&(t0, c0)), Some(&(t1, c1))) if each > 0 && t1 > t0 => {
                     Some((c1 - c0) as f64 / t1.duration_since(t0).as_secs_f64())
                 }
@@ -313,20 +370,44 @@ mod sampler {
                 }
                 (n, sum) = (n + 1, sum + ms);
             }
+            (sum > 0.0).then(|| Rates {
+                fps: n as f32 * 1000.0 / sum,
+                frame_ms: sum / n as f32,
+                presented_fps,
+            })
+        }
+
+        fn mini_panel(&self) -> Option<Panel> {
+            let rates = self.rates()?;
+            let shown = rates.presented_fps.map_or_else(String::new, |fps| format!("  FG {fps:.0}"));
+            let low = frame_lows(self.minute.iter().copied()).map_or_else(String::new, |[ms, _, _]| {
+                let label = larp_core::i18n::text("perf.1pct_low");
+                format!("  {label} {:.0}", 1000.0 / ms.max(0.001))
+            });
+            let text = format!("{:.0} FPS{shown}  {:.1} ms{low}", rates.fps, rates.frame_ms);
+            Some(Panel {
+                columns: larp_core::i18n::display_width(&text) as u16,
+                rows: vec![Row { band: Band::Plain, spans: vec![span(0, text, Tone::Value)] }],
+            })
+        }
+
+        fn panel(&self) -> Panel {
+            // The title's rate and frame time, with the measured present rate
+            // in brackets while frame generation runs.
             let longest = self.times.iter().copied().fold(0.0f32, f32::max);
             let mut head = Vec::new();
-            if n > 0 {
-                let rate = format!("{:.0}", n as f32 * 1000.0 / sum);
+            if let Some(rates) = self.rates() {
+                let rate = format!("{:.0}", rates.fps);
                 let mut after = rate.chars().count() as u16 * 2 + 1;
                 head.push(span(0, rate, Tone::Heading));
-                if let Some(shown) = shown {
+                if let Some(shown) = rates.presented_fps {
                     let shown = format!("({shown:.0})");
                     let width = shown.chars().count() as u16;
                     head.push(span(after, shown, Tone::Rgb(GENERATED)));
                     after += width + 1;
                 }
                 head.push(span(after, "fps", Tone::Dim));
-                head.push(right(format!("{:.1} ms", sum / n as f32), Tone::Value));
+                head.push(right(format!("{:.1} ms", rates.frame_ms), Tone::Value));
             } else {
                 head.push(span(0, "-", Tone::Dim));
                 head.push(span(3, "fps", Tone::Dim));
@@ -354,16 +435,10 @@ mod sampler {
             // The last minute's frames: the slowest hundredth and the
             // slowest thousandth of them, each as the mean of those
             // frames' times (at least one frame), and the longest.
-            let mut slowest: Vec<f32> = self.minute.iter().copied().collect();
-            slowest.sort_by(|a, b| b.total_cmp(a));
-            let low = |share: f32| {
-                let k = ((slowest.len() as f32 * share).ceil() as usize).max(1);
-                slowest[..k].iter().sum::<f32>() / k as f32
-            };
-            if slowest.len() >= LOWS_LEAST {
-                rows.push(line(larp_core::i18n::text("perf.1pct_low"), rate_and_time(low(0.01)), Tone::Value));
-                rows.push(line(larp_core::i18n::text("perf.01pct_low"), rate_and_time(low(0.001)), Tone::Value));
-                rows.push(line(larp_core::i18n::text("perf.longest"), rate_and_time(slowest[0]), Tone::Dim));
+            if let Some([one, tenth, worst]) = frame_lows(self.minute.iter().copied()) {
+                rows.push(line(larp_core::i18n::text("perf.1pct_low"), rate_and_time(one), Tone::Value));
+                rows.push(line(larp_core::i18n::text("perf.01pct_low"), rate_and_time(tenth), Tone::Value));
+                rows.push(line(larp_core::i18n::text("perf.longest"), rate_and_time(worst), Tone::Dim));
             } else {
                 for key in ["perf.1pct_low", "perf.01pct_low", "perf.longest"] {
                     rows.push(line(larp_core::i18n::text(key), "-", Tone::Dim));
@@ -409,5 +484,32 @@ mod sampler {
             }
             Panel { columns: COLUMNS, rows }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Mode, frame_lows};
+
+    #[test]
+    fn startup_switch_keeps_its_meaning_and_f9_cycles_three_modes() {
+        assert_eq!(Mode::from_startup("0"), Mode::Off);
+        assert_eq!(Mode::from_startup(" off "), Mode::Off);
+        assert_eq!(Mode::from_startup("1"), Mode::Detailed);
+        assert_eq!(Mode::from_startup("medium"), Mode::Detailed);
+        assert_eq!(Mode::from_startup(" Mini "), Mode::Mini);
+        assert_eq!(Mode::from_startup("small"), Mode::Mini);
+        assert_eq!(Mode::Off.next(), Mode::Mini);
+        assert_eq!(Mode::Mini.next(), Mode::Detailed);
+        assert_eq!(Mode::Detailed.next(), Mode::Off);
+    }
+
+    #[test]
+    fn low_rates_wait_for_100_frames_and_average_the_slow_tail() {
+        assert_eq!(frame_lows([10.0; 99].into_iter()), None);
+        assert_eq!(frame_lows([10.0; 100].into_iter()), Some([10.0; 3]));
+        let mut times = [10.0; 200];
+        times[199] = 90.0;
+        assert_eq!(frame_lows(times.into_iter()), Some([50.0, 90.0, 90.0]));
     }
 }

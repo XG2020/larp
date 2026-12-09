@@ -15,12 +15,15 @@
 //! sticks' directions keep their pictures.
 
 use std::collections::HashMap;
-use std::f64::consts::{FRAC_1_SQRT_2, TAU};
+use std::f64::consts::FRAC_1_SQRT_2;
 
 use larp_core::pad::PadControl;
-use larp_formats::gfx::{self, Contour, Edge, Movie, Point, ShapeBody};
+use larp_formats::gfx::{self, Contour, Edge, Movie, ShapeBody};
 
-use super::{CELL_TWIPS, EmPoint, Glyph, Icons, Refusal, controls, read_icons};
+use super::{
+    CELL_TWIPS, EmPoint, Glyph, Icons, Refusal, circle, controls, read_icons, reversed,
+    round_twips, rounded_box,
+};
 
 /// A point in twips, y down, before it is rounded.
 type Twips = [f64; 2];
@@ -171,31 +174,6 @@ fn polygon(points: &[Twips], filled: bool) -> Contour<Twips> {
     }
 }
 
-/// A circle of eight curves, clockwise when `filled`.
-fn circle(middle: Twips, radius: f64, filled: bool) -> Contour<Twips> {
-    const CURVES: u32 = 8;
-    let step = TAU / f64::from(CURVES) * if filled { 1.0 } else { -1.0 };
-    let reach = radius / (step / 2.0).cos();
-    let at = |angle: f64, from: f64| {
-        [
-            middle[0] + from * angle.cos(),
-            middle[1] + from * angle.sin(),
-        ]
-    };
-    let start = at(0.0, radius);
-    let edges = (1..=CURVES)
-        .map(|index| Edge::Curve {
-            control: at((f64::from(index) - 0.5) * step, reach),
-            to: if index == CURVES {
-                start
-            } else {
-                at(f64::from(index) * step, radius)
-            },
-        })
-        .collect();
-    Contour { start, edges }
-}
-
 /// The triangle's three corners, apex first, `width` wide, its bounds
 /// raised from `middle` so that it looks centred there.
 fn triangle_corners(middle: Twips, width: f64) -> [Twips; 3] {
@@ -327,32 +305,6 @@ fn touchpad_grown(middle: Twips, frame: f64, grow: f64) -> Contour<Twips> {
     }
 }
 
-/// `contour` run the other way round: a filled outline becomes a hole.
-fn reversed(contour: &Contour<Twips>) -> Contour<Twips> {
-    // The points the edges run through, the start first and last.
-    let mut points = vec![contour.start];
-    points.extend(contour.edges.iter().map(|edge| match *edge {
-        Edge::Line(to) | Edge::Curve { to, .. } => to,
-    }));
-    let edges = contour
-        .edges
-        .iter()
-        .enumerate()
-        .rev()
-        .map(|(index, edge)| match *edge {
-            Edge::Line(_) => Edge::Line(points[index]),
-            Edge::Curve { control, .. } => Edge::Curve {
-                control,
-                to: points[index],
-            },
-        })
-        .collect();
-    Contour {
-        start: *points.last().unwrap_or(&contour.start),
-        edges,
-    }
-}
-
 /// A band along the inside of a filled outline: the outline with `shrunk`
 /// (the outline drawn smaller by the band's width) as its hole. Drawn over
 /// the outline's own fill, it is that fill's edge in another colour, and
@@ -366,28 +318,6 @@ fn ring(outline: Contour<Twips>, shrunk: &Contour<Twips>) -> Vec<Contour<Twips>>
 /// thin edge: as a share of the tag's height and of the frame.
 const TAG_RING: f64 = 0.09;
 const TOUCHPAD_RING: f64 = 0.06;
-
-/// A filled box around `middle`, `half` its width and height, its corners
-/// rounded by `radius`; clockwise.
-fn rounded_box(middle: Twips, half: [f64; 2], radius: f64) -> Contour<Twips> {
-    let [x, y] = middle;
-    let (left, right, top, bottom) = (x - half[0], x + half[0], y - half[1], y + half[1]);
-    let corner = |control: Twips, to: Twips| Edge::Curve { control, to };
-    let start = [left + radius, top];
-    Contour {
-        start,
-        edges: vec![
-            Edge::Line([right - radius, top]),
-            corner([right, top], [right, top + radius]),
-            Edge::Line([right, bottom - radius]),
-            corner([right, bottom], [right - radius, bottom]),
-            Edge::Line([left + radius, bottom]),
-            corner([left, bottom], [left, bottom - radius]),
-            Edge::Line([left, top + radius]),
-            corner([left, top], start),
-        ],
-    }
-}
 
 /// The Options button around `middle`, in a frame `frame` across: three
 /// short lines over a small upright pill.
@@ -502,17 +432,10 @@ fn lettering(
     )
 }
 
-// Every point lies near the title's own icons, so the conversion keeps it.
-#[expect(clippy::cast_possible_truncation, reason = "a position near one icon")]
 fn rounded(contours: &[Contour<Twips>]) -> Vec<Contour> {
     contours
         .iter()
-        .map(|contour| {
-            contour.map(|[x, y]| Point {
-                x: x.round() as i32,
-                y: y.round() as i32,
-            })
-        })
+        .map(|contour| contour.map(round_twips))
         .collect()
 }
 

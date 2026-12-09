@@ -162,7 +162,7 @@ const MAX_SENS: f32 = 10.0;
 pub(crate) struct ControlMeta {
     pub(crate) key: &'static str,
     pub(crate) aliases: &'static [&'static str],
-    pub(crate) default_text: &'static str,
+    default_text: &'static str,
 }
 
 impl ControlMeta {
@@ -172,6 +172,18 @@ impl ControlMeta {
 
     pub(crate) fn about(self) -> &'static str {
         larp_core::i18n::lookup(&format!("controls.bind.{}.about", self.key)).unwrap_or("")
+    }
+
+    pub(crate) fn default_binding(self) -> &'static str {
+        Profile::Modern
+            .preset()
+            .find_map(|(key, value)| (key == self.key).then_some(value))
+            .unwrap_or("none")
+    }
+
+    pub(crate) fn default_binding_label(self) -> String {
+        format_binding_list(self.default_binding())
+            .unwrap_or_else(|| larp_core::i18n::text("controls.unbound").to_owned())
     }
 }
 
@@ -204,7 +216,7 @@ pub(crate) const CONTROLS: &[ControlMeta] = &[
     },
     ControlMeta {
         key: "jump",
-        aliases: &["x"],
+        aliases: &["x", "melee"],
         default_text: "Space",
     },
     ControlMeta {
@@ -256,6 +268,11 @@ pub(crate) const CONTROLS: &[ControlMeta] = &[
         key: "view",
         aliases: &["back", "select"],
         default_text: "V",
+    },
+    ControlMeta {
+        key: "camera",
+        aliases: &[],
+        default_text: "none",
     },
     ControlMeta {
         key: "dpad_up",
@@ -445,8 +462,7 @@ struct Bindings {
     move_down: u8,
     move_left: u8,
     move_right: u8,
-    /// Vehicle handbrake key when `keyboard_driving = 1` (default Space -> Xbox A,
-    /// yielding back to Xbox X in Cinematic Camera so holding Space enables Auto Drive).
+    /// Driving shortcut (default Space): A for handbrake, B for Cinematic Auto Drive.
     handbrake_vk: u8,
     /// Modifier held under `LARP_MOUSE_CAMERA=direct` to steer the analog Right Stick
     /// with the mouse (carjacking, lockpicking, fishing; default Alt).
@@ -610,6 +626,24 @@ fn vk_name(vk: u8) -> String {
     }
 }
 
+/// The menu's label for a key. The configuration stores `vk_name` instead.
+fn vk_label(vk: u8) -> String {
+    let key = match vk {
+        0x01 => "controls.mouse_button.left",
+        0x02 => "controls.mouse_button.right",
+        0x04 => "controls.mouse_button.middle",
+        0x05 => "controls.mouse_button.side4",
+        0x06 => "controls.mouse_button.side5",
+        _ => return vk_name(vk),
+    };
+    larp_core::i18n::text(key).to_owned()
+}
+
+fn format_binding_list(text: &str) -> Option<String> {
+    let names: Vec<String> = text.split(',').filter_map(parse_vk).map(vk_label).collect();
+    (!names.is_empty()).then(|| names.join(", "))
+}
+
 fn normalize_rebind_vk(vk: u8) -> u8 {
     match vk {
         0xA0 | 0xA1 => 0x10, // LShift / RShift -> Shift
@@ -734,26 +768,25 @@ fn walk_keys(custom: &HashMap<String, String>) -> Vec<u8> {
     out
 }
 
-fn build_bindings(custom: &HashMap<String, String>) -> Bindings {
-    let key_for = |names: &[&str], default: u8| -> Vec<u8> {
-        for &name in names {
-            if let Some(raw) = custom.get(name) {
-                let trimmed = raw.trim();
-                if trimmed.eq_ignore_ascii_case("none")
-                    || trimmed.eq_ignore_ascii_case("unbound")
-                {
-                    return Vec::new();
-                }
-                let parsed: Vec<u8> = trimmed
-                    .split(',')
-                    .filter_map(|part| parse_vk(part.trim()))
-                    .collect();
-                if !parsed.is_empty() {
-                    return parsed;
-                }
-            }
+const X_BINDING_NAMES: &[&str] = &["x", "jump", "melee"];
+
+fn configured_vks<'a>(
+    entries: &HashMap<String, String>,
+    names: impl IntoIterator<Item = &'a str>,
+) -> Option<Vec<u8>> {
+    names.into_iter().filter_map(|name| entries.get(name)).find_map(|raw| {
+        let value = raw.trim();
+        if value.eq_ignore_ascii_case("none") || value.eq_ignore_ascii_case("unbound") {
+            return Some(Vec::new());
         }
-        vec![default]
+        let keys: Vec<u8> = value.split(',').filter_map(parse_vk).collect();
+        (!keys.is_empty()).then_some(keys)
+    })
+}
+
+fn build_bindings(custom: &HashMap<String, String>) -> Bindings {
+    let key_for = |names: &[&str], default: u8| {
+        configured_vks(custom, names.iter().copied()).unwrap_or_else(|| vec![default])
     };
 
     // Supports both larp controls.ini names (sprint, jump, enter_vehicle, ...)
@@ -771,7 +804,7 @@ fn build_bindings(custom: &HashMap<String, String>) -> Bindings {
     push_bind(&["map"], b'M', MENU);
     push_bind(&["a", "sprint"], 0x10, A);
     push_bind(&["confirm"], 0x0D, A);
-    push_bind(&["x", "jump", "melee"], 0x20, X);
+    push_bind(X_BINDING_NAMES, 0x20, X);
     push_bind(&["b", "reload"], b'R', B);
     push_bind(&["cancel"], 0x08, B);
     push_bind(&["y", "enter_vehicle"], b'F', Y);
@@ -784,6 +817,9 @@ fn build_bindings(custom: &HashMap<String, String>) -> Bindings {
     push_bind(&["dpaddown", "dpad_down"], 0x28, DOWN);
     push_bind(&["dpadleft", "dpad_left"], 0x25, LEFT);
     push_bind(&["dpadright", "dpad_right"], 0x27, RIGHT);
+    if let Some(keys) = configured_vks(custom, ["camera"]) {
+        buttons.extend(keys.into_iter().map(|vk| (vk, DOWN | X)));
+    }
     buttons.push((b'1', UP));
     buttons.push((b'2', DOWN));
     buttons.push((b'3', LEFT));
@@ -862,7 +898,12 @@ fn upsert_ini_key(text: &str, key: &str, aliases: &[&str], value: &str) -> Strin
             && matches_target(lhs.trim())
         {
             if !replaced {
-                out_lines.push(format!("{key} = {value}"));
+                let mut line = format!("{key} = {value}");
+                if let Some(comment) = raw_line.find([';', '#']) {
+                    line.push(' ');
+                    line.push_str(&raw_line[comment..]);
+                }
+                out_lines.push(line);
                 replaced = true;
             }
             continue;
@@ -1229,34 +1270,33 @@ pub(crate) fn format_binding(control_key: &str) -> String {
     let Some(meta) = CONTROLS.iter().find(|m| m.key == control_key) else {
         return "(unknown)".to_owned();
     };
-    let unbound = larp_core::i18n::text("controls.unbound");
-    let lookup = std::iter::once(meta.key)
-        .chain(meta.aliases.iter().copied())
-        .find_map(|k| guard.entries.get(k));
-    match lookup {
-        Some(raw) => {
-            let trimmed = raw.trim();
-            if trimmed.eq_ignore_ascii_case("none") || trimmed.eq_ignore_ascii_case("unbound") {
-                unbound.to_owned()
-            } else {
-                let names: Vec<String> = trimmed
-                    .split(',')
-                    .filter_map(|p| parse_vk(p.trim()).map(vk_name))
-                    .collect();
-                if names.is_empty() {
-                    if meta.default_text == "none" { unbound } else { meta.default_text }.to_owned()
-                } else {
-                    names.join(", ")
-                }
-            }
-        }
-        None if meta.key == "walk" => {
-            let names: Vec<String> = guard.bindings.walk_vks.iter().map(|&vk| vk_name(vk)).collect();
-            if names.is_empty() { unbound.to_owned() } else { names.join(", ") }
-        }
-        None if meta.default_text == "none" => unbound.to_owned(),
-        None => meta.default_text.to_owned(),
+    let keys = if meta.key == "walk" {
+        guard.bindings.walk_vks.clone()
+    } else {
+        binding_menu_vks(meta, &guard.entries)
+    };
+    if keys.is_empty() {
+        return larp_core::i18n::text("controls.unbound").to_owned();
     }
+    keys.into_iter().map(vk_label).collect::<Vec<_>>().join(", ")
+}
+
+fn binding_menu_vks(meta: &ControlMeta, entries: &HashMap<String, String>) -> Vec<u8> {
+    let canonical = || configured_vks(entries, [meta.key]);
+    let aliases = || configured_vks(entries, meta.aliases.iter().copied());
+    let keys = match meta.key {
+        "jump" => configured_vks(entries, X_BINDING_NAMES.iter().copied()),
+        "view" | "menu" => canonical().or_else(aliases),
+        key if key.starts_with("flight_") => canonical().or_else(aliases),
+        _ => aliases().or_else(canonical),
+    };
+    let mut keys = keys.unwrap_or_else(|| meta.default_text.split(',').filter_map(parse_vk).collect());
+    if meta.key.starts_with("move_")
+        || matches!(meta.key, "aim_key" | "shoot_key" | "handbrake" | "right_stick_mouse")
+    {
+        keys.truncate(1);
+    }
+    keys
 }
 
 pub(crate) fn rebind_control(control_key: &str, raw_vk: u8) -> Result<(String, PathBuf), String> {
@@ -1332,19 +1372,47 @@ impl Profile {
         }
     }
 
-    /// Entries set by the preset. Omitted keys use the built-in ground layout.
+    /// Entries set by the preset, including the ordinary bindings visible in F10.
     fn preset(self) -> impl Iterator<Item = (&'static str, &'static str)> {
+        let modern_ground = CONTROLS
+            .iter()
+            .filter(move |m| {
+                self == Profile::Modern && m.default_text != "none"
+                    && !MODERN_PAD_BINDINGS.iter().any(|&(key, _)| key == m.key)
+            })
+            .map(|m| (m.key, m.default_text));
+        let modern_overrides = MODERN_PAD_BINDINGS
+            .iter()
+            .copied()
+            .filter(move |_| self == Profile::Modern);
         let (ground, flight) = match self {
             Profile::Modern => (MODERN_PRESET, FLIGHT_PRESET),
             Profile::Classic => (CLASSIC_PRESET, FLIGHT_PRESET),
             Profile::Custom => (&[][..], &[][..]),
         };
-        ground.iter().chain(flight).copied()
+        modern_ground.chain(modern_overrides).chain(ground.iter().chain(flight).copied())
     }
 }
 
+/// Bindings for the title's Default controller layout. The historic INI
+/// keys retain their physical button meaning for custom and older files.
+const MODERN_PAD_BINDINGS: &[(&str, &str)] = &[
+    ("sprint", "Space"), // A: jump
+    ("jump", "R"),       // X: melee or reload
+    ("reload", "Ctrl"),  // B: crouch
+    ("crouch", "Shift"), // L3: sprint
+    ("enter_vehicle", "F, E"),
+    ("interact", "none"),
+    ("view", "M"),
+    ("map", "none"), // The legacy 'map' entry sends Menu, not View.
+    ("camera", "V"),
+];
+
 // Keep the side mouse buttons available for the default shoulder actions.
 const MODERN_PRESET: &[(&str, &str)] = &[
+    ("confirm", "Enter"),
+    ("cancel", "Backspace"),
+    ("pause", "P"),
     ("left_stick_drag", "COMMA"),
     ("right_stick_drag", "PERIOD"),
 ];
@@ -1470,7 +1538,7 @@ fn binding_key_names() -> Vec<&'static str> {
         names.push(m.key);
         names.extend(m.aliases.iter().copied());
     }
-    names.extend(["melee", "confirm", "cancel", "pause", "map"]);
+    names.extend(["confirm", "cancel", "pause", "map"]);
     names
 }
 
@@ -1526,30 +1594,62 @@ fn infer_profile(entries: &HashMap<String, String>) -> Profile {
     }
 }
 
-/// Does an explicitly Modern file still use the built-in ground layout?
-/// Pilot and puzzle overrides may differ without preventing other new defaults.
-fn matches_modern_ground(entries: &HashMap<String, String>) -> bool {
+fn ground_bindings(entries: &HashMap<String, String>) -> Bindings {
     let mut saved = build_bindings(entries);
     saved.flight = FlightBinds::default();
     saved.left_drag_vks.clear();
     saved.right_drag_vks.clear();
-    saved == build_bindings(&HashMap::new())
+    saved
+}
+
+/// Upgrade a recognizable stock ground layout without choosing among aliases
+/// the player may have edited. Pilot, puzzle and mouse options stay in place.
+fn migrate_modern_ground(raw_text: &mut String, entries: &mut HashMap<String, String>) -> bool {
+    if ground_bindings(entries) != build_bindings(&HashMap::new()) {
+        return false;
+    }
+    let affected = MODERN_PAD_BINDINGS.iter().map(|&(key, value)| {
+        let aliases = CONTROLS.iter().find(|meta| meta.key == key).map_or(&[][..], |meta| meta.aliases);
+        (key, aliases, value)
+    });
+    if affected.clone().any(|(key, aliases, _)| {
+        std::iter::once(key)
+            .chain(aliases.iter().copied())
+            .filter(|&name| entries.contains_key(name))
+            .count() > 1
+    }) {
+        return false;
+    }
+    for (key, aliases, value) in affected {
+        for &alias in aliases {
+            entries.remove(alias);
+        }
+        entries.insert(key.to_owned(), value.to_owned());
+        *raw_text = upsert_ini_key(raw_text, key, aliases, value);
+    }
+    true
 }
 
 fn initialize_profile(raw_text: &mut String, entries: &mut HashMap<String, String>) -> Profile {
     let selected = entries.get("profile").and_then(|value| Profile::parse(value));
-    if selected == Some(Profile::Classic)
+    if selected != Some(Profile::Custom)
         && !binding_key_names().iter().any(|&key| entries.contains_key(key))
     {
-        apply_profile_to(raw_text, entries, Profile::Classic);
-        return Profile::Classic;
+        let preset = selected.unwrap_or(Profile::Modern);
+        apply_profile_to(raw_text, entries, preset);
+        return preset;
     }
 
+    let migrated = matches!(selected, None | Some(Profile::Modern))
+        && migrate_modern_ground(raw_text, entries);
     let profile = infer_profile(entries);
-    let preset = if selected == Some(Profile::Modern)
-        && profile == Profile::Custom
-        && matches_modern_ground(entries)
-    {
+    let modern_ground = || {
+        let preset = MODERN_PAD_BINDINGS.iter()
+            .map(|&(key, value)| (key.to_owned(), value.to_owned()))
+            .collect();
+        ground_bindings(entries) == build_bindings(&preset)
+    };
+    let preset = if migrated || (selected == Some(Profile::Modern) && profile == Profile::Custom && modern_ground()) {
         Profile::Modern
     } else {
         profile
@@ -1607,54 +1707,29 @@ pub(crate) fn set_profile(p: Profile) -> Result<PathBuf, String> {
     })
 }
 
-fn default_controls_ini_text(keyboard_driving: bool) -> String {
-    let mut lines = vec![
-        "# Mouse & Keyboard controls for larp (editable live via F10 -> Controls)".to_owned(),
-        "enabled = 1".to_owned(),
-        "sensitivity = 1.00".to_owned(),
-        "invert_y = 0".to_owned(),
-        "wheel_invert = 0".to_owned(),
-        "vehicle_auto_center = 1".to_owned(),
-        format!(
-            "keyboard_driving = {}",
-            if keyboard_driving { "1" } else { "0" }
-        ),
-    ];
-    for m in CONTROLS.iter().filter(|m| m.default_text != "none") {
-        lines.push(format!("{} = {}", m.key, m.default_text));
+fn restore_control_defaults(raw_text: &mut String, entries: &mut HashMap<String, String>) {
+    apply_profile_to(raw_text, entries, Profile::Modern);
+    for (key, value) in [
+        ("enabled", "1"),
+        ("sensitivity", "1.00"),
+        ("invert_y", "0"),
+        ("wheel_invert", "0"),
+        ("vehicle_auto_center", "1"),
+    ] {
+        entries.insert(key.to_owned(), value.to_owned());
+        *raw_text = upsert_ini_key(raw_text, key, &[], value);
     }
-    let mut text = lines.join("\n");
-    text.push('\n');
-    text
 }
 
-pub(crate) fn reset_defaults() -> Result<PathBuf, String> {
+pub(crate) fn reset_controls() -> Result<PathBuf, String> {
     mutate_and_save(|s| {
-        s.raw_text = default_controls_ini_text(s.keyboard_driving);
-        s.entries = parse_ini_text(&s.raw_text);
-        s.sens = 1.0;
-        s.invert_y = false;
-        s.wheel_invert = false;
-        s.vehicle_auto_center = AutoCenterMode::On;
-        s.enabled = controls_mode() != ControlsMode::Pad;
-        apply_profile_to(&mut s.raw_text, &mut s.entries, Profile::Modern);
+        restore_control_defaults(&mut s.raw_text, &mut s.entries);
         s.profile = Profile::Modern;
-    })
-}
-
-pub(crate) fn reset_standard_fps() -> Result<PathBuf, String> {
-    mutate_and_save(|s| {
-        let mut text = default_controls_ini_text(s.keyboard_driving);
-        text = upsert_ini_key(&text, "crouch", &["ls"], "Shift");
-        text = upsert_ini_key(&text, "sprint", &["a"], "Ctrl");
-        s.raw_text = text;
-        s.entries = parse_ini_text(&s.raw_text);
         s.sens = 1.0;
         s.invert_y = false;
         s.wheel_invert = false;
         s.vehicle_auto_center = AutoCenterMode::On;
         s.enabled = controls_mode() != ControlsMode::Pad;
-        set_profile_entry(s, Profile::Custom);
     })
 }
 
@@ -2281,11 +2356,10 @@ fn eval_buttons(
     // Horn / radio / headlights keys act only at the wheel; their on-foot action stays on foot.
     let in_vehicle = driving;
     // At the wheel Shift / Ctrl lean, and the configurable handbrake key (default
-    // Space) acts as Xbox A handbrake instead of its on-foot binding — yielding
-    // back to its on-foot binding (Xbox X) in Cinematic Camera so holding Space
-    // enables/disables Auto Drive as prompted on screen.
+    // Space) acts as Xbox A handbrake in ordinary driving or Xbox B for
+    // Auto Drive in Cinematic Camera.
     let lean_key = |vk: u8| matches!(vk, 0x10 | 0x11 | 0xA0..=0xA3);
-    let handbrake_active = driving && !cinematic && cfg.handbrake_vk != 0;
+    let handbrake_active = driving && cfg.handbrake_vk != 0;
     let mut buttons = cfg
         .buttons
         .iter()
@@ -2313,7 +2387,7 @@ fn eval_buttons(
         }
     }
     if handbrake_active && bound_vk_held(keys, mb, cfg.handbrake_vk) {
-        buttons |= A;
+        buttons |= if cinematic { B } else { A };
     }
 
     if cfg.focus_vks.iter().copied().any(|vk| bound_vk_held(keys, mb, vk)) {
@@ -2795,13 +2869,24 @@ mod tests {
     }
 
     #[test]
-    fn reset_controls_text_preserves_keyboard_driving_on_and_off() {
-        for (enabled, expected) in [(false, "0"), (true, "1")] {
-            let parsed = parse_ini_text(&default_controls_ini_text(enabled));
-            assert_eq!(
-                parsed.get("keyboard_driving").map(String::as_str),
-                Some(expected)
-            );
+    fn reset_controls_keeps_keyboard_driving_and_applies_the_complete_preset() {
+        for driving in ["0", "1"] {
+            let mut text =
+                format!("keyboard_driving={driving}\nflight_mouse=0\nsensitivity=3\nsprint=Ctrl\n");
+            let mut entries = parse_ini_text(&text);
+            restore_control_defaults(&mut text, &mut entries);
+
+            assert_eq!(parse_ini_text(&text), entries);
+            assert_eq!(entries["keyboard_driving"], driving);
+            assert_eq!(entries["flight_mouse"], "0");
+            assert_eq!(entries["sensitivity"], "1.00");
+            assert_eq!(infer_profile(&entries), Profile::Modern);
+            assert_eq!(entries["confirm"], "Enter");
+            assert_eq!(entries["sprint"], "Space");
+            assert_eq!(entries["crouch"], "Shift");
+            assert_eq!(entries["flight_pitch_down"], "NUM8");
+            let pitch = CONTROLS.iter().find(|m| m.key == "flight_pitch_down").unwrap();
+            assert_eq!(pitch.default_binding(), entries["flight_pitch_down"]);
         }
     }
 
@@ -2824,7 +2909,9 @@ mod tests {
     #[test]
     fn profile_of_a_file_without_the_key_keeps_existing_files_working() {
         // No file / no binding keys: the built-in Modern PC default.
-        assert_eq!(infer_profile(&parse_ini_text("sensitivity = 2.0\n")), Profile::Modern);
+        let mut text = "sensitivity = 2.0\n".to_owned();
+        let mut defaults = parse_ini_text(&text);
+        assert_eq!(initialize_profile(&mut text, &mut defaults), Profile::Modern);
         // Bindings from before profiles: Custom, nothing is rewritten.
         assert_eq!(infer_profile(&parse_ini_text("sprint = Ctrl\n")), Profile::Custom);
         // A file that holds exactly the Classic PC layout is recognised as it.
@@ -2838,7 +2925,7 @@ mod tests {
         assert_eq!(infer_profile(&classic), Profile::Classic);
         classic.insert("jump".to_owned(), "J".to_owned());
         assert_eq!(infer_profile(&classic), Profile::Custom, "one edited binding");
-        let mut modern = HashMap::new();
+        let mut modern = preset_map(Profile::Modern);
         modern.insert("profile".to_owned(), "modern".to_owned());
         assert_eq!(infer_profile(&modern), Profile::Modern);
         modern.insert("sprint".to_owned(), "Ctrl".to_owned());
@@ -2867,10 +2954,18 @@ mod tests {
         apply_profile_to(&mut text, &mut entries, Profile::Modern);
         let parsed = parse_ini_text(&text);
         assert_eq!(parsed.get("profile").map(String::as_str), Some("modern"));
-        assert!(!parsed.contains_key("jump") && !parsed.contains_key("horn"));
+        assert_eq!(parsed.get("jump").map(String::as_str), Some("R"));
+        assert_eq!(parsed.get("sprint").map(String::as_str), Some("Space"));
+        assert_eq!(parsed.get("crouch").map(String::as_str), Some("Shift"));
+        assert_eq!(parsed.get("confirm").map(String::as_str), Some("Enter"));
+        assert!(!parsed.contains_key("a") && !parsed.contains_key("horn"));
         assert_eq!(parsed.get("sensitivity").map(String::as_str), Some("2.5"));
         assert_eq!(infer_profile(&parsed), Profile::Modern);
-        assert_eq!(build_bindings(&parsed), build_bindings(&preset_map(Profile::Modern)));
+        let modern = build_bindings(&parsed);
+        assert_eq!(modern, build_bindings(&preset_map(Profile::Modern)));
+        assert_eq!(eval_buttons(&modern, &[ks(0x20)], 0, false, false, false), A);
+        assert_eq!(eval_buttons(&modern, &[ks(0xA0)], 0, false, false, false), LEFT_STICK);
+        assert_eq!(eval_buttons(&modern, &[ks(0x0D)], 0, false, false, false), A);
 
         // Custom keeps the bindings, only names them.
         let mut text = "jump = J\n".to_owned();
@@ -2986,7 +3081,10 @@ mod tests {
 
     #[test]
     fn reset_text_leaves_walk_to_the_environment() {
-        assert!(!parse_ini_text(&default_controls_ini_text(false)).contains_key("walk"));
+        let mut text = "walk=G\n".to_owned();
+        let mut entries = parse_ini_text(&text);
+        restore_control_defaults(&mut text, &mut entries);
+        assert!(!parse_ini_text(&text).contains_key("walk"));
     }
 
     #[test]
@@ -3102,6 +3200,26 @@ mod tests {
     }
 
     #[test]
+    fn mouse_binding_lists_localize_existing_aliases_and_preserve_ini_names() {
+        let cases = [
+            ("LMB", 0x01, "Mouse1", "controls.mouse_button.left"),
+            ("RightMouse", 0x02, "Mouse2", "controls.mouse_button.right"),
+            ("MMB", 0x04, "Mouse3", "controls.mouse_button.middle"),
+            ("XButton1", 0x05, "Mouse4", "controls.mouse_button.side4"),
+            ("0x06", 0x06, "Mouse5", "controls.mouse_button.side5"),
+        ];
+        let mut configured = vec!["Shift"];
+        let mut expected = vec!["Shift"];
+        for (alias, vk, saved, label) in cases {
+            assert_eq!(parse_vk(alias), Some(vk));
+            assert_eq!(vk_name(vk), saved);
+            configured.push(alias);
+            expected.push(larp_core::i18n::text(label));
+        }
+        assert_eq!(format_binding_list(&configured.join(", ")), Some(expected.join(", ")));
+    }
+
+    #[test]
     fn upsert_ini_key_preserves_comments_and_deduplicates_aliases() {
         let raw = "# User comment\n[Controls]\na = Shift\nsensitivity = 1.5\njump = Space\n";
         let updated = upsert_ini_key(raw, "sprint", &["a"], "Ctrl");
@@ -3205,7 +3323,7 @@ mod tests {
     }
 
     #[test]
-    fn driving_handbrake_sends_a_normally_and_yields_to_x_in_cinematic_mode() {
+    fn driving_handbrake_sends_a_normally_and_b_in_cinematic_mode() {
         let mut cfg = default_bindings();
         cfg.buttons.push((b'G', X));
         let space = [ks(0x20)];
@@ -3216,13 +3334,14 @@ mod tests {
         // Normal driving with secondary X key held simultaneously: keeps both A and X.
         let space_and_g = [ks(0x20), ks(b'G')];
         assert_eq!(eval_buttons(&cfg, &space_and_g, 0, true, false, false), A | X);
-        // Cinematic camera in vehicle: Space yields back to X (Enable Auto Drive).
-        assert_eq!(eval_buttons(&cfg, &space, 0, true, true, false), X);
+        // The game's Cinematic camera uses B for Auto Drive.
+        assert_eq!(eval_buttons(&cfg, &space, 0, true, true, false), B);
         // Mouse4 bound to handbrake: stays LB on foot, pulls pure handbrake (A) while driving.
         let mut mb_cfg = default_bindings();
         mb_cfg.handbrake_vk = 0x05;
         assert_eq!(eval_buttons(&mb_cfg, &[], MB_X1, false, false, false), LEFT_SHOULDER);
         assert_eq!(eval_buttons(&mb_cfg, &[], MB_X1, true, false, false), A);
+        assert_eq!(eval_buttons(&mb_cfg, &[], MB_X1, true, true, false), B);
     }
 
     #[test]
@@ -3246,6 +3365,9 @@ mod tests {
         assert_eq!(initialize_profile(&mut text, &mut entries), Profile::Modern);
         assert_eq!(entries, parse_ini_text(&text));
         assert_eq!(entries.get("sensitivity").map(String::as_str), Some("2.0"));
+        assert_eq!(entries.get("sprint").map(String::as_str), Some("Space"));
+        assert_eq!(entries.get("crouch").map(String::as_str), Some("Shift"));
+        assert_eq!(entries.get("confirm").map(String::as_str), Some("Enter"));
         assert_eq!(infer_profile(&entries), Profile::Modern);
         assert_eq!(build_bindings(&entries), build_bindings(&preset_map(Profile::Modern)));
     }
@@ -3255,6 +3377,8 @@ mod tests {
         for raw in [
             "profile = custom\n",
             "profile = modern\nsprint = J\n",
+            "profile = custom\nsprint = Shift\n",
+            "profile = modern\na = Shift\nsprint = J\n",
             "sprint = J\nFlightPitchDown = none\n",
         ] {
             let mut text = raw.to_owned();
@@ -3267,16 +3391,17 @@ mod tests {
     }
 
     #[test]
-    fn older_modern_config_gets_new_keys_without_changing_ground_bindings() {
+    fn older_stock_modern_config_upgrades_ground_bindings_and_gets_missing_preset_keys() {
         for selection in ["", "profile = modern\r\n"] {
             let raw = format!("{selection}sprint = Shift ; keep the comment\r\nconfirm = Enter\r\n");
             let mut text = raw.clone();
             let mut entries = parse_ini_text(&text);
             assert_eq!(initialize_profile(&mut text, &mut entries), Profile::Modern);
-            assert!(text.starts_with(&raw));
+            assert!(text.contains("sprint = Space ; keep the comment\r\n"));
+            assert!(text.contains("confirm = Enter\r\n"));
             assert_eq!(entries, parse_ini_text(&text));
             let modern = build_bindings(&entries);
-            assert!(matches_modern_ground(&entries));
+            assert_eq!(modern, build_bindings(&preset_map(Profile::Modern)));
             assert_eq!(modern.flight, build_bindings(&preset_map(Profile::Classic)).flight);
             assert_eq!(modern.left_drag_vks, vec![0xBC]);
             assert_eq!(modern.right_drag_vks, vec![0xBE]);
@@ -3307,13 +3432,63 @@ mod tests {
         use larp_core::pad::PadControl as C;
         let modern = build_bindings(&preset_map(Profile::Modern));
         let bound = bound_keys_of(&modern);
-        assert_eq!(keys_of(&bound, C::A), vec![0x10, 0x0D]);
-        assert_eq!(keys_of(&bound, C::X), vec![0x20]);
+        assert_eq!(keys_of(&bound, C::A), vec![0x20, 0x0D]);
+        assert_eq!(keys_of(&bound, C::X), vec![b'R']);
+        assert_eq!(keys_of(&bound, C::B), vec![0x11, 0x08]);
+        assert_eq!(keys_of(&bound, C::LeftStick), vec![0x10]);
+        assert_eq!(keys_of(&bound, C::View), vec![b'M']);
         assert_eq!(keys_of(&bound, C::LeftShoulder), vec![0x09, 0x05]);
         assert_eq!(keys_of(&bound, C::RightShoulder), vec![b'Q', 0x06]);
         assert_eq!(eval_buttons(&modern, &[], MB_X1, false, false, false), LEFT_SHOULDER);
         assert_eq!(eval_buttons(&modern, &[], MB_X2, false, false, false), RIGHT_SHOULDER);
         assert_eq!(eval_buttons(&modern, &[ks(0xBC), ks(0xBE)], 0, false, false, false), 0);
+    }
+
+    #[test]
+    fn portable_modern_template_matches_its_emitted_default_controller_layout() {
+        let mut text = include_str!("../../../../../docs/controls.example.ini").to_owned();
+        let mut entries = parse_ini_text(&text);
+        assert_eq!(initialize_profile(&mut text, &mut entries), Profile::Modern);
+        let cfg = build_bindings(&entries);
+        assert_eq!(cfg, build_bindings(&preset_map(Profile::Modern)));
+
+        // These are the title's Default pad actions, including the physical
+        // left/right modifier virtual keys reported by the Windows poller.
+        for (vk, pressed) in [
+            (0xA0, LEFT_STICK), (0xA1, LEFT_STICK),
+            (0x20, A), (0x0D, A),
+            (0xA2, B), (0xA3, B), (0x08, B),
+            (b'R', X), (b'F', Y), (b'E', Y), (b'M', VIEW), (b'V', DOWN | X),
+            (0x1B, MENU), (b'P', MENU), (0x09, LEFT_SHOULDER),
+            (b'Q', RIGHT_SHOULDER), (b'C', RIGHT_STICK), (0x14, LEFT_STICK | RIGHT_STICK),
+            (0x26, UP), (0x28, DOWN), (0x25, LEFT), (0x27, RIGHT),
+            (b'1', UP), (b'2', DOWN), (b'3', LEFT), (b'4', RIGHT),
+        ] {
+            assert_eq!(eval_buttons(&cfg, &[ks(vk)], 0, false, false, false), pressed, "VK {vk:#04x}");
+        }
+        assert_eq!((cfg.move_up, cfg.move_down, cfg.move_left, cfg.move_right), (b'W', b'S', b'A', b'D'));
+        assert_eq!((cfg.left_trigger_vk, cfg.right_trigger_vk), (b'Z', b'X'));
+        assert_eq!(eval_buttons(&cfg, &[ks(0x20)], 0, true, false, false), A);
+        assert_eq!(eval_buttons(&cfg, &[ks(0x20)], 0, true, true, false), B);
+        assert_eq!(eval_buttons(&cfg, &[], MB_MIDDLE, false, false, false), RIGHT_STICK);
+    }
+
+    #[test]
+    fn binding_menu_matches_the_input_paths_alias_precedence() {
+        let entries = parse_ini_text(
+            "sprint = Space\nA = Shift\njump = R\nX = invalid-key\nmelee = J\n\
+             LS = none\ncrouch = Ctrl\nmove_up = W\nMoveUp = I, T\n\
+             flight_pitch_down = NUM8\nFlightPitchDown = P\n",
+        );
+        let cfg = build_bindings(&entries);
+        let read = |key| binding_menu_vks(CONTROLS.iter().find(|m| m.key == key).unwrap(), &entries);
+        assert_eq!(read("sprint"), vec![0x10]);
+        assert_eq!(read("jump"), vec![b'R']);
+        assert!(read("crouch").is_empty());
+        assert_eq!(read("move_up"), vec![cfg.move_up]);
+        assert_eq!(read("flight_pitch_down"), cfg.flight.pitch_down);
+        assert_eq!(eval_buttons(&cfg, &[ks(0xA0)], 0, false, false, false), A);
+        assert_eq!(eval_buttons(&cfg, &[ks(b'J')], 0, false, false, false), 0);
     }
 
     #[test]

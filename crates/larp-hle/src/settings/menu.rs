@@ -346,7 +346,8 @@ fn poll(s: &mut State, held: u32, pad_buttons: u32, raw_vks: &[u8], now: Instant
                             path.display()
                         );
                         let file = path.file_name().unwrap_or_default().to_string_lossy();
-                        s.menu.note = Some(message("controls.rebind.bound", &[&meta.label(), &name, &file]));
+                        let label = mouse::format_binding(meta.key);
+                        s.menu.note = Some(message("controls.rebind.bound", &[&meta.label(), &label, &file]));
                     }
                     Err(e) => {
                         s.menu.note = Some(message("controls.save_error", &[&e]));
@@ -519,8 +520,10 @@ fn control_choice_count(row: ControlRow) -> usize {
         ControlRow::Enabled
         | ControlRow::InvertY
         | ControlRow::WheelInvert
-        | ControlRow::KeyboardDriving => 2,
-        ControlRow::VehicleAutoCenter | ControlRow::ResetDefaults | ControlRow::Profile => 3,
+        | ControlRow::KeyboardDriving
+        | ControlRow::ResetDefaults => 2,
+        ControlRow::VehicleAutoCenter => 3,
+        ControlRow::Profile => mouse::Profile::ALL.len(),
         ControlRow::Sensitivity => SENS_STEPS.len(),
         ControlRow::Bind(_) => 0,
     }
@@ -542,7 +545,7 @@ fn control_current_edit_idx(row: ControlRow) -> usize {
             mouse::AutoCenterMode::On => 2,
         },
         ControlRow::KeyboardDriving => usize::from(mouse::keyboard_driving_wanted()),
-        ControlRow::ResetDefaults => 0, // 0 = cancel, 1 = Standard, 2 = Standard FPS
+        ControlRow::ResetDefaults => 0, // Cancel is selected on entry.
         ControlRow::Bind(_) => 0,
     }
 }
@@ -562,8 +565,7 @@ fn control_edit_choice_text(row: ControlRow, idx: usize) -> String {
         },
         ControlRow::Sensitivity => format!("{:.2}", SENS_STEPS[idx.min(SENS_STEPS.len() - 1)]),
         ControlRow::ResetDefaults => match idx {
-            1 => t("controls.preset.standard").to_owned(),
-            2 => t("controls.preset.alternate").to_owned(),
+            1 => t("controls.reset.confirm").to_owned(),
             _ => t("controls.cancel").to_owned(),
         },
         ControlRow::Bind(_) => String::new(),
@@ -578,7 +580,9 @@ fn apply_control_edit(s: &mut State, row: ControlRow, idx: usize) {
     let res = match row {
         ControlRow::Profile => {
             let profile = mouse::Profile::ALL[idx.min(mouse::Profile::ALL.len() - 1)];
-            if profile == mouse::profile() {
+            // Confirming a named preset reapplies its bindings, even when it
+            // was already selected. Custom never replaces any bindings.
+            if profile == mouse::Profile::Custom && profile == mouse::profile() {
                 return;
             }
             mouse::set_profile(profile)
@@ -594,8 +598,7 @@ fn apply_control_edit(s: &mut State, row: ControlRow, idx: usize) {
         }),
         ControlRow::KeyboardDriving => mouse::set_keyboard_driving(idx != 0),
         ControlRow::ResetDefaults => match idx {
-            1 => mouse::reset_defaults(),
-            2 => mouse::reset_standard_fps(),
+            1 => mouse::reset_controls(),
             _ => return,
         },
         ControlRow::Bind(_) => return,
@@ -614,6 +617,8 @@ fn apply_control_edit(s: &mut State, row: ControlRow, idx: usize) {
                 message(key, &[&value, &file])
             } else if matches!(row, ControlRow::KeyboardDriving) {
                 message("controls.saved.keyboard_driving", &[&value, &file])
+            } else if matches!(row, ControlRow::ResetDefaults) {
+                message("controls.reset.saved", &[&file])
             } else {
                 message("controls.saved", &[&label, &value, &file])
             };
@@ -917,10 +922,10 @@ fn control_row_info(item: ControlRow) -> (&'static str, String, &'static str, &'
             (m.label(), mouse::format_binding(m.key), "controls.edit", m.about())
         }
         ControlRow::ResetDefaults => (
-            t("controls.preset.label"),
+            t("controls.reset.label"),
             t("controls.choose").to_owned(),
             "controls.open",
-            t("controls.preset.about"),
+            t("controls.reset.about"),
         ),
     }
 }
@@ -943,6 +948,7 @@ fn show_controls(s: &State) {
         ],
     ));
     rows.push(rule());
+    let mut selected_long_binding = None;
 
     for slot in 0..VISIBLE {
         let Some(&item) = list.get(top + slot) else {
@@ -969,8 +975,22 @@ fn show_controls(s: &State) {
             ));
             spans.push(span(WHEN_AT, t(tag), tag_tone));
         } else {
+            let width = larp_core::i18n::display_width(&value);
+            let long_binding = matches!(item, ControlRow::Bind(_)) && width >= usize::from(WHEN_AT - VALUE_AT);
+            let available = usize::from(COLUMNS - VALUE_AT - 1);
+            let value = if long_binding && width > available {
+                let preview = wrap(&value, available - 3).into_iter().next().unwrap_or_default();
+                if selected {
+                    selected_long_binding = Some(value);
+                }
+                format!("{preview}...")
+            } else {
+                value
+            };
             spans.push(span(VALUE_AT, value, Tone::Value));
-            spans.push(span(WHEN_AT, t(tag), tag_tone));
+            if !long_binding {
+                spans.push(span(WHEN_AT, t(tag), tag_tone));
+            }
         }
         rows.push(row(
             if selected {
@@ -983,6 +1003,11 @@ fn show_controls(s: &State) {
     }
 
     rows.push(rule());
+    if let Some(binding) = selected_long_binding {
+        for line in wrap(&binding, usize::from(COLUMNS - 2)).into_iter().take(3) {
+            rows.push(row(Band::Plain, vec![span(1, line, Tone::Value)]));
+        }
+    }
     let selected_about = list
         .get(at)
         .map(|&item| control_row_info(item).3)
@@ -996,8 +1021,7 @@ fn show_controls(s: &State) {
     let effect_text = if s.menu.rebind.is_some() {
         t("controls.hint.rebind").to_owned()
     } else if let Some(ControlRow::Bind(i)) = list.get(at).copied() {
-        let default = mouse::CONTROLS[i].default_text;
-        let default = if default == "none" { t("controls.unbound") } else { default };
+        let default = mouse::CONTROLS[i].default_binding_label();
         message("controls.effect.binding", &[&default])
     } else {
         let key = match list.get(at) {
@@ -1242,6 +1266,30 @@ mod tests {
             live: false,
             applied: false,
         }
+    }
+
+    #[test]
+    fn control_defaults_offer_one_reset_and_start_on_cancel() {
+        let mut s = state_for_menu(Menu {
+            open: true,
+            page: TAB_CONTROLS,
+            ..Menu::default()
+        });
+
+        act_on_controls(&mut s, UP);
+        assert!(matches!(
+            control_rows()[s.menu.cursor[TAB_CONTROLS]],
+            ControlRow::ResetDefaults
+        ));
+        act_on_controls(&mut s, CONFIRM);
+        assert_eq!(s.menu.edit, Some(0));
+        act_on_controls(&mut s, RIGHT);
+        assert_eq!(s.menu.edit, Some(1));
+        act_on_controls(&mut s, RIGHT);
+        assert_eq!(s.menu.edit, Some(0));
+        act_on_controls(&mut s, CONFIRM);
+        assert!(s.menu.edit.is_none());
+        assert!(s.menu.note.is_none());
     }
 
     #[test]
