@@ -21,6 +21,8 @@ internal sealed class Launcher : NavyWindow
 {
     private const string GameExecutable = "game_scarlett_master.exe";
     private const string ProjectUrl = "https://github.com/XG2020/larp";
+    private const string SettingsReferenceUrl =
+        "https://github.com/larpcity/larp/blob/v1.3.0/docs/setup-and-quickstart.md#2-step-by-step-first-launch";
     private const string FontFamilyName = "Microsoft YaHei UI";
     private static readonly Color Canvas = Color.FromArgb(242, 246, 251);
     private static readonly Color Ink = Color.FromArgb(22, 33, 54);
@@ -33,7 +35,7 @@ internal sealed class Launcher : NavyWindow
     private static readonly string[] Subtitles = {
         "选择游戏目录和主机模式。",
         "管理存档与配置所在的目录、开场动画和窗口行为。",
-        "游戏运行时可按以下快捷键。"
+        "游戏快捷键与 Windows NVIDIA 配置建议。"
     };
 
     private readonly string launcherHome;
@@ -318,32 +320,64 @@ internal sealed class Launcher : NavyWindow
 
     private Control BuildHelp()
     {
-        var content = Grid(1, 182, 14, 119, 14, 30);
-        var keys = Card(26, 39, 39, 39);
+        var content = Grid(1, 158, 12, 223, 12, 169, 12, 184, 12, 30);
+        var keys = Card(26, 35, 35, 35);
         keys.Controls.Add(LabelText("快捷键", 11, FontStyle.Bold), 0, 0);
         keys.Controls.Add(Shortcut("F9", "打开监控面板，查看帧率、帧时间和显存。"), 0, 1);
         keys.Controls.Add(Shortcut("F10", "打开设置菜单，调整画面和控制。"), 0, 2);
         keys.Controls.Add(Shortcut("Alt + Enter", "在全屏与窗口模式之间切换。"), 0, 3);
         content.Controls.Add(keys, 0, 0);
 
-        var modes = Card(24, 27, 26);
-        modes.Controls.Add(LabelText("主机模式", 11, FontStyle.Bold), 0, 0);
-        modes.Controls.Add(LabelText("Xbox Series S（XSS）画质较低，适合 8 GB 显存。", 9.5F), 0, 1);
-        modes.Controls.Add(LabelText("Xbox Series X（XSX）画质较高，帧率通常较低。", 9.5F), 0, 2);
+        var modes = Card(24, 23, 25, 25, 25, 48, 27);
+        modes.Controls.Add(LabelText("主机模式与流送预算", 11, FontStyle.Bold), 0, 0);
+        modes.Controls.Add(LabelText("6 GB 显存优先选 Series S，先试 30 FPS 和 DLSS「平衡」或「性能」。", 9.5F), 0, 1);
+        modes.Controls.Add(LabelText("8–10 GB 优先选 Series S，从 1080p 和 2500 MB 流送预算起步。", 9.5F), 0, 2);
+        modes.Controls.Add(LabelText("12 GB 可先用 Series S。需要 Series X 时，流送预算可从 3000 MB 起步。", 9.5F), 0, 3);
+        modes.Controls.Add(LabelText("16 GB 及以上可选 Series X，流送预算填 default。", 9.5F), 0, 4);
+        modes.Controls.Add(LabelText("8 GB 显存持续接近上限时，可试 2200 或 2000 MB。仍吃紧时，在 F10 将「纹理细节」降一级。预算过低会影响远处纹理。", 9.5F), 0, 5);
+        modes.Controls.Add(LabelText("在「设置 → 启动性能」填预算。数值覆盖 F10，default 取消固定预算。", 9.5F), 0, 6);
         content.Controls.Add(modes, 0, 2);
 
-        var project = new LinkLabel {
-            Name = "ProjectLink", Text = "XG.GM", Tag = ProjectUrl,
-            AccessibleName = "XG.GM GitHub 项目", Dock = DockStyle.Fill, Margin = Padding.Empty,
-            TextAlign = ContentAlignment.MiddleRight, LinkColor = Highlight, ActiveLinkColor = Ink,
+        var frames = Card(24, 41, 42, 36);
+        frames.Controls.Add(LabelText("分辨率与帧生成", 11, FontStyle.Bold), 0, 0);
+        frames.Controls.Add(LabelText("「高级启动设置」可调输出分辨率。「启动性能」可选 30、40 或 60 FPS。", 9.5F), 0, 1);
+        frames.Controls.Add(LabelText("先关闭帧生成，用 F9 看基础帧率和帧时间。F10 的 DLSS 从「质量」开始，显卡仍吃紧时试「平衡」。", 9.5F), 0, 2);
+        frames.Controls.Add(LabelText("基础帧率稳定后，显卡支持时可试 2× 帧生成。NVIDIA Reflex 可保持开启。", 9.5F), 0, 3);
+        content.Controls.Add(frames, 0, 4);
+
+        var heap = Card(24, 42, 24, 24, 22, 22);
+        heap.Controls.Add(LabelText("NVIDIA 着色器堆", 11, FontStyle.Bold), 0, 0);
+        heap.Controls.Add(LabelText(@"加载后退出且日志提示着色器堆不足时，在 %LOCALAPPDATA%\LarpLauncher\runtime 下找到本版运行目录的 bin。", 9.5F), 0, 1);
+        heap.Controls.Add(LabelText(@"在 bin 目录用 PowerShell 执行 .\larp.exe nv-profile 查询当前值。", 9.5F), 0, 2);
+        heap.Controls.Add(LabelText("需修改时，用管理员 PowerShell 在同一目录执行对应命令。", 9.5F), 0, 3);
+        heap.Controls.Add(LabelText(@".\larp.exe nv-profile --mb 1024  （8–10 GB 显存）", 9.5F), 0, 4);
+        heap.Controls.Add(LabelText(@".\larp.exe nv-profile --mb 2048  （12 GB 及以上）", 9.5F), 0, 5);
+        content.Controls.Add(heap, 0, 6);
+
+        var links = Grid(2);
+        links.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        links.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        links.Controls.Add(HelpLink("SettingsReferenceLink", "配置参考", "Windows NVIDIA 配置参考",
+            SettingsReferenceUrl, ContentAlignment.MiddleLeft), 0, 0);
+        links.Controls.Add(HelpLink("ProjectLink", "XG.GM", "XG.GM GitHub 项目",
+            ProjectUrl, ContentAlignment.MiddleRight), 1, 0);
+        content.Controls.Add(links, 0, 8);
+        return content;
+    }
+
+    private LinkLabel HelpLink(string name, string text, string accessibleName, string url, ContentAlignment align)
+    {
+        var link = new LinkLabel {
+            Name = name, Text = text, Tag = url,
+            AccessibleName = accessibleName, Dock = DockStyle.Fill, Margin = Padding.Empty,
+            TextAlign = align, LinkColor = Highlight, ActiveLinkColor = Ink,
             LinkBehavior = LinkBehavior.HoverUnderline, TabStop = true
         };
-        project.LinkClicked += delegate {
-            try { Process.Start(new ProcessStartInfo((string)project.Tag) { UseShellExecute = true }); }
-            catch (Exception error) { SetStatus("无法打开项目页面：" + error.Message); }
+        link.LinkClicked += delegate {
+            try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); }
+            catch (Exception error) { SetStatus("无法打开链接。" + error.Message); }
         };
-        content.Controls.Add(project, 0, 4);
-        return content;
+        return link;
     }
 
     private static Control Shortcut(string key, string explanation)

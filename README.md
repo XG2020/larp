@@ -2,12 +2,13 @@
 
 ## 1.1.14 便携版
 
-本项目是基于上游 v1.1.12 的 Windows NVIDIA 便携版，包含现代 PC 键位、飞行控制、键盘提示、中文启动器，以及此前回移植的水面和块状阴影修复。 [上游 v1.1.12](https://github.com/larpcity/larp/releases/tag/v1.1.12)
+本项目以 LarpCity v1.1.12 为底包，面向 Windows NVIDIA，包含现代 PC 键位、飞行控制、键盘提示、中文启动器，以及此前回移植的水面和块状阴影修复。 [LarpCity v1.1.12](https://github.com/larpcity/larp/releases/tag/v1.1.12)
 
 - 关闭 F10 菜单后恢复键鼠和手柄输入，修复 Windows 窗口属性注册失败时卡在启动首帧的问题。 [#1254](https://github.com/larpcity/larp/issues/1254) · [#2155](https://github.com/larpcity/larp/issues/2155)
 - 旧存档遇到无法读取的文件时，暂缓迁移该槽位并保留源文件，其他槽位可继续使用。 [#1760](https://github.com/larpcity/larp/pull/1760)
 - 描述符表的缓存记录数量异常时重新构建该表，防止数组越界。矩形绘制会检查顶点范围与展开后的缓冲区尺寸。 [#3844](https://github.com/larpcity/larp/issues/3844) · [#3546](https://github.com/larpcity/larp/pull/3546) · [#2251](https://github.com/larpcity/larp/pull/2251)
-- DirectStorage 在确认无寻道惩罚的存储设备上并发读取资源。上游 NVMe 冷文件缓存对照测试各运行四轮，按四轮取中位数，每请求平均读取耗时从 0.541 ms 降至 0.122 ms，加载高峰中最慢窗口的请求完成延迟 p99 从 329 ms 降至 89 ms。 [#3951](https://github.com/larpcity/larp/pull/3951)
+- DirectStorage 在确认无寻道惩罚的存储设备上并发读取资源。LarpCity 的 NVMe 冷文件缓存对照测试各运行四轮，按四轮取中位数，每请求平均读取耗时从 0.541 ms 降至 0.122 ms，加载高峰中最慢窗口的请求完成延迟 p99 从 329 ms 降至 89 ms。 [#3951](https://github.com/larpcity/larp/pull/3951)
+- 启动器「使用说明」加入按显存选择主机模式和流送预算的建议，以及分辨率、帧生成和 NVIDIA 着色器堆的设置方法。
 
 这批回移的着色器缓存影响为 `NONE`。本分支的游戏内画面和帧时间对照测试尚待在有游戏文件的环境中完成。
 
@@ -18,11 +19,11 @@ cargo build --locked --release -p larp
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\portable-launcher\Pack.ps1 -OfficialArchive 'C:\path\to\larp-v1.1.12-windows-nvidia-FULL.zip'
 ```
 
-打包脚本从上游 v1.1.12 Windows NVIDIA FULL 包读取运行库，并将本地编译的 `larp.exe` 和替换着色器打入 `target\dist\LarpLauncher-v1.1.14.exe`。可用 `-LauncherIcon` 和 `-GameWindowIcon` 指定本地 ICO 文件。 [打包脚本](tools/portable-launcher/Pack.ps1)
+打包脚本从 LarpCity v1.1.12 Windows NVIDIA FULL 包读取运行库，并将本地编译的 `larp.exe` 和替换着色器打入 `target\dist\LarpLauncher-v1.1.14.exe`。可用 `-LauncherIcon` 和 `-GameWindowIcon` 指定本地 ICO 文件。 [打包脚本](tools/portable-launcher/Pack.ps1)
 
 启动时选择你自己的游戏目录。数据目录留空时，存档、设置和键位使用 `%LOCALAPPDATA%\LarpLauncher\profile`。
 
-## 上游项目说明
+## 项目说明
 
 [![CI](https://github.com/gamingwithhomie/larp/actions/workflows/ci.yml/badge.svg)](https://github.com/gamingwithhomie/larp/actions/workflows/ci.yml)
 [![Latest Release](https://img.shields.io/github/v/release/gamingwithhomie/larp?label=latest%20stable)](https://github.com/gamingwithhomie/larp/releases/latest)
