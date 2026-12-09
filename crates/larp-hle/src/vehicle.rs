@@ -393,6 +393,13 @@ pub fn seat() -> Seat {
     seat
 }
 
+pub(crate) fn phone_visible() -> bool {
+    let base = BASE.load(Ordering::Acquire);
+    // SAFETY: the vehicle hook sets BASE only for build 1.0.2.1. The phone test
+    // also works when the direct mouse camera hook is disabled.
+    base != 0 && unsafe { crate::mousehook::phone_visible_in(base) }
+}
+
 unsafe fn director_rendering(dir: u64, dominant: u64) -> bool {
     if !ptr_ok(dir) {
         return false;

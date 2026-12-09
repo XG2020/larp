@@ -43,6 +43,7 @@ const HUD_STD_STATE_VFN: usize = 0x04df_8430;
 const HUD_QUICK_SELECT: u32 = 0x2c79_0e9c; // joaat("hud_quick_select"): weapon / equipment / radio wheel
 const HUD_PAUSE_MENU: u32 = 0x01c4_6ad2; // joaat("pause_menu")
 const HUD_SHOP_MENU: u32 = 0x4ce0_2008; // joaat("shop_menu")
+const HUD_PHONE: u32 = 0xc44a_10d7; // joaat("cellphone")
 
 /// Radians per mouse count at `sensitivity = 1.0` (Darner's default).
 const DEFAULT_CAMERA_SENS: f32 = 0.0015;
@@ -300,6 +301,15 @@ unsafe fn hud_table(base: usize) -> Option<(u64, usize)> {
         let entries = ((mgr + 0x20) as *const u64).read_unaligned();
         let count = ((mgr + 0x28) as *const u16).read_unaligned() as usize;
         ((1..=4096).contains(&count) && ptr_ok(entries)).then_some((entries, count))
+    }
+}
+
+/// # Safety
+/// `base` must be the mapped image of build 1.0.2.1, whose HUD layout is used here.
+pub(crate) unsafe fn phone_visible_in(base: usize) -> bool {
+    unsafe {
+        hud_table(base)
+            .is_some_and(|(entries, count)| hud_comp_visible(base, entries, count, HUD_PHONE))
     }
 }
 

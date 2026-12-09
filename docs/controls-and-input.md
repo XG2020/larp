@@ -66,6 +66,7 @@ The legacy `controls.ini` names still select fixed Xbox buttons. `sprint` sends 
 
 ### Vehicle controls
 - **Keyboard driving** (`keyboard_driving = 1` in `controls.ini`, or `LARP_KEYBOARD_DRIVING=1`): in the driver's seat of a car, bike, or boat, `W` / `S` are gas / brake and `Shift` / `Ctrl` lean. In normal driving, the left mouse button sends `RB` while the radial wheel is closed. In Cinematic Camera, the left and right mouse buttons send `RT` and `LT`, respectively.
+- A `Ctrl` key bound to `B` goes back or closes the phone while its panel is visible. `Backspace` also sends `B` in the default presets.
 - **Handbrake and Auto Drive** (`handbrake`, Space by default): with keyboard driving enabled, the configured key sends `A` for the handbrake in normal driving. In Cinematic Camera the same key sends `B` to toggle Auto Drive.
 - **No vehicle camera auto-center** (`vehicle_auto_center = 0`, or `LARP_VEHICLE_AUTO_CENTER=0`): in a vehicle the camera stays where you left it.
 

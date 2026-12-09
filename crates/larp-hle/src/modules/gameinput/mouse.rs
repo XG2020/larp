@@ -696,12 +696,16 @@ pub(crate) fn decode_controls(bytes: &[u8]) -> String {
     }
 }
 
+fn is_ctrl_vk(vk: u8) -> bool {
+    matches!(vk, 0x11 | 0xA2 | 0xA3)
+}
+
 fn key_held(keys: &[KeyState], vk: u8) -> bool {
     // `gameinput::host::keys()` intentionally omits generic VK_SHIFT/CONTROL/MENU
     // (0x10..=0x12) and reports left/right virtual keys (0xA0..=0xA5) instead.
     match vk {
         0x10 => keys.iter().any(|k| matches!(k.virtual_key, 0x10 | 0xA0 | 0xA1)),
-        0x11 => keys.iter().any(|k| matches!(k.virtual_key, 0x11 | 0xA2 | 0xA3)),
+        0x11 => keys.iter().any(|k| is_ctrl_vk(k.virtual_key)),
         0x12 => keys.iter().any(|k| matches!(k.virtual_key, 0x12 | 0xA4 | 0xA5)),
         _ => keys.iter().any(|k| k.virtual_key == vk),
     }
@@ -2345,6 +2349,27 @@ fn normalize_unit_circle(x: f32, y: f32) -> (f32, f32) {
     if len > 1.0 { (x / len, y / len) } else { (x, y) }
 }
 
+fn route_phone_cancel(
+    cfg: &Bindings,
+    keys: &[KeyState],
+    phone_visible: impl FnOnce() -> bool,
+    buttons: &mut u32,
+) -> Option<Vec<KeyState>> {
+    if !key_held(keys, 0x11)
+        || !cfg
+            .buttons
+            .iter()
+            .any(|&(vk, bit)| bit == B && is_ctrl_vk(vk) && key_held(keys, vk))
+        || !phone_visible()
+    {
+        return None;
+    }
+    // Release the consumed Ctrl from the vehicle inputs, including lean and
+    // any custom driving action bound to the same key.
+    *buttons |= B;
+    Some(keys.iter().copied().filter(|key| !is_ctrl_vk(key.virtual_key)).collect())
+}
+
 fn eval_buttons(
     cfg: &Bindings,
     keys: &[KeyState],
@@ -2612,13 +2637,6 @@ fn ijkl_right_stick(keys: &[KeyState], flying: bool, flight: &FlightBinds) -> (f
 /// Builds a `PadState` from PC Mouse & Keyboard when `LARP_CONTROLS=mnk` or mouse is captured.
 pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
     let cfg = load_config();
-    let on = |vk: u8| -> f32 {
-        if key_held(keys, vk) {
-            1.0
-        } else {
-            0.0
-        }
-    };
 
     let direct_active = crate::mousehook::active();
     let captured = CAPTURED.load(Ordering::Relaxed);
@@ -2643,6 +2661,20 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
     let driving = crate::vehicle::keyboard_driving() && seat == crate::vehicle::Seat::Driver;
     let flying = cfg.flight.any() && seat == crate::vehicle::Seat::AircraftPilot;
     let flight_mouse = flying && captured && !map_open && FLIGHT_MOUSE.load(Ordering::Relaxed);
+    let mut buttons = 0;
+    let remaining_keys = if driving {
+        route_phone_cancel(&cfg, keys, crate::vehicle::phone_visible, &mut buttons)
+    } else {
+        None
+    };
+    let keys = remaining_keys.as_deref().unwrap_or(keys);
+    let on = |vk: u8| -> f32 {
+        if key_held(keys, vk) {
+            1.0
+        } else {
+            0.0
+        }
+    };
 
     // Right-Stick mouse hold (default Alt) for carjacking / lockpicking / fishing
     // under `LARP_MOUSE_CAMERA=direct`: temporarily pauses direct camera look and
@@ -2666,7 +2698,7 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
     }
 
     let cinematic = driving && crate::vehicle::is_cinematic_camera_active();
-    let mut buttons = if flying {
+    buttons |= if flying {
         eval_flight_buttons(&cfg, keys, mb, direct_active)
     } else {
         eval_buttons(&cfg, keys, mb, driving, cinematic, direct_active)
@@ -3320,6 +3352,44 @@ mod tests {
         apply_driving_overrides(&cfg, &keys, 0, false, false, &mut buttons, &mut lt, &mut rt, &mut ly);
         assert_eq!((lt, rt, ly), (0.0, 1.0, 1.0));
         assert_eq!(buttons & A, 0, "Shift lean should suppress on-foot A binding");
+    }
+
+    #[test]
+    fn bound_ctrl_cancels_visible_phone_without_also_leaning_or_braking() {
+        let mut cfg = build_bindings(&preset_map(Profile::Modern));
+        cfg.handbrake_vk = 0x11;
+        for ctrl in [0x11, 0xA2, 0xA3] {
+            let keys = [ks(ctrl), ks(b'W')];
+            let pad = |phone_open| {
+                let mut buttons = 0;
+                let remaining_keys = route_phone_cancel(&cfg, &keys, || phone_open, &mut buttons);
+                let driving_keys = remaining_keys.as_deref().unwrap_or(&keys);
+                buttons |= eval_buttons(&cfg, driving_keys, 0, true, false, false);
+                let (mut brake, mut gas, mut lean) = (0.0, 0.0, 0.0);
+                apply_driving_overrides(
+                    &cfg, driving_keys, 0, false, false, &mut buttons, &mut brake, &mut gas,
+                    &mut lean,
+                );
+                (buttons, brake, gas, lean)
+            };
+            assert_eq!(pad(true), (B, 0.0, 1.0, 0.0));
+            assert_eq!(pad(false), (A, 0.0, 1.0, -1.0));
+        }
+    }
+
+    #[test]
+    fn driving_phone_cancel_respects_custom_ctrl_binding() {
+        let mut entries = preset_map(Profile::Modern);
+        entries.insert("reload".into(), "RCTRL".into());
+        let cfg = build_bindings(&entries);
+        let skip_hud = || panic!("unbound Ctrl should not query the HUD");
+        let mut buttons = 0;
+        assert!(route_phone_cancel(&cfg, &[ks(0xA2)], skip_hud, &mut buttons).is_none());
+        assert_eq!(buttons, 0);
+        let remaining_keys = route_phone_cancel(&cfg, &[ks(0xA3)], || true, &mut buttons).unwrap();
+        assert!(remaining_keys.is_empty());
+        assert_eq!(buttons, B);
+        assert_eq!(eval_buttons(&cfg, &[ks(0x08)], 0, true, false, false), B);
     }
 
     #[test]
