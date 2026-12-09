@@ -5,7 +5,8 @@ param(
     [string]$CompiledShaderDir,
     [string]$OutputPath,
     [string]$LauncherIcon,
-    [string]$GameWindowIcon
+    [string]$GameWindowIcon,
+    [ValidateLength(1, 63)][ValidatePattern('\A(?=.*\S)[^\p{Cc}]+\z')][string]$LauncherTitle
 )
 
 $ErrorActionPreference = 'Stop'
@@ -119,6 +120,7 @@ $staging = Join-Path $outputDir ('.larp-pack-' + [Guid]::NewGuid().ToString('N')
 $null = [IO.Directory]::CreateDirectory($staging)
 $bundlePath = Join-Path $staging 'LarpRuntime.zip'
 $stagedExe = Join-Path $staging ([IO.Path]::GetFileName($output))
+$titleSource = Join-Path $staging 'LauncherTitle.cs'
 $entryTime = [DateTimeOffset]::new(2000, 1, 1, 0, 0, 0, [TimeSpan]::Zero)
 try {
     $official = [IO.Compression.ZipFile]::OpenRead($archiveFile)
@@ -159,10 +161,25 @@ try {
         '/reference:System.IO.Compression.FileSystem.dll', "/resource:$bundlePath,LarpRuntime.zip", "/out:$stagedExe"
     )
     if ($launcherIco) { $compilerArgs += "/win32icon:$launcherIco" }
+    if ($LauncherTitle) {
+        $escapedTitle = -join ($LauncherTitle.ToCharArray() | ForEach-Object { '\u{0:x4}' -f [int]$_ })
+        [IO.File]::WriteAllText($titleSource, @"
+internal static partial class LauncherBranding
+{
+    internal const string Title = "$escapedTitle";
+}
+"@, [Text.Encoding]::ASCII)
+        $compilerArgs += '/define:PORTABLE_LAUNCHER_TITLE'
+        $sources += $titleSource
+    }
     & $csc @compilerArgs @sources
     if ($LASTEXITCODE -ne 0) { throw "Launcher compiler exited $LASTEXITCODE." }
     $file = Get-Item -LiteralPath $stagedExe
     if ($file.VersionInfo.FileVersion -cne "$version.0") { throw 'Unexpected launcher version metadata.' }
+    if ($LauncherTitle -and ($file.VersionInfo.ProductName -cne $LauncherTitle -or
+        $file.VersionInfo.FileDescription -cne $LauncherTitle)) {
+        throw 'Unexpected launcher title metadata.'
+    }
     [IO.File]::Move($stagedExe, $output)
 
     [pscustomobject]@{
@@ -176,5 +193,6 @@ try {
 } finally {
     if ([IO.File]::Exists($bundlePath)) { [IO.File]::Delete($bundlePath) }
     if ([IO.File]::Exists($stagedExe)) { [IO.File]::Delete($stagedExe) }
+    if ([IO.File]::Exists($titleSource)) { [IO.File]::Delete($titleSource) }
     [IO.Directory]::Delete($staging)
 }
