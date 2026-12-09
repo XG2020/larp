@@ -21,8 +21,6 @@ internal sealed class Launcher : NavyWindow
 {
     private const string GameExecutable = "game_scarlett_master.exe";
     private const string ProjectUrl = "https://github.com/XG2020/larp";
-    private const string SettingsReferenceUrl =
-        "https://github.com/larpcity/larp/blob/v1.3.0/docs/setup-and-quickstart.md#2-step-by-step-first-launch";
     private const string FontFamilyName = "Microsoft YaHei UI";
     private static readonly Color Canvas = Color.FromArgb(242, 246, 251);
     private static readonly Color Ink = Color.FromArgb(22, 33, 54);
@@ -35,7 +33,7 @@ internal sealed class Launcher : NavyWindow
     private static readonly string[] Subtitles = {
         "选择游戏目录和主机模式。",
         "管理存档与配置所在的目录、开场动画和窗口行为。",
-        "游戏快捷键与 Windows NVIDIA 配置建议。"
+        "游戏快捷键与 Windows NVIDIA 配置参考。"
     };
 
     private readonly string launcherHome;
@@ -320,7 +318,7 @@ internal sealed class Launcher : NavyWindow
 
     private Control BuildHelp()
     {
-        var content = Grid(1, 158, 12, 223, 12, 169, 12, 184, 12, 30);
+        var content = Grid(1, 158, 12, 223, 12, 238, 12, 184, 12, 30);
         var keys = Card(26, 35, 35, 35);
         keys.Controls.Add(LabelText("快捷键", 11, FontStyle.Bold), 0, 0);
         keys.Controls.Add(Shortcut("F9", "打开监控面板，查看帧率、帧时间和显存。"), 0, 1);
@@ -338,11 +336,13 @@ internal sealed class Launcher : NavyWindow
         modes.Controls.Add(LabelText("在「设置 → 启动性能」填预算。数值覆盖 F10，default 取消固定预算。", 9.5F), 0, 6);
         content.Controls.Add(modes, 0, 2);
 
-        var frames = Card(24, 41, 42, 36);
+        var frames = Card(24, 41, 42, 36, 27, 42);
         frames.Controls.Add(LabelText("分辨率与帧生成", 11, FontStyle.Bold), 0, 0);
         frames.Controls.Add(LabelText("「高级启动设置」可调输出分辨率。「启动性能」可选 30、40 或 60 FPS。", 9.5F), 0, 1);
         frames.Controls.Add(LabelText("先关闭帧生成，用 F9 看基础帧率和帧时间。F10 的 DLSS 从「质量」开始，显卡仍吃紧时试「平衡」。", 9.5F), 0, 2);
         frames.Controls.Add(LabelText("基础帧率稳定后，显卡支持时可试 2× 帧生成。NVIDIA Reflex 可保持开启。", 9.5F), 0, 3);
+        frames.Controls.Add(LabelText("使用 HDR10 前，请先在 Windows 显示设置中启用 HDR。", 9.5F), 0, 4);
+        frames.Controls.Add(LabelText("预编译线程选「跟随默认」时会按系统内存限制并发。手动提高线程数会增加内存占用。", 9.5F), 0, 5);
         content.Controls.Add(frames, 0, 4);
 
         var heap = Card(24, 42, 24, 24, 22, 22);
@@ -354,30 +354,18 @@ internal sealed class Launcher : NavyWindow
         heap.Controls.Add(LabelText(@".\larp.exe nv-profile --mb 2048  （12 GB 及以上）", 9.5F), 0, 5);
         content.Controls.Add(heap, 0, 6);
 
-        var links = Grid(2);
-        links.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-        links.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-        links.Controls.Add(HelpLink("SettingsReferenceLink", "配置参考", "Windows NVIDIA 配置参考",
-            SettingsReferenceUrl, ContentAlignment.MiddleLeft), 0, 0);
-        links.Controls.Add(HelpLink("ProjectLink", "XG.GM", "XG.GM GitHub 项目",
-            ProjectUrl, ContentAlignment.MiddleRight), 1, 0);
-        content.Controls.Add(links, 0, 8);
-        return content;
-    }
-
-    private LinkLabel HelpLink(string name, string text, string accessibleName, string url, ContentAlignment align)
-    {
-        var link = new LinkLabel {
-            Name = name, Text = text, Tag = url,
-            AccessibleName = accessibleName, Dock = DockStyle.Fill, Margin = Padding.Empty,
-            TextAlign = align, LinkColor = Highlight, ActiveLinkColor = Ink,
+        var project = new LinkLabel {
+            Name = "ProjectLink", Text = "XG.GM", Tag = ProjectUrl,
+            AccessibleName = "XG.GM GitHub 项目", Dock = DockStyle.Fill, Margin = Padding.Empty,
+            TextAlign = ContentAlignment.MiddleRight, LinkColor = Highlight, ActiveLinkColor = Ink,
             LinkBehavior = LinkBehavior.HoverUnderline, TabStop = true
         };
-        link.LinkClicked += delegate {
-            try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); }
-            catch (Exception error) { SetStatus("无法打开链接。" + error.Message); }
+        project.LinkClicked += delegate {
+            try { Process.Start(new ProcessStartInfo((string)project.Tag) { UseShellExecute = true }); }
+            catch (Exception error) { SetStatus("无法打开项目页面：" + error.Message); }
         };
-        return link;
+        content.Controls.Add(project, 0, 8);
+        return content;
     }
 
     private static Control Shortcut(string key, string explanation)
