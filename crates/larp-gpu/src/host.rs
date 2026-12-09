@@ -4661,8 +4661,8 @@ enum Late {
     /// bytes, and the value of the flight's host queue fence from which the
     /// card has run everything before the write ([`Sent`]'s `writes`).
     Write(usize, crate::queue::Written, usize, u64),
-    /// A fence (its address) signalled behind the flights before it.
-    Signal(usize, u64),
+    /// A fence signalled behind the flights before it.
+    Signal(crate::fence::FenceRef, u64),
 }
 
 struct Line {
@@ -4701,16 +4701,34 @@ struct Line {
 // into; touched under the lock.
 unsafe impl Send for Line {}
 
-static LINE: Mutex<Line> = Mutex::new(Line {
-    line: Vec::new(),
-    written: Vec::new(),
-    by_copy: Vec::new(),
-    lists: 0,
-    settling: false,
-    poke: false,
-    landed: Vec::new(),
-    in_hand: Vec::new(),
-});
+impl Line {
+    const fn new() -> Self {
+        Self {
+            line: Vec::new(),
+            written: Vec::new(),
+            by_copy: Vec::new(),
+            lists: 0,
+            settling: false,
+            poke: false,
+            landed: Vec::new(),
+            in_hand: Vec::new(),
+        }
+    }
+
+    fn push_signal(&mut self, fence: crate::object::This, value: u64) -> bool {
+        if self.line.is_empty() && !self.settling {
+            return false;
+        }
+        self.line.push(Late::Signal(crate::fence::FenceRef::retain(fence), value));
+        true
+    }
+}
+
+fn settle_late_signal(fence: crate::fence::FenceRef, value: u64) {
+    crate::fence::set(fence.as_this(), value);
+}
+
+static LINE: Mutex<Line> = Mutex::new(Line::new());
 /// Told when a flight joins [`LINE`] or it is poked.
 static LINE_MOVED: std::sync::Condvar = std::sync::Condvar::new();
 
@@ -5692,15 +5710,14 @@ fn stale_under_flights(runs: &[&HostList]) -> bool {
 /// A fence signal on a queue ([`late`]): goes behind the flights in the
 /// air, if there are any, and is set when they are settled. Whether it
 /// did; if not the caller sets the fence now.
-pub(crate) fn late_signal(fence: usize, value: u64) -> bool {
+pub(crate) fn late_signal(fence: crate::object::This, value: u64) -> bool {
     if !late() {
         return false;
     }
     let mut line = line();
-    if line.line.is_empty() && !line.settling {
+    if !line.push_signal(fence, value) {
         return false;
     }
-    line.line.push(Late::Signal(fence, value));
     LATE_STATS[14].fetch_add(1, Ordering::Relaxed);
     drop(line);
     // A signal alone (behind a settle under way) has no flight to wake
@@ -5708,6 +5725,47 @@ pub(crate) fn late_signal(fence: usize, value: u64) -> bool {
     LINE_MOVED.notify_one();
     RELAY_MOVED.notify_one();
     true
+}
+
+#[cfg(test)]
+mod late_signal_tests {
+    use super::{Late, Line, settle_late_signal};
+    use crate::fence::test_support::{create_fence, reference_count, release_fence};
+
+    #[test]
+    fn late_signal_retains_fence_until_settled_or_dropped() {
+        let mut line = Line::new();
+        let (first, second, discarded) = (create_fence(), create_fence(), create_fence());
+
+        assert!(!line.push_signal(first, 7));
+        assert_eq!(reference_count(first), 1);
+
+        line.settling = true;
+        assert!(line.push_signal(first, 7));
+        assert!(line.push_signal(second, 9));
+        assert_eq!(reference_count(first), 2);
+        assert_eq!(reference_count(second), 2);
+
+        // Only the deferred record owns the first fence while it is set.
+        assert_eq!(release_fence(first), 1);
+        assert_eq!(crate::fence::value(first), 0);
+        for item in line.line.drain(..) {
+            match item {
+                Late::Signal(fence, value) => settle_late_signal(fence, value),
+                _ => unreachable!("only signals are queued"),
+            }
+        }
+        assert_eq!(crate::fence::value(second), 9);
+        assert_eq!(reference_count(second), 1);
+        assert_eq!(release_fence(second), 0);
+
+        assert!(line.push_signal(discarded, 11));
+        assert_eq!(reference_count(discarded), 2);
+        line.line.clear();
+        assert_eq!(crate::fence::value(discarded), 0);
+        assert_eq!(reference_count(discarded), 1);
+        assert_eq!(release_fence(discarded), 0);
+    }
 }
 
 /// A queue stands at `wait`, which memory does not meet now ([`late`]):
@@ -8744,7 +8802,7 @@ impl Host {
                     landed.push((flight.lists, flight.order));
                 }
                 Late::Write(at, what, bytes, _) => what.write(at as *mut u8, bytes),
-                Late::Signal(fence, value) => crate::fence::set(fence as crate::object::This, value),
+                Late::Signal(fence, value) => settle_late_signal(fence, value),
             }
         }
         if last > 0 {

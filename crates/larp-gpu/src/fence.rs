@@ -70,6 +70,52 @@ extern "system" fn query(this: This, iid: *const Iid, out: *mut This) -> HRESULT
 extern "system" fn release(this: This) -> u32 {
     object::release_boxed::<Fence>(this)
 }
+
+/// An owned reference to a fence used by a pending wait or signal.
+pub(crate) struct FenceRef(usize);
+
+impl FenceRef {
+    /// Retains an additional reference to a live fence.
+    pub(crate) fn retain(this: This) -> Self {
+        object::add_ref(this);
+        Self(this as usize)
+    }
+
+    pub(crate) fn as_this(&self) -> This {
+        self.0 as This
+    }
+
+    pub(crate) fn addr(&self) -> usize {
+        self.0
+    }
+}
+
+impl Drop for FenceRef {
+    fn drop(&mut self) {
+        release(self.as_this());
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod test_support {
+    use super::*;
+
+    pub(crate) fn create_fence() -> This {
+        let mut out: This = std::ptr::null();
+        assert_eq!(create(std::ptr::null(), 0, 0, &FENCE_IIDS[0], &mut out), S_OK);
+        out
+    }
+
+    pub(crate) fn reference_count(this: This) -> u32 {
+        object::add_ref(this);
+        release(this)
+    }
+
+    pub(crate) fn release_fence(this: This) -> u32 {
+        release(this)
+    }
+}
+
 /// The title's call: the value.
 extern "system" fn completed(this: This) -> u64 {
     let _zone = larp_tracy::zone_fine!("fence: completed value");

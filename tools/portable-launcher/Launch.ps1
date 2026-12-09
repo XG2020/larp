@@ -34,7 +34,8 @@ if ($opt['stream_budget'] -notmatch '^(default|[1-9][0-9]{0,6})$') {
     throw "${ini}: stream_budget is default or a number of MB (as 2000), not $($opt['stream_budget'])"
 }
 
-# Only these switches: none taken over from the shell this is started in.
+# Clear ambient LARP_* switches before applying launcher settings. The runtime
+# can still read legacy DARNER_* aliases for options without a LARP_* value.
 Get-ChildItem env:LARP_* | ForEach-Object { Remove-Item "env:$($_.Name)" }
 $env:LARP_CACHE_DIR = Join-Path $here 'cache'
 $env:LARP_DATA_DIR = Join-Path $here 'data'
@@ -48,35 +49,40 @@ $env:LARP_FSR_PATH = Join-Path $bin 'fsr'
 $env:LARP_DS_TRIGGERS = '1'
 # The game's saved prompt choice applies unless the launcher sets an explicit override.
 $env:LARP_TRAINER = '1'
-# Launcher startup overrides follow the selected data folder.
-$startupOptions = Join-Path $here 'startup-options.ini'
-if (Test-Path -LiteralPath $startupOptions -PathType Leaf) {
-    $validOptions = @{
-        LARP_DISPLAY_MODE = '^(windowed|borderless)$'
-        LARP_RESOLUTION = '^(1280x720|1664x936|1920x1080|2560x1440|3840x2160)$'
-        LARP_HDR = '^[01]$'
-        LARP_STRETCH = '^[01]$'
-        LARP_CONTROLS = '^(auto|mnk|pad)$'
-        LARP_PROMPTS = '^(auto|xbox|playstation|keys)$'
-        LARP_DS_TRIGGERS = '^[01]$'
-        LARP_KEYBOARD_DRIVING = '^[01]$'
-        LARP_PERF_OVERLAY = '^[01]$'
-        LARP_NO_ADVISOR = '^[01]$'
-        LARP_PRELOAD_THREADS = '^(low|medium|high|max|[1-9]|[12][0-9]|3[0-2])$'
-        LARP_PIPELINE_WAIT_MS = '^(0|4|8|16|32)$'
-        LARP_MFG_UNLOCKER = '^[01]$'
-        LARP_CVV = '^[01]$'
-        LARP_DARK_TITLE = '^(auto|0|1)$'
-    }
-    foreach ($line in Get-Content -LiteralPath $startupOptions -Encoding UTF8) {
+function Set-LauncherOptions([string]$path, [hashtable]$validOptions) {
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return }
+    foreach ($line in Get-Content -LiteralPath $path -Encoding UTF8) {
         $entry = ($line -replace '[;#].*$', '').Trim()
         if (!$entry) { continue }
         $key, $value = $entry -split '=', 2 | ForEach-Object { $_.Trim() }
         if (!$validOptions.ContainsKey($key) -or $value -notmatch $validOptions[$key]) {
-            throw "Invalid launcher startup option in ${startupOptions}: $line"
+            throw "Invalid launcher startup option in ${path}: $line"
         }
         [Environment]::SetEnvironmentVariable($key, $value, 'Process')
     }
+}
+
+# Keep the original file's keys compatible with older launchers sharing this
+# profile. DirectStorage has its own file and allowlist.
+Set-LauncherOptions (Join-Path $here 'startup-options.ini') @{
+    LARP_DISPLAY_MODE = '^(windowed|borderless)$'
+    LARP_RESOLUTION = '^(1280x720|1664x936|1920x1080|2560x1440|3840x2160)$'
+    LARP_HDR = '^[01]$'
+    LARP_STRETCH = '^[01]$'
+    LARP_CONTROLS = '^(auto|mnk|pad)$'
+    LARP_PROMPTS = '^(auto|xbox|playstation|keys)$'
+    LARP_DS_TRIGGERS = '^[01]$'
+    LARP_KEYBOARD_DRIVING = '^[01]$'
+    LARP_PERF_OVERLAY = '^[01]$'
+    LARP_NO_ADVISOR = '^[01]$'
+    LARP_PRELOAD_THREADS = '^(low|medium|high|max|[1-9]|[12][0-9]|3[0-2])$'
+    LARP_PIPELINE_WAIT_MS = '^(0|4|8|16|32)$'
+    LARP_MFG_UNLOCKER = '^[01]$'
+    LARP_CVV = '^[01]$'
+    LARP_DARK_TITLE = '^(auto|0|1)$'
+}
+Set-LauncherOptions (Join-Path $here 'directstorage-options.ini') @{
+    LARP_DSTORAGE_WORKERS = '^(auto|[1-9]|[1-5][0-9]|6[0-4])$'
 }
 
 $logs = Join-Path $here 'logs'

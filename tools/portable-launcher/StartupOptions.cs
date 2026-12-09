@@ -39,17 +39,23 @@ internal static class StartupOptionsDialog
         private static readonly Color Accent = Color.FromArgb(37, 83, 190);
         private static readonly Color Pale = Color.FromArgb(231, 239, 252);
         private static readonly Choice[] Switches = { new Choice("1", "开启"), new Choice("0", "关闭") };
+        private const string DirectStorageKey = "LARP_DSTORAGE_WORKERS";
 
         private readonly string path;
+        private readonly string directStoragePath;
         private readonly Dictionary<string, string> values;
+        private readonly Dictionary<string, string> directStorageValues;
         private readonly StartupOptionValues inherited;
         private readonly Dictionary<ComboBox, Choice> fields = new Dictionary<ComboBox, Choice>();
         private readonly Dictionary<string, string> edits = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, string> directStorageEdits = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
         internal StartupOptionsForm(string stateDirectory, string gameDirectory) : base(true, false)
         {
             path = Path.Combine(stateDirectory, "startup-options.ini");
+            directStoragePath = Path.Combine(stateDirectory, "directstorage-options.ini");
             values = StartupOptionValues.ReadOverrides(path);
+            directStorageValues = StartupOptionValues.ReadOverrides(directStoragePath);
             inherited = new StartupOptionValues(stateDirectory, gameDirectory);
 
             Text = "高级启动设置";
@@ -124,16 +130,11 @@ internal static class StartupOptionsDialog
             AddField(options, "LARP_PERF_OVERLAY", "启动时显示性能面板", Switches);
             AddField(options, "LARP_NO_ADVISOR", "启动时显示配置提醒",
                 new Choice("0", "开启"), new Choice("1", "关闭"));
-            var workers = new List<Choice> {
+            AddField(options, "LARP_PRELOAD_THREADS", "着色器与管线预编译线程数", ThreadChoices(32,
                 new Choice("low", "低"), new Choice("medium", "中"),
-                new Choice("high", "高"), new Choice("max", "最大")
-            };
-            for (int number = 1; number <= 32; number++)
-            {
-                string count = number.ToString(CultureInfo.InvariantCulture);
-                workers.Add(new Choice(count, count + " 个线程"));
-            }
-            AddField(options, "LARP_PRELOAD_THREADS", "预编译线程", workers.ToArray());
+                new Choice("high", "高"), new Choice("max", "最大")));
+            AddField(options, DirectStorageKey, "DirectStorage 线程数",
+                ThreadChoices(64, new Choice("auto", "自动（按可用逻辑处理器）")));
             AddField(options, "LARP_PIPELINE_WAIT_MS", "管线等待时间上限",
                 new Choice("0", "不设单帧上限"), new Choice("4", "4 毫秒"), new Choice("8", "8 毫秒"),
                 new Choice("16", "16 毫秒"), new Choice("32", "32 毫秒"));
@@ -141,6 +142,18 @@ internal static class StartupOptionsDialog
             AddHeading(options, "NVIDIA 兼容性");
             AddField(options, "LARP_MFG_UNLOCKER", "多帧生成解锁器（MFG）", Switches);
             AddField(options, "LARP_CVV", "CPU 可见显存（CVV）", Switches);
+        }
+
+        private static Choice[] ThreadChoices(int maximum, params Choice[] presets)
+        {
+            var choices = new Choice[presets.Length + maximum];
+            presets.CopyTo(choices, 0);
+            for (int number = 1; number <= maximum; number++)
+            {
+                string count = number.ToString(CultureInfo.InvariantCulture);
+                choices[presets.Length + number - 1] = new Choice(count, count + " 个线程");
+            }
+            return choices;
         }
 
         private static void AddHeading(TableLayoutPanel options, string text)
@@ -186,7 +199,8 @@ internal static class StartupOptionsDialog
             field.Items.AddRange(choices);
             string saved;
             Choice selected = defaultChoice;
-            if (!fileControlsDriving && values.TryGetValue(key, out saved))
+            var savedValues = key == DirectStorageKey ? directStorageValues : values;
+            if (!fileControlsDriving && savedValues.TryGetValue(key, out saved))
             {
                 selected = Array.Find(choices, choice => choice.Value.Equals(saved, StringComparison.OrdinalIgnoreCase));
                 if (selected == null)
@@ -196,14 +210,20 @@ internal static class StartupOptionsDialog
                 }
             }
             field.SelectedItem = selected;
+            var pending = EditsFor(key);
             field.SelectedIndexChanged += delegate
             {
                 var choice = (Choice)field.SelectedItem;
-                if (ReferenceEquals(choice, selected)) edits.Remove(key);
-                else if (choice != null) edits[key] = choice.Value;
+                if (ReferenceEquals(choice, selected)) pending.Remove(key);
+                else if (choice != null) pending[key] = choice.Value;
             };
             options.Controls.Add(field, 1, row);
             fields.Add(field, defaultChoice);
+        }
+
+        private Dictionary<string, string> EditsFor(string key)
+        {
+            return key == DirectStorageKey ? directStorageEdits : edits;
         }
 
         private Control BuildActions()
@@ -223,7 +243,7 @@ internal static class StartupOptionsDialog
                 foreach (var field in fields)
                 {
                     field.Key.SelectedItem = field.Value;
-                    edits[field.Key.Name] = "";
+                    EditsFor(field.Key.Name)[field.Key.Name] = "";
                 }
             };
             bar.Controls.Add(reset, 0, 0);
@@ -246,6 +266,7 @@ internal static class StartupOptionsDialog
             try
             {
                 StartupOptionValues.SaveOverrides(path, edits);
+                StartupOptionValues.SaveOverrides(directStoragePath, directStorageEdits);
                 DialogResult = DialogResult.OK;
             }
             catch (IOException error) { ShowSaveError(error); }

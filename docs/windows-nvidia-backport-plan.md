@@ -1,6 +1,6 @@
 # Windows NVIDIA 低配置与稳定性回移清单
 
-初次核查以便携版 1.1.14 的 `5c5a9ed` 为基线，对照 LarpCity v1.3.0 的 `f2d29fe` 与主分支 `9135afc`。下文标明 1.1.15 的回移状态。性能数字来自对应的上游 PR 或 issue，游戏内帧时间仍待在本分支对照。 [v1.3.0 发行说明](https://github.com/larpcity/larp/releases/tag/v1.3.0) · [主分支对照提交](https://github.com/larpcity/larp/commit/9135afc812c1e42a41f1f9ef49b0fd6ad336aa4a)
+初次核查以便携版 1.1.14 的 `5c5a9ed` 为基线。1.1.16 继续对照 LarpCity v1.3.0 的 `f2d29fe` 和后续主分支 `26f9a8e`。下文注明本机和上游各自的测试范围。 [v1.3.0 发行说明](https://github.com/larpcity/larp/releases/tag/v1.3.0) · [主分支对照提交](https://github.com/larpcity/larp/commit/26f9a8e2b399cefb8937544d9692dfecd45c3feb)
 
 ## 当前版本已有的保护
 
@@ -14,21 +14,28 @@
 
 这两项的着色器缓存影响均为 `NONE`。
 
+## 1.1.16 已回移
+
+- **减少映射视图查找**。本机同一诊断运行时、同档热缓存下，同一帧 35,938 次启动映射累计耗时从 **447.2 ms 降至 46.7 ms**。DLSS 质量和性能档切换后的同量映射批次也更快。端到端停顿在两档的结果不同。 [#1926](https://github.com/larpcity/larp/pull/1926)
+- **减少描述符回收扫描**。本机合成测试五轮的中位数为 **3.166 ms 和 0.045 ms**，负载为 2,800 次延迟回收。游戏稳态回收成本为 **0.225 和 0.179 ms/帧**，两组的回收调用量不同，整体帧率收益待同路线确认。 [#1576](https://github.com/larpcity/larp/pull/1576)
+- **等待或信号持有 Fence 引用**。补齐等待、队列信号、延迟信号三条路径的引用寿命。 [#3033](https://github.com/larpcity/larp/pull/3033)
+- **DirectStorage 缓存启动失败时清空积压**。回收已排队的数据并停止接收晚到的写入。 [#3292](https://github.com/larpcity/larp/pull/3292)
+- **文本输入对话框防崩**。处理窗口状态尚未初始化、文本长度查询失败和返回值越界。 [#3307](https://github.com/larpcity/larp/pull/3307)
+
+本批回移的着色器缓存影响为 `NONE`。
+
 ## 低内存候选待验证
 
-- 限制 DirectStorage 默认线程数。当前按可用逻辑线程数启动。在本机 32 GiB 上，`a9a94f5` 的内存限制会把默认线程数从 32 降至 12。可用已有的 `DARNER_DSTORAGE_WORKERS` 对照这两个值，记录加载速度、读取延迟与内存峰值。队列旁路和暂存释放时机另行验证。 [#1549](https://github.com/larpcity/larp/pull/1549)
+- 限制 DirectStorage 默认线程数。当前默认自动按可用逻辑处理器启动。在本机 32 GiB 上，`a9a94f5` 的内存限制会把默认线程数从 32 降至 12。可从高级启动设置对照两档。各一轮实测输入解锁为 69.7 和 72.1 秒，进场后镜头和绘制量不同，帧时间仍需同路线对照。 [#1549](https://github.com/larpcity/larp/pull/1549)
 
 ## 后续正确性修复
 
 - **解除稀疏映射前等待复制队列**。`0cf2a35` 修复解除映射与仍在执行的复制写入之间的顺序，回移时带上 `f9fca02` 的回归测试。RTX 5080 上有解除映射的硬件对照。后续游戏测试仍记录到创建映射路径的 1047 告警，设备移除问题仍需单独验证。 [#2378 硬件对照](https://github.com/larpcity/larp/pull/2378#issuecomment-7480854499) · [后续游戏测试](https://github.com/larpcity/larp/pull/2378#issuecomment-7489888586) · [#3215](https://github.com/larpcity/larp/pull/3215)
-- **让延迟等待和信号持有 Fence 引用**。`6e1c82a` 防止命令入队后提前释放 Fence 对象。两项回归测试已有通过记录，回移时需适配当前队列类型。 [#3033](https://github.com/larpcity/larp/pull/3033#issuecomment-7497316814)
 
 ## 需要游戏内对照的性能候选
 
 | 候选 | 有据可查的收益与验证重点 |
 | --- | --- |
-| **减少映射视图查找** `b217c7e` | Windows 11、RTX 5060 8 GB、Series S、热缓存、关闭帧生成，每个构建交替运行 20 次。进入世界的映射调用耗时中位数从 **155 ms 降到 38 ms**，两种 DLSS 内部渲染比例切换触发的重置中也有下降。重置后的端到端停顿结论仍不确定。适合先量进入世界和切换 DLSS 渲染比例的耗时。 [#1926 对照记录](https://github.com/larpcity/larp/pull/1926#issuecomment-7473000901) |
-| **减少描述符回收扫描** `419f724` | i5-13420H 和 RTX 4050 Laptop 平台的合成测试中，2,800 次延迟回收从 **2.707 ms 降至 0.046 ms**。下一步是在 CPU 受限的同一路线验证基础帧时间，并确认描述符释放时序。 [#1576](https://github.com/larpcity/larp/pull/1576) |
 | **延长描述符争用时进入休眠前的自旋** `a9d77b8` | 将重试上限从 32 提高到 2,048 次，保留 1 ms 的休眠退避。AMD Windows 有游戏内卡顿改善记录，Windows NVIDIA 的证据为单测。低端 CPU 需同时比较尖峰次数和自旋开销。 [#1419](https://github.com/larpcity/larp/pull/1419) · [#923 AMD 对照](https://github.com/larpcity/larp/pull/923) |
 | **减少空闲主机快照缓冲** `ed3d31d` | 将空闲快照缓冲的保留目标从 512 MiB 降到 64 MiB，并排除超过新上限的单块。建议在 16 GB 机器上比较进程提交量、系统内存峰值和大拷贝反复出现时的帧时间。 [#1434](https://github.com/larpcity/larp/pull/1434) |
 
@@ -36,6 +43,7 @@
 
 - **提前发送复制 Fence**。基于 v1.1.12 的 RTX 5090 对照中，接近帧率上限时 p99 从 **24.95 ms 增至 27.41 ms**。这个负结果与当前底包直接相关。 [#1161 对照记录](https://github.com/larpcity/larp/pull/1161#issuecomment-7464851388)
 - **描述符增量清理和缩短提交锁范围**。`e33e369` 的提交部分依赖更新的资源回收与提交结构。已有合成测试，缺少这项独立改动的游戏内对照。 [#3986](https://github.com/larpcity/larp/pull/3986)
+- **流送预算警告、按程序路径查询 NVIDIA 配置、避免重复编译冷缓存着色器**。分别需要适配旧版的统计周期、启动器的查询接口和 PSO 工作者队列。 [#4414](https://github.com/larpcity/larp/pull/4414) · [#4313](https://github.com/larpcity/larp/pull/4313) · [#4434](https://github.com/larpcity/larp/pull/4434)
 - **按 DXGI 有效预算调整驻留优先级**。该方案仍处于草案阶段，基于当前分支尚未引入的分层 WDDM 驻留优先级。 [#4211](https://github.com/larpcity/larp/pull/4211) · [#1450](https://github.com/larpcity/larp/pull/1450)
 - **方块阴影和黑色物体闪烁**。两项修复都涉及着色器翻译，适合在独立分支按相同场景和驱动做画面对照，再按仓库规则标注缓存影响。 [#432](https://github.com/larpcity/larp/pull/432) · [#2811](https://github.com/larpcity/larp/pull/2811)
 

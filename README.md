@@ -1,6 +1,6 @@
 # larp (Community Enhanced Fork)
 
-## 1.1.15 便携版
+## 1.1.16 便携版
 
 本项目以 LarpCity v1.1.12 为底包，面向 Windows NVIDIA，包含现代 PC 键位、飞行控制、键盘提示、中文启动器，以及此前回移植的水面和块状阴影修复。 [LarpCity v1.1.12](https://github.com/larpcity/larp/releases/tag/v1.1.12)
 
@@ -10,9 +10,12 @@
 - DirectStorage 在确认无寻道惩罚的存储设备上并发读取资源。LarpCity 的 NVMe 冷文件缓存对照测试各运行四轮，按四轮取中位数，每请求平均读取耗时从 0.541 ms 降至 0.122 ms，加载高峰中最慢窗口的请求完成延迟 p99 从 329 ms 降至 89 ms。 [#3951](https://github.com/larpcity/larp/pull/3951)
 - DirectStorage 取消尚未执行的读取时回收纹理暂存缓冲，并更新等待计数。 [#2231](https://github.com/larpcity/larp/pull/2231) · [#3216](https://github.com/larpcity/larp/pull/3216)
 - 销毁描述符堆时清理以堆地址索引的状态，避免新堆复用地址后沿用旧描述符。 [#1836](https://github.com/larpcity/larp/pull/1836)
+- 映射视图的别名按范围查询，描述符回收队列跳过已经标记的记录。本机对照确认两项都减少了各自路径的开销。 [#1926](https://github.com/larpcity/larp/pull/1926) · [#1576](https://github.com/larpcity/larp/pull/1576)
+- 延迟等待和信号保留 Fence 引用。DirectStorage 缓存打开失败时回收积压。文本输入框按 Win32 返回值检查状态和文本长度。 [#3033](https://github.com/larpcity/larp/pull/3033) · [#3292](https://github.com/larpcity/larp/pull/3292) · [#3307](https://github.com/larpcity/larp/pull/3307)
+- 可在「高级启动设置」控制 DirectStorage 读盘与解码线程数，选自动或 1–64，下次启动生效。
 - 「启动」页可选择沿用 NVIDIA 驱动当前的着色器堆，或在启动前应用 1024、2048 MiB。「使用说明」列出了各项设置的实际入口。
 
-1.1.15 的稳定性回移对着色器缓存的影响为 `NONE`。这两项修复的游戏内帧时间仍待对照。
+1.1.16 的回移对着色器缓存的影响为 `NONE`。本机分阶段结果见回移清单。
 
 后续的低配置优化、稳定性修复与验证顺序已整理为独立清单。 [Windows NVIDIA 低配置与稳定性回移清单](docs/windows-nvidia-backport-plan.md)
 
@@ -23,7 +26,7 @@ cargo build --locked --release -p larp
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\portable-launcher\Pack.ps1 -OfficialArchive 'C:\path\to\larp-v1.1.12-windows-nvidia-FULL.zip'
 ```
 
-打包脚本从 LarpCity v1.1.12 Windows NVIDIA FULL 包读取运行库，并将本地编译的 `larp.exe` 和替换着色器打入 `target\dist\LarpLauncher-v1.1.15.exe`。可用 `-LauncherTitle` 指定标题，使用 `-LauncherIcon` 和 `-GameWindowIcon` 分别指定启动器和游戏窗口的本地 ICO 文件。 [打包脚本](tools/portable-launcher/Pack.ps1)
+打包脚本从 LarpCity v1.1.12 Windows NVIDIA FULL 包读取运行库，并将本地编译的 `larp.exe` 和替换着色器打入 `target\dist\LarpLauncher-v1.1.16.exe`。可用 `-LauncherTitle` 指定标题，使用 `-LauncherIcon` 和 `-GameWindowIcon` 分别指定启动器和游戏窗口的本地 ICO 文件。 [打包脚本](tools/portable-launcher/Pack.ps1)
 
 启动时选择你自己的游戏目录。数据目录留空时，存档、设置和键位使用 `%LOCALAPPDATA%\LarpLauncher\profile`。
 

@@ -87,6 +87,7 @@ internal sealed class StartupOptionValues
             case "LARP_PERF_OVERLAY": return Menu("perf_overlay") == "1" ? "1" : "0";
             case "LARP_NO_ADVISOR": return Menu("advisor") == "0" ? "1" : "0";
             case "LARP_PRELOAD_THREADS": return "";
+            case "LARP_DSTORAGE_WORKERS": return DirectStorageWorkers();
             case "LARP_PIPELINE_WAIT_MS": return "0";
             case "LARP_MFG_UNLOCKER": return Menu("mfg_unlocker") == "1" ? "1" : "0";
             case "LARP_CVV": return cvv;
@@ -104,6 +105,16 @@ internal sealed class StartupOptionValues
     {
         return value == "1" || value.Equals("true", StringComparison.OrdinalIgnoreCase)
             || value.Equals("on", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string DirectStorageWorkers()
+    {
+        string legacy = (Environment.GetEnvironmentVariable("DARNER_DSTORAGE_WORKERS") ?? "").Trim();
+        ulong count;
+        if (legacy.StartsWith("-", StringComparison.Ordinal)
+            || !UInt64.TryParse(legacy, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out count))
+            return "auto";
+        return Math.Min(64UL, Math.Max(1UL, count)).ToString(CultureInfo.InvariantCulture);
     }
 
     private static string Resolution(string value)
