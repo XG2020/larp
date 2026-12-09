@@ -12,6 +12,8 @@
 
 这批回移的着色器缓存影响为 `NONE`。本分支的游戏内画面和帧时间对照测试尚待在有游戏文件的环境中完成。
 
+后续的低配置优化、稳定性修复与验证顺序已整理为独立清单。 [Windows NVIDIA 低配置与稳定性回移清单](docs/windows-nvidia-backport-plan.md)
+
 在 Windows x64 上安装 Rust、MSVC 和包含 DXC 的 Windows SDK，从仓库根目录编译运行时并打包。
 
 ```powershell
