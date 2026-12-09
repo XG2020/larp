@@ -6156,18 +6156,15 @@ impl State {
         // A pipeline with the rectangle geometry stage draws the title's
         // vertices as they are; any other gets its rectangles expanded.
         let rects = self.topology == RECTANGLES && !self.completes_rects();
-        let ran = ready && (!rects || self.rectangles(list, vertices, first));
+        let count = if rects { expanded_rectangle_vertices(vertices) } else { Some(vertices) };
+        let count = count.filter(|&count| ready && (!rects || self.rectangles(list, vertices, first, count)));
         if rects {
             // (the expansion set vertex buffers of its own on the host list)
             self.input_vertex = None;
         }
-        if ran {
+        if let Some(count) = count {
             // Rectangles were expanded into their own vertex buffers.
-            let (count, from) = if rects {
-                (vertices / 3 * 6, 0)
-            } else {
-                (vertices, first)
-            };
+            let from = if rects { 0 } else { first };
             #[cfg(feature = "diagnostics")]
             list.note_op(|| self.op_text(format!("draw {count}x{instances}"), false));
             #[cfg(not(feature = "diagnostics"))]
@@ -6202,6 +6199,7 @@ impl State {
             self.note_views(list, false, None);
             DRAWN.fetch_add(1, Ordering::Relaxed);
         }
+        let ran = count.is_some();
         self.queried(list, ran);
         if !ran {
             DROPPED.fetch_add(1, Ordering::Relaxed);
@@ -6342,11 +6340,10 @@ impl State {
 
     /// Binds vertex buffers holding the rectangles of vertices `first..first
     /// + count` as triangles, made when the list is submitted.
-    fn rectangles(&self, list: &HostList, count: u32, first: u32) -> bool {
+    fn rectangles(&self, list: &HostList, count: u32, first: u32, expanded_vertices: u32) -> bool {
         let Some(p) = crate::pipeline::host_pipeline(self.pipeline as This) else {
             return false;
         };
-        let rects = u64::from(count / 3);
         for slot in 0..32 {
             let elements: Vec<(u32, u32)> = p
                 .inputs
@@ -6358,29 +6355,26 @@ impl State {
                 continue;
             }
             let v = self.vertex[slot as usize];
-            let stride = u64::from(v.stride);
-            let from = v.address + u64::from(first) * stride;
-            if v.address == 0
-                || stride == 0
-                || u64::from(first + count) * stride > u64::from(v.size)
-                || crate::shadow::find(from, rects * 3 * stride).is_none()
-            {
-                once!(slot, "rectangles: vertices outside their buffer, not drawn");
+            let range = rectangle_vertex_range(first, count, expanded_vertices, v);
+            let Some((from, vertex_len, scratch_len)) =
+                range.filter(|&(from, len, _)| crate::shadow::find(from, len).is_some())
+            else {
+                once!(slot, "rectangles: vertex range does not fit source or scratch buffer");
                 return false;
-            }
+            };
             // Vertices in memory the GPU owns: title memory there holds
             // nothing (said once, counted).
-            if crate::regions::touches_owned(from as usize, (rects * 3 * stride) as usize) {
-                crate::regions::refused(crate::regions::Refused::Rects, from as usize, (rects * 3 * stride) as usize);
+            if crate::regions::touches_owned(from as usize, vertex_len as usize) {
+                crate::regions::refused(crate::regions::Refused::Rects, from as usize, vertex_len as usize);
                 return false;
             }
-            let Some((gpu, to)) = list.scratch(rects * 6 * stride) else {
+            let Some((gpu, to)) = list.scratch(u64::from(scratch_len)) else {
                 return false;
             };
             // A piece's address is not memory: its system copy is read
             // (`crate::pieces`).
             let address = from;
-            let from = crate::pieces::readable(from, rects * 3 * stride, crate::pieces::Reader::Rects);
+            let from = crate::pieces::readable(from, vertex_len, crate::pieces::Reader::Rects);
             // No live piece behind a piece's address: nothing to read.
             if crate::pieces::holds(from, 1) {
                 once!(slot, "rectangles: vertices at a piece's address with no piece, not drawn");
@@ -6391,22 +6385,22 @@ impl State {
             // (`crate::pager`), which nothing orders with the submission
             // that reads them.
             let system_copy = from != address;
-            let (from, to, stride) = (from as usize, to as usize, stride as usize);
-            let n = rects as usize;
-            list.defer_host_read(from as *const u8, n * 3 * stride, move || {
+            let (from, to, stride) = (from as usize, to as usize, v.stride as usize);
+            let vertex_len = vertex_len as usize;
+            list.defer_host_read(from as *const u8, vertex_len, move || {
                 // The vertices are read in place, at submission: no change
                 // of mapping under the read (see
                 // `crate::watch::title_memory_reading`).
-                let _mapped = crate::watch::title_memory_reading(from, n * 3 * stride);
+                let _mapped = crate::watch::title_memory_reading(from, vertex_len);
                 // SAFETY: the scratch memory is the list's.
-                let dst = unsafe { std::slice::from_raw_parts_mut(to as *mut u8, n * 6 * stride) };
+                let dst = unsafe { std::slice::from_raw_parts_mut(to as *mut u8, scratch_len as usize) };
                 if system_copy {
                     // A piece's system copy may be gone by now: copied with
                     // a read that fails instead of faulting. Gone, the
                     // vertices are zeros: every vertex the same, triangles
                     // of no area, nothing drawn (but by a vertex shader
                     // that places vertices by `SV_VertexID`).
-                    let mut src = vec![0u8; n * 3 * stride];
+                    let mut src = vec![0u8; vertex_len];
                     if crate::safecopy::copy_known(from as *const u8, src.as_mut_ptr(), src.len()) {
                         crate::primitive::expand_rects(&src, dst, stride, &elements);
                     } else {
@@ -6417,12 +6411,12 @@ impl State {
                 }
                 // SAFETY: the vertices lie in a title buffer (checked when
                 // recorded).
-                let src = unsafe { std::slice::from_raw_parts(from as *const u8, n * 3 * stride) };
+                let src = unsafe { std::slice::from_raw_parts(from as *const u8, vertex_len) };
                 crate::primitive::expand_rects(src, dst, stride, &elements);
             });
             let view = D3D12_VERTEX_BUFFER_VIEW {
                 BufferLocation: gpu,
-                SizeInBytes: (rects * 6 * stride as u64) as u32,
+                SizeInBytes: scratch_len,
                 StrideInBytes: v.stride,
             };
             // SAFETY: an open list; the view names live scratch memory.
@@ -7383,6 +7377,60 @@ const RECTANGLES: u32 = 17;
 const LINE_LOOP: u32 = 18;
 const QUADS: u32 = 19;
 const QUAD_STRIP: u32 = 20;
+
+fn expanded_rectangle_vertices(count: u32) -> Option<u32> {
+    (count / 3).checked_mul(6)
+}
+
+/// The first vertex address and the source and scratch lengths, in bytes.
+fn rectangle_vertex_range(first: u32, count: u32, expanded_vertices: u32, view: VertexView) -> Option<(u64, u64, u32)> {
+    let stride = u64::from(view.stride);
+    let end = (u64::from(first) + u64::from(count)).checked_mul(stride)?;
+    if view.address == 0 || stride == 0 || end > u64::from(view.size) {
+        return None;
+    }
+    let from = view.address.checked_add(u64::from(first) * stride)?;
+    let scratch_len = u32::try_from(u64::from(expanded_vertices) * stride).ok()?;
+    // Each rectangle expands three source vertices into six scratch vertices.
+    Some((from, u64::from(scratch_len / 2), scratch_len))
+}
+
+#[cfg(test)]
+mod rectangles_tests {
+    use super::{VertexView, expanded_rectangle_vertices, rectangle_vertex_range};
+
+    fn range(first: u32, count: u32, address: u64, stride: u32, size: u32) -> Option<(u64, u64, u32)> {
+        let view = VertexView { address, stride, size };
+        rectangle_vertex_range(first, count, expanded_rectangle_vertices(count)?, view)
+    }
+
+    #[test]
+    fn rectangle_vertices_reject_overflowing_ranges() {
+        let (first, count) = (0xffff_fff0u32, 0x20);
+        assert_eq!(u64::from(first.wrapping_add(count)) * 4, 64);
+        assert_eq!(range(first, count, 0x1000, 4, 4096), None);
+        assert_eq!(range(u32::MAX, u32::MAX / 2, 0x1000, u32::MAX, u32::MAX), None);
+        assert_eq!(range(1, 1, u64::MAX - 3, 4, 8), None);
+    }
+
+    #[test]
+    fn rectangle_vertices_respect_the_buffer_boundary() {
+        assert_eq!(range(100, 300, 0x1000, 16, 6400), Some((0x1000 + 1600, 4800, 9600)));
+        assert_eq!(range(100, 300, 0x1000, 16, 6399), None);
+        assert_eq!(range(100, 300, 0, 16, 6400), None);
+        assert_eq!(range(100, 300, 0x1000, 0, 6400), None);
+    }
+
+    #[test]
+    fn rectangle_expansion_respects_the_host_count_and_buffer_size() {
+        assert_eq!(expanded_rectangle_vertices(u32::MAX), None);
+        assert_eq!(expanded_rectangle_vertices(u32::MAX / 2), Some(u32::MAX - 3));
+        let count = 699_050 * 3;
+        let stride = 2048;
+        assert_eq!(count * stride, 4_294_963_200);
+        assert_eq!(range(0, count, 0x1000, stride, u32::MAX), None);
+    }
+}
 
 /// What one draw or dispatch does with textures it may also read through
 /// a view in another format ([`CAST_USE`]).
