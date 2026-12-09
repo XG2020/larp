@@ -20,7 +20,7 @@
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 use std::ffi::{CString, c_char, c_void};
-use std::io::Write as _;
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -286,64 +286,139 @@ fn commit(
 
 /// The containers under a provider's root, by exact name; containers in
 /// the old one-file-per-blob layout are converted first.
-fn containers(root: &Path) -> Vec<(String, PathBuf)> {
-    let mut out = Vec::new();
+struct Containers {
+    ready: Vec<(String, PathBuf)>,
+    pending: Vec<(String, PathBuf)>,
+}
+
+fn containers(root: &Path) -> Containers {
+    let mut pending = Vec::new();
+    let mut ready = Vec::new();
     for entry in std::fs::read_dir(root).into_iter().flatten().flatten() {
         let path = entry.path();
         let file = entry.file_name().to_string_lossy().into_owned();
-        if !path.is_dir() {
+        if !entry.file_type().is_ok_and(|kind| kind.is_dir()) && !path.is_dir() {
             continue;
         }
         if file.ends_with(".gone") {
             let _ = std::fs::remove_dir_all(&path);
         } else if file.contains('~') {
             if let Ok(Some(v)) = current(&path) {
-                out.push((v.name, path));
+                ready.push((v.name, path));
             }
-        } else if let Some(name) = decode(&file)
-            && let Some(dir) = migrate(root, &name, &path)
-        {
-            out.push((name, dir));
+        } else if let Some(name) = decode(&file) {
+            let dir = container_dir(root, &name);
+            match migrate(&dir, &name, &path) {
+                Ok(()) => ready.push((name, dir)),
+                Err(_) => pending.push((name, path)),
+            }
         }
     }
-    out.sort();
-    out.dedup();
-    out
+    ready.retain(|(name, _)| !pending.iter().any(|(blocked, _)| blocked == name));
+    ready.sort();
+    ready.dedup();
+    Containers { ready, pending }
 }
 
 /// Moves a container of the old layout (blob files named by encoded name,
 /// a `.display` file) into a committed version, then removes it.
-fn migrate(root: &Path, name: &str, old: &Path) -> Option<PathBuf> {
-    let dir = container_dir(root, name);
-    let done = current_named(&dir, name).ok()?.is_some(); // a crash after the commit
-    if !done {
-        let display = std::fs::read_to_string(old.join(".display")).unwrap_or_default();
-        let mut blobs: Vec<(String, Vec<u8>)> = std::fs::read_dir(old)
-            .ok()?
-            .flatten()
-            .filter_map(|e| {
-                let blob = decode(e.file_name().to_str()?)?;
-                Some((blob, std::fs::read(e.path()).ok()?))
-            })
-            .collect();
+fn migrate(dir: &Path, name: &str, old: &Path) -> io::Result<()> {
+    move_legacy_save(dir, name, old).inspect_err(|e| {
+        tracing::warn!(container = name, dir = %old.display(), %e,
+            "game save: not moved to the versioned layout yet");
+    })
+}
+
+fn move_legacy_save(dir: &Path, name: &str, old: &Path) -> io::Result<()> {
+    let current = current_named(dir, name)?;
+    let mut display = String::new();
+    let mut blobs = Vec::new();
+    let conflict = |file: &str| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("committed save {name:?} does not contain legacy file {file:?}"),
+        )
+    };
+    for entry in std::fs::read_dir(old)? {
+        let entry = entry?;
+        let file = entry.file_name();
+        if file.eq_ignore_ascii_case(".display") {
+            display = std::fs::read_to_string(entry.path())?;
+            if current.as_ref().is_some_and(|v| v.display != display) {
+                return Err(conflict(".display"));
+            }
+        } else if let Some(blob) = file.to_str().and_then(decode)
+            && !entry.file_type()?.is_dir()
+        {
+            let data = std::fs::read(entry.path())?;
+            if let Some(version) = &current {
+                // An older build could have committed incomplete contents.
+                let i = version.blobs.iter().position(|b| b == &blob).ok_or_else(|| conflict(&blob))?;
+                if std::fs::read(version.blob(i))? != data {
+                    return Err(conflict(&blob));
+                }
+            } else {
+                blobs.push((blob, data));
+            }
+        }
+    }
+    if current.is_none() {
         blobs.sort();
         let sources: Vec<_> = blobs
             .iter()
             .map(|(n, d)| (n.as_str(), Source::Data(d)))
             .collect();
-        commit(&dir, 1, name, &display, &sources).ok()?;
+        commit(dir, 1, name, &display, &sources)?;
     }
-    std::fs::remove_dir_all(old).ok()?;
+    std::fs::remove_dir_all(old)?;
     tracing::debug!(container = name, "game save: moved to the versioned layout");
-    Some(dir)
+    Ok(())
+}
+
+/// Retries migration when the title accesses a container by name.
+fn migrate_named(dir: &Path, name: &str) -> io::Result<()> {
+    // Use the actual name on disk. A path lookup on Windows could match a
+    // differently cased legacy slot, but versioned names are case-sensitive.
+    let root = dir.parent().unwrap_or(dir);
+    for entry in std::fs::read_dir(root).into_iter().flatten().flatten() {
+        let file = entry.file_name();
+        let path = entry.path();
+        if file.to_str().and_then(decode).as_deref() == Some(name) && path.metadata()?.is_dir() {
+            migrate(dir, name, &path)?;
+        }
+    }
+    Ok(())
 }
 
 fn used_bytes(root: &Path) -> u64 {
-    containers(root)
+    let Containers { ready, pending } = containers(root);
+    let size = |v: Version| v.sizes().iter().map(|(_, size)| size).sum::<u64>();
+    let ready: u64 = ready
         .iter()
         .filter_map(|(name, dir)| current_named(dir, name).ok().flatten())
-        .map(|v| v.sizes().iter().map(|(_, size)| size).sum::<u64>())
-        .sum()
+        .map(size)
+        .sum();
+    let pending: u64 = pending
+        .iter()
+        .map(|(name, dir)| {
+            let current = current_named(&container_dir(root, name), name).ok().flatten();
+            let legacy: u64 = std::fs::read_dir(dir)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter_map(|entry| {
+                    let blob = entry.file_name().to_str().and_then(decode)?;
+                    if current.as_ref().is_some_and(|v| v.blobs.contains(&blob)) {
+                        return None;
+                    }
+                    let metadata = entry.metadata().ok()?;
+                    metadata.is_file().then_some(metadata.len())
+                })
+                .sum();
+            legacy + current.map_or(0, size)
+        })
+        .sum();
+    ready + pending
 }
 
 struct Provider {
@@ -440,6 +515,9 @@ impl Update {
     /// Applies the update as one new version of the container.
     fn submit(&self) -> HRESULT {
         let _saves = saves_lock();
+        if let Err(e) = migrate_named(&self.dir, &self.name) {
+            return io_error(&self.dir, &e);
+        }
         let current = match current(&self.dir) {
             Ok(v) => v,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
@@ -537,7 +615,7 @@ fn crash_after_migration_commit_does_not_duplicate_container() {
     let dir = container_dir(&root, "slot");
     commit(&dir, 1, "slot", "", &[("a", Source::Data(b"data"))]).unwrap();
 
-    let found = containers(&root);
+    let found = containers(&root).ready;
     assert_eq!(found.len(), 1, "{found:?}");
     assert_eq!(found[0], ("slot".to_owned(), dir.clone()));
     assert!(!old.exists(), "old folder should be removed during recovery");
@@ -550,11 +628,89 @@ fn crash_after_migration_commit_does_not_duplicate_container() {
     assert_eq!(used, 4);
 }
 
+#[cfg(all(test, windows))]
+#[test]
+fn a_locked_legacy_blob_defers_migration_and_updates_until_it_can_be_read() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+
+    let unique = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let root = std::env::temp_dir().join(format!("larp-migrate-{}-{unique}", std::process::id()));
+    let old = root.join(file_name("slot"));
+    let dir = container_dir(&root, "slot");
+    let healthy = container_dir(&root, "healthy");
+    let first = old.join(file_name("a"));
+    let blocked = old.join(file_name("b"));
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::write(&first, b"first").unwrap();
+    std::fs::write(&blocked, b"second").unwrap();
+    std::fs::write(old.join(".display"), b"Slot").unwrap();
+    commit(&healthy, 1, "healthy", "", &[("x", Source::Data(b"other"))]).unwrap();
+    let slot = Container { dir: dir.clone(), name: "slot".into() };
+    let update = Update {
+        dir: dir.clone(),
+        name: "slot".into(),
+        display: None,
+        changes: vec![("a".into(), Some(b"updated".to_vec()))],
+    };
+
+    {
+        let _held = std::fs::OpenOptions::new().read(true).share_mode(0).open(blocked).unwrap();
+        let found = containers(&root);
+        assert_eq!(found.ready, [("healthy".to_owned(), healthy.clone())]);
+        assert_eq!(found.pending, [("slot".to_owned(), old.clone())]);
+        assert_eq!(used_bytes(&root), 16);
+        assert_eq!(read(&slot, None), Err(NO_ACCESS));
+        assert_eq!(update.submit(), NO_ACCESS);
+        assert_eq!(delete(&root, "slot"), NO_ACCESS);
+        assert!(!dir.exists());
+        assert_eq!(std::fs::read(&first).unwrap(), b"first");
+
+        let other = Update {
+            dir: healthy.clone(),
+            name: "healthy".into(),
+            display: None,
+            changes: vec![("x".into(), Some(b"also updated".to_vec()))],
+        };
+        assert_eq!(other.submit(), S_OK);
+    }
+
+    // An update can be the first call after the file is released. It must
+    // start from the migrated version and keep the blob it did not write.
+    assert_eq!(update.submit(), S_OK);
+    let found = containers(&root);
+    assert!(found.pending.is_empty());
+    assert_eq!(found.ready, [("healthy".to_owned(), healthy), ("slot".to_owned(), dir.clone())]);
+    assert_eq!(current(&dir).unwrap().unwrap().display, "Slot");
+    assert_eq!(read(&slot, None).unwrap(), [("a".into(), b"updated".to_vec()), ("b".into(), b"second".to_vec())]);
+    assert!(!old.exists());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(test)]
+#[test]
+fn a_partial_migration_from_an_old_build_does_not_delete_the_remaining_blob() {
+    let unique = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let root = std::env::temp_dir().join(format!("larp-partial-migration-{}-{unique}", std::process::id()));
+    let old = root.join(file_name("slot"));
+    let dir = container_dir(&root, "slot");
+    let missing = old.join(file_name("b"));
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::write(&missing, b"second").unwrap();
+    commit(&dir, 1, "slot", "", &[("a", Source::Data(b"first"))]).unwrap();
+
+    let found = containers(&root);
+    assert!(found.ready.is_empty());
+    assert_eq!(found.pending, [("slot".to_owned(), old)]);
+    assert_eq!(used_bytes(&root), 11);
+    assert_eq!(std::fs::read(missing).unwrap(), b"second");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// Deletes a container: renamed away (one step), then removed.
 fn delete(root: &Path, name: &str) -> HRESULT {
     let _saves = saves_lock();
     let dir = container_dir(root, name);
-    match current_named(&dir, name) {
+    match migrate_named(&dir, name).and_then(|()| current_named(&dir, name)) {
         Ok(Some(_)) => {}
         Ok(None) => return S_OK,
         Err(e) => return io_error(&dir, &e),
@@ -571,7 +727,8 @@ fn delete(root: &Path, name: &str) -> HRESULT {
 /// Reads the named blobs (all of them for `None`) of a container.
 fn read(c: &Container, names: Option<Vec<String>>) -> Result<Vec<(String, Vec<u8>)>, HRESULT> {
     let _saves = saves_lock();
-    let version = current_named(&c.dir, &c.name)
+    let version = migrate_named(&c.dir, &c.name)
+        .and_then(|()| current_named(&c.dir, &c.name))
         .map_err(|e| io_error(&c.dir, &e))?
         .ok_or(BLOB_NOT_FOUND)?;
     let names = names.unwrap_or_else(|| version.blobs.clone());
@@ -642,6 +799,7 @@ fn report(root: &Path, keep: impl Fn(&str) -> bool, context: *mut c_void, callba
     let infos: Vec<(CString, CString, u32, u64, i64)> = {
         let _saves = saves_lock();
         containers(root)
+            .ready
             .into_iter()
             .filter(|(name, _)| keep(name))
             .filter_map(|(name, dir)| current_named(&dir, &name).ok().flatten())
@@ -804,6 +962,9 @@ extern "system" fn enumerate_blobs(
     let prefix = text(prefix).unwrap_or_default();
     let blobs = {
         let _saves = saves_lock();
+        if let Err(e) = migrate_named(&c.dir, &c.name) {
+            return io_error(&c.dir, &e);
+        }
         let version = current_named(&c.dir, &c.name).ok().flatten();
         version.map(|v| v.sizes()).unwrap_or_default()
     };
