@@ -8,6 +8,7 @@ internal class NavyWindow : Form
 {
     private const int CaptionHeight = 42;
     private const int ResizeEdge = 6;
+    private const int DialogBorderWidth = 2;
     private const int WmActivate = 0x0006;
     private const int WmShowWindow = 0x0018;
     private const int WmNcCalcSize = 0x0083;
@@ -23,6 +24,8 @@ internal class NavyWindow : Form
     private const int ScMaximize = 0xf030;
     private const int ScRestore = 0xf120;
     private static readonly Color ChromeColor = Color.FromArgb(23, 35, 57);
+    private static readonly Color DialogCaptionColor = Color.FromArgb(44, 65, 100);
+    private static readonly Color DialogBorderColor = Color.FromArgb(77, 102, 145);
     private readonly bool resizable;
     private readonly bool windowButtons;
     protected TitleBar caption;
@@ -34,7 +37,7 @@ internal class NavyWindow : Form
         this.resizable = resizable;
         this.windowButtons = windowButtons;
         FormBorderStyle = FormBorderStyle.None;
-        BackColor = ChromeColor;
+        BackColor = windowButtons ? ChromeColor : DialogBorderColor;
         if (!windowButtons)
         {
             MaximizeBox = false;
@@ -45,10 +48,14 @@ internal class NavyWindow : Form
 
     internal void SetContentSize(Size size, Size minimum)
     {
-        Size = new Size(size.Width, size.Height + CaptionHeight);
+        int border = FrameInset * 2;
+        var chrome = new Size(border, CaptionHeight + border);
+        Size = size + chrome;
         if (!minimum.IsEmpty)
-            MinimumSize = new Size(minimum.Width, minimum.Height + CaptionHeight);
+            MinimumSize = minimum + chrome;
     }
+
+    private int FrameInset { get { return windowButtons ? 0 : DialogBorderWidth; } }
 
     protected override CreateParams CreateParams
     {
@@ -68,11 +75,12 @@ internal class NavyWindow : Form
     internal void BuildChrome(ToolTip tips = null)
     {
         chromeTips = tips;
-        caption = new TitleBar(ChromeColor, Text) { TabIndex = 100 };
+        Color barColor = windowButtons ? ChromeColor : DialogCaptionColor;
+        caption = new TitleBar(barColor, Text) { TabIndex = 100 };
         if (windowButtons)
         {
-            var minimize = new CaptionButton(CaptionAction.Minimize, ChromeColor);
-            maximize = new CaptionButton(CaptionAction.Maximize, ChromeColor);
+            var minimize = new CaptionButton(CaptionAction.Minimize, barColor);
+            maximize = new CaptionButton(CaptionAction.Maximize, barColor);
             minimize.Click += delegate { SendWindowCommand(ScMinimize); };
             maximize.Click += delegate {
                 SendWindowCommand(WindowState == FormWindowState.Maximized ? ScRestore : ScMaximize);
@@ -81,7 +89,7 @@ internal class NavyWindow : Form
             caption.Controls.Add(maximize);
             if (tips != null) tips.SetToolTip(minimize, minimize.AccessibleName);
         }
-        var close = new CaptionButton(CaptionAction.Close, ChromeColor);
+        var close = new CaptionButton(CaptionAction.Close, barColor);
         close.Click += delegate {
             if (Modal) DialogResult = DialogResult.Cancel;
             else Close();
@@ -102,22 +110,24 @@ internal class NavyWindow : Form
     {
         if (caption == null) return;
         bool expanded = WindowState == FormWindowState.Maximized;
-        // Keep resize hit targets without reserving a visible client border.
-        var insets = new Padding(0, CaptionHeight, 0, 0);
+        // Dialog padding exposes the client-painted outline on each edge.
+        int edge = FrameInset;
+        var insets = new Padding(edge, CaptionHeight + edge, edge, edge);
         if (Padding != insets) Padding = insets;
         if (maximize != null)
         {
             maximize.Restore = expanded;
             if (chromeTips != null) chromeTips.SetToolTip(maximize, maximize.AccessibleName);
         }
-        caption.ResizeInset = resizable && !expanded ? ResizeEdge : 0;
+        caption.ResizeInset = resizable && !expanded ? ResizeEdge - edge : 0;
         PositionCaption();
     }
 
     private void PositionCaption()
     {
         if (caption == null) return;
-        var bounds = new Rectangle(Padding.Left, 0, Math.Max(0, ClientSize.Width - Padding.Horizontal), CaptionHeight);
+        var bounds = new Rectangle(Padding.Left, FrameInset,
+            Math.Max(0, ClientSize.Width - Padding.Horizontal), CaptionHeight);
         if (caption.Bounds != bounds) caption.Bounds = bounds;
     }
 

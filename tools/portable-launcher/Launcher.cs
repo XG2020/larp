@@ -29,6 +29,9 @@ internal sealed class Launcher : NavyWindow
     private static readonly Color NavText = Color.FromArgb(217, 230, 247);
     private static readonly Color Highlight = Color.FromArgb(37, 83, 190);
     private static readonly Color Pale = Color.FromArgb(231, 239, 252);
+    private static readonly Color HelpBorder = Color.FromArgb(216, 226, 239);
+    private const int HelpHeadingHeight = 30;
+    private const int HelpRowHeight = 48;
     private static readonly int[] ShaderHeapSizes = { 0, 1024, 2048 };
     private static readonly string[] Titles = { "启动游戏", "启动器设置", "使用说明" };
     private static readonly string[] Subtitles = {
@@ -187,7 +190,7 @@ internal sealed class Launcher : NavyWindow
         heapRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         heapRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 164));
         heapRow.Controls.Add(LabelText("NVIDIA 着色器堆", 10, FontStyle.Bold), 0, 0);
-        shaderHeapDropdown = new ComboBox {
+        shaderHeapDropdown = new StyledComboBox() {
             Name = "ShaderHeap", AccessibleName = "NVIDIA 着色器堆",
             Dock = DockStyle.Fill, DropDownStyle = ComboBoxStyle.DropDownList, Margin = Padding.Empty
         };
@@ -275,7 +278,7 @@ internal sealed class Launcher : NavyWindow
         var frameRate = Grid(1, 20, 27);
         frameRate.Margin = new Padding(0, 0, 10, 0);
         frameRate.Controls.Add(LabelText("帧率上限（FPS）", 9), 0, 0);
-        frameRateDropdown = new ComboBox {
+        frameRateDropdown = new StyledComboBox(20) {
             AccessibleName = "帧率上限", Dock = DockStyle.Fill,
             DropDownStyle = ComboBoxStyle.DropDownList, Margin = Padding.Empty
         };
@@ -340,35 +343,33 @@ internal sealed class Launcher : NavyWindow
 
     private Control BuildHelp()
     {
-        var content = Grid(1, 158, 12, 180, 12, 176, 12, 220, 12, 30);
-        var keys = Card(26, 35, 35, 35);
-        keys.Controls.Add(LabelText("快捷键", 11, FontStyle.Bold), 0, 0);
-        keys.Controls.Add(Shortcut("F9", "打开监控面板，查看帧率、帧时间和显存。"), 0, 1);
-        keys.Controls.Add(Shortcut("F10", "打开设置菜单，调整画面和控制。"), 0, 2);
-        keys.Controls.Add(Shortcut("Alt + Enter", "在全屏与窗口模式之间切换。"), 0, 3);
-        content.Controls.Add(keys, 0, 0);
+        var content = Grid(1);
+        content.Padding = new Padding(0, 0, 8, 0);
+        var keys = HelpSurface(3);
+        keys.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        for (int column = 0; column < 3; column++)
+            keys.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F / 3));
+        keys.Controls.Add(Shortcut("F9", "性能面板", 45), 0, 0);
+        keys.Controls.Add(Shortcut("F10", "游戏设置", 45), 1, 0);
+        keys.Controls.Add(Shortcut("Alt + Enter", "切换全屏", 88), 2, 0);
+        AddHelpBlock(content, keys, 62);
 
-        var start = Card(24, 42, 42, 42);
-        start.Controls.Add(LabelText("启动游戏", 11, FontStyle.Bold), 0, 0);
-        start.Controls.Add(LabelText("点「浏览…」选择游戏目录。优先考虑帧率时可先试 Series S，画质余量充足再试 Series X。", 9.5F), 0, 1);
-        start.Controls.Add(LabelText("在两个启动按钮上方选择 NVIDIA 着色器堆。选择 1024 或 2048 MiB 后，启动器会先核对驱动并应用所选档位。", 9.5F), 0, 2);
-        start.Controls.Add(LabelText("需要修改时会请求管理员授权。取消或应用失败会停止启动。「沿用驱动设置」会保留驱动的当前值。", 9.5F), 0, 3);
-        content.Controls.Add(start, 0, 2);
-
-        var settings = Card(24, 42, 42, 42);
-        settings.Controls.Add(LabelText("设置", 11, FontStyle.Bold), 0, 0);
-        settings.Controls.Add(LabelText("「启动性能」的帧率上限可选 30、40 或 60 FPS。用 F9 看基础帧率，再选能稳定达到的档位。", 9.5F), 0, 1);
-        settings.Controls.Add(LabelText("显存吃紧时可分步降低「纹理流送预算」。数值覆盖 F10 的预算，填 default 可取消启动器的固定预算。", 9.5F), 0, 2);
-        settings.Controls.Add(LabelText("「数据目录」可管理存档、设置和缓存。完成后点「保存设置」，运行日志可从左侧「打开日志」查看。", 9.5F), 0, 3);
-        content.Controls.Add(settings, 0, 4);
-
-        var advanced = Card(24, 42, 42, 42, 42);
-        advanced.Controls.Add(LabelText("高级启动设置", 11, FontStyle.Bold), 0, 0);
-        advanced.Controls.Add(LabelText("从「设置」打开「高级启动设置…」可选窗口或无边框全屏、输出分辨率及 HDR10。使用 HDR10 前先启用 Windows HDR。", 9.5F), 0, 1);
-        advanced.Controls.Add(LabelText("在「输入方式」选择自动切换、键鼠或手柄。「按键提示样式」可显示键盘实际绑定。", 9.5F), 0, 2);
-        advanced.Controls.Add(LabelText("预编译线程选「跟随默认」会按系统内存限制并发。排查掉帧时可在启动时显示性能面板。", 9.5F), 0, 3);
-        advanced.Controls.Add(LabelText("DLSS、FSR 和帧生成在游戏内 F10 调整。可先关帧生成，用 F9 观察基础帧率和帧时间。", 9.5F), 0, 4);
-        content.Controls.Add(advanced, 0, 6);
+        AddHelpCard(content, "启动", new[,] {
+            { "游戏目录", "点「浏览…」选择包含游戏程序的目录。" },
+            { "NVIDIA 着色器堆", "选择「沿用驱动设置」、1024 MiB 或 2048 MiB。需要改动驱动值时会请求授权，确认生效后才启动。" },
+            { "主机模式", "优先考虑帧率可先选 Series S。需要更高画质时可试 Series X。" }
+        });
+        AddHelpCard(content, "设置", new[,] {
+            { "帧率上限", "在「启动性能」选择 30、40 或 60 FPS。用 F9 查看基础帧率，选择能稳定达到的档位。" },
+            { "纹理流送预算", "显存吃紧时可逐步调低。数值覆盖 F10 的预算，填 default 会取消启动器的固定预算。" },
+            { "数据目录与日志", "点「保存设置」应用数据目录，运行日志可从左侧「打开日志」查看。" }
+        });
+        AddHelpCard(content, "高级启动设置", new[,] {
+            { "显示", "在「设置」打开「高级启动设置…」，可选显示模式和输出分辨率。使用 HDR10 前先启用 Windows HDR。" },
+            { "输入", "「输入方式」支持自动切换、键鼠和手柄。「按键提示样式」可显示键盘实际绑定。" },
+            { "性能与加载", "「预编译线程」跟随默认时按系统内存限制并发。排查掉帧时可开启「启动时显示性能面板」。" },
+            { "游戏内画面", "DLSS、FSR 和帧生成在游戏内 F10 调整。排查帧时间时可先关闭帧生成。" }
+        });
 
         var project = new LinkLabel {
             Name = "ProjectLink", Text = "XG.GM", Tag = ProjectUrl,
@@ -380,20 +381,69 @@ internal sealed class Launcher : NavyWindow
             try { Process.Start(new ProcessStartInfo((string)project.Tag) { UseShellExecute = true }); }
             catch (Exception error) { SetStatus("无法打开项目页面：" + error.Message); }
         };
-        content.Controls.Add(project, 0, 8);
+        AddHelpBlock(content, project, 32);
         return content;
     }
 
-    private static Control Shortcut(string key, string explanation)
+    private static TableLayoutPanel HelpSurface(int columns)
+    {
+        var surface = Grid(columns);
+        surface.BackColor = Color.White;
+        surface.Padding = new Padding(16, 12, 16, 12);
+        surface.Paint += delegate(object sender, PaintEventArgs args) {
+            using (var pen = new Pen(HelpBorder))
+                args.Graphics.DrawRectangle(pen, 0, 0, surface.Width - 1, surface.Height - 1);
+        };
+        return surface;
+    }
+
+    private static void AddHelpBlock(TableLayoutPanel content, Control block, int height)
+    {
+        int row = content.RowCount++;
+        content.RowStyles.Add(new RowStyle(SizeType.Absolute, height + 12));
+        block.Margin = new Padding(0, 0, 0, 12);
+        content.Controls.Add(block, 0, row);
+    }
+
+    private static void AddHelpCard(TableLayoutPanel content, string title, string[,] entries)
+    {
+        var card = HelpSurface(2);
+        card.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 132));
+        card.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        card.RowStyles.Add(new RowStyle(SizeType.Absolute, HelpHeadingHeight));
+        var heading = LabelText(title, 12, FontStyle.Bold);
+        card.Controls.Add(heading, 0, 0);
+        card.SetColumnSpan(heading, 2);
+
+        int row = 1;
+        for (int index = 0; index < entries.GetLength(0); index++)
+        {
+            card.RowStyles.Add(new RowStyle(SizeType.Absolute, 1));
+            var divider = new Panel { Dock = DockStyle.Fill, BackColor = HelpBorder, Margin = Padding.Empty };
+            card.Controls.Add(divider, 0, row++);
+            card.SetColumnSpan(divider, 2);
+
+            card.RowStyles.Add(new RowStyle(SizeType.Absolute, HelpRowHeight));
+            card.Controls.Add(LabelText(entries[index, 0], 9.5F, FontStyle.Bold), 0, row);
+            var body = LabelText(entries[index, 1], 9.5F);
+            body.ForeColor = Muted;
+            card.Controls.Add(body, 1, row++);
+        }
+
+        int height = card.Padding.Vertical + HelpHeadingHeight + entries.GetLength(0) * (HelpRowHeight + 1);
+        AddHelpBlock(content, card, height);
+    }
+
+    private static Control Shortcut(string key, string explanation, int keyWidth)
     {
         var row = Grid(2);
-        row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 110));
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, keyWidth + 9));
         row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         var cap = LabelText(key, 9, FontStyle.Bold);
         cap.TextAlign = ContentAlignment.MiddleCenter;
         cap.ForeColor = Highlight;
         cap.BackColor = Pale;
-        cap.Margin = new Padding(0, 5, 15, 5);
+        cap.Margin = new Padding(0, 4, 9, 4);
         row.Controls.Add(cap, 0, 0);
         row.Controls.Add(LabelText(explanation, 9.5F), 1, 0);
         return row;

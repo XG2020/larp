@@ -56,7 +56,7 @@ internal static class StartupOptionsDialog
             AutoScaleDimensions = new SizeF(96F, 96F);
             AutoScaleMode = AutoScaleMode.Dpi;
             StartPosition = FormStartPosition.CenterParent;
-            SetContentSize(new Size(630, 550), new Size(490, 355));
+            SetContentSize(new Size(630, 510), new Size(490, 355));
             ForeColor = Ink;
 
             var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3, BackColor = Canvas };
@@ -146,8 +146,8 @@ internal static class StartupOptionsDialog
             int row = options.RowCount++;
             options.RowStyles.Add(new RowStyle(SizeType.Absolute, 38));
             var heading = TextLabel(text);
-            heading.BackColor = Navy;
-            heading.ForeColor = Color.White;
+            heading.BackColor = Pale;
+            heading.ForeColor = Navy;
             heading.Margin = new Padding(0, 8, 0, 0);
             heading.Padding = new Padding(10, 0, 0, 0);
             options.Controls.Add(heading, 0, row);
@@ -162,11 +162,11 @@ internal static class StartupOptionsDialog
             label.Padding = new Padding(10, 0, 0, 0);
             options.Controls.Add(label, 0, row);
 
-            var field = new ComboBox {
+            var field = new StyledComboBox {
                 Name = key, AccessibleName = text, AccessibleDescription = "选择下次启动时使用的值",
-                DropDownStyle = ComboBoxStyle.DropDownList, Anchor = AnchorStyles.Left | AnchorStyles.Right,
+                Anchor = AnchorStyles.Left | AnchorStyles.Right,
                 Margin = new Padding(5, 0, 6, 0), MaxDropDownItems = 11,
-                BackColor = Color.White, ForeColor = Ink, TabIndex = fields.Count
+                TabIndex = fields.Count
             };
             field.Items.Add(new Choice("", "跟随默认"));
             field.Items.AddRange(choices);
