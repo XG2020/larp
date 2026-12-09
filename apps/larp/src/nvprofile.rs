@@ -15,6 +15,7 @@ pub const SHADER_HEAP_SETTING: u32 = 0x001A_BC0F;
 pub const PROFILE: &str = "Larp (shader heap)";
 /// The sizes offered, MiB.
 pub const SIZES_MB: [u32; 2] = [1024, 2048];
+const LARP_EXE: &str = "larp.exe";
 
 const UNICODE_LEN: usize = 2048;
 type Unicode = [u16; UNICODE_LEN];
@@ -89,7 +90,7 @@ pub fn bytes_of(mb: u32) -> u32 {
 
 pub fn exe_names(own: Option<&str>, extra: &[String]) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
-    let candidates = std::iter::once("larp.exe")
+    let candidates = std::iter::once(LARP_EXE)
         .chain(own)
         .chain(extra.iter().map(String::as_str));
     for name in candidates {
@@ -333,16 +334,24 @@ pub fn status(exes: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// Read-only query for the startup advisor: returns `Some(Some(mb))` if NVIDIA
-/// driver is present and shader heap is set, `Some(None)` if NVIDIA driver is
-/// present and shader heap is still at default 512 MiB, or `None` if no NVIDIA driver.
-pub fn query_heap_mb(exe: &str) -> Option<Option<u32>> {
-    let drs = Drs::open().ok()?;
-    let bytes = match drs.profile_of(exe).ok()? {
-        Some((handle, _)) => drs.heap(handle).ok()?,
+fn read_heap_mib(exe: &str) -> Result<Option<u32>> {
+    let drs = Drs::open()?;
+    let bytes = match drs.profile_of(exe)? {
+        Some((handle, _)) => drs.heap(handle)?,
         None => None,
     };
-    Some(bytes.map(|b| b >> 20))
+    Ok(bytes.map(|b| b >> 20))
+}
+
+/// Read-only query for the startup advisor. The outer option is absent if
+/// the driver could not be queried. The inner option is absent at the default.
+pub fn query_heap_mb(exe: &str) -> Option<Option<u32>> {
+    read_heap_mib(exe).ok()
+}
+
+/// Heap size reported to the launcher for `larp.exe`, including the default.
+pub fn canonical_heap_mib() -> Result<u32> {
+    Ok(read_heap_mib(LARP_EXE)?.unwrap_or(512))
 }
 
 pub fn install(mb: u32, exes: &[String]) -> Result<()> {

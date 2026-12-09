@@ -23,6 +23,7 @@ internal sealed class LauncherPreferences
     internal string GameDirectory = "";
     internal bool PlayIntro;
     internal CloseAction CloseWindow;
+    internal int ShaderHeapMiB;
 
     internal LauncherPreferences(string home)
     {
@@ -41,6 +42,10 @@ internal sealed class LauncherPreferences
                     case "data": DataDirectory = value; break;
                     case "game": GameDirectory = value; break;
                     case "intro": PlayIntro = value == "1"; break;
+                    case "shader_heap_mib":
+                        if (!Int32.TryParse(value, out ShaderHeapMiB) || (ShaderHeapMiB != 1024 && ShaderHeapMiB != 2048))
+                            ShaderHeapMiB = 0;
+                        break;
                     case "close":
                         if (value == "hide") CloseWindow = CloseAction.Hide;
                         if (value == "exit") CloseWindow = CloseAction.Exit;
@@ -58,7 +63,8 @@ internal sealed class LauncherPreferences
             : CloseWindow == CloseAction.Exit ? "exit" : "ask";
         LauncherFiles.WriteText(path, String.Join("\n", new[] {
             "data=" + DataDirectory, "game=" + GameDirectory,
-            "intro=" + (PlayIntro ? "1" : "0"), "close=" + close, ""
+            "intro=" + (PlayIntro ? "1" : "0"), "close=" + close,
+            "shader_heap_mib=" + ShaderHeapMiB.ToString(System.Globalization.CultureInfo.InvariantCulture), ""
         }));
     }
 }

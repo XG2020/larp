@@ -29,11 +29,12 @@ internal sealed class Launcher : NavyWindow
     private static readonly Color NavText = Color.FromArgb(217, 230, 247);
     private static readonly Color Highlight = Color.FromArgb(37, 83, 190);
     private static readonly Color Pale = Color.FromArgb(231, 239, 252);
+    private static readonly int[] ShaderHeapSizes = { 0, 1024, 2048 };
     private static readonly string[] Titles = { "启动游戏", "启动器设置", "使用说明" };
     private static readonly string[] Subtitles = {
-        "选择游戏目录和主机模式。",
+        "选择游戏目录、着色器堆和主机模式。",
         "管理存档与配置所在的目录、开场动画和窗口行为。",
-        "游戏快捷键与 Windows NVIDIA 配置参考。"
+        "启动器各项设置及游戏内快捷键。"
     };
 
     private readonly string launcherHome;
@@ -53,6 +54,7 @@ internal sealed class Launcher : NavyWindow
     private TextBox gameFolder;
     private TextBox customDataFolder;
     private CheckBox intro;
+    private ComboBox shaderHeapDropdown;
     private ComboBox frameRateDropdown;
     private TextBox streamBudgetField;
     private string optionsDirectory;
@@ -170,7 +172,7 @@ internal sealed class Launcher : NavyWindow
 
     private Control BuildHome()
     {
-        var content = Grid(1, 101, 16, 176, 47);
+        var content = Grid(1, 92, 9, 82, 9, 156, 30);
         var folder = Card(25, 35);
         folder.Controls.Add(LabelText("游戏目录", 10, FontStyle.Bold), 0, 0);
         gameFolder = PathField();
@@ -179,6 +181,26 @@ internal sealed class Launcher : NavyWindow
         choose.Click += delegate { BrowseFolder(gameFolder, false, "选择包含游戏程序的目录。"); };
         folder.Controls.Add(FieldRow(gameFolder, choose), 0, 1);
         content.Controls.Add(folder, 0, 0);
+
+        var heap = Card(32, 24);
+        var heapRow = Grid(2);
+        heapRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        heapRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 164));
+        heapRow.Controls.Add(LabelText("NVIDIA 着色器堆", 10, FontStyle.Bold), 0, 0);
+        shaderHeapDropdown = new ComboBox {
+            Name = "ShaderHeap", AccessibleName = "NVIDIA 着色器堆",
+            Dock = DockStyle.Fill, DropDownStyle = ComboBoxStyle.DropDownList, Margin = Padding.Empty
+        };
+        shaderHeapDropdown.Items.Add("沿用驱动设置");
+        foreach (int size in ShaderHeapSizes)
+            if (size != 0) shaderHeapDropdown.Items.Add(size + " MiB");
+        shaderHeapDropdown.SelectedIndex = Math.Max(0, Array.IndexOf(ShaderHeapSizes, preferences.ShaderHeapMiB));
+        heapRow.Controls.Add(shaderHeapDropdown, 1, 0);
+        heap.Controls.Add(heapRow, 0, 0);
+        var heapHint = LabelText("选择 1024 或 2048 MiB 后，启动时仅在需要改动驱动设置时请求管理员授权。", 9);
+        heapHint.ForeColor = Muted;
+        heap.Controls.Add(heapHint, 0, 1);
+        content.Controls.Add(heap, 0, 2);
 
         var modes = Grid(2);
         modes.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
@@ -190,11 +212,11 @@ internal sealed class Launcher : NavyWindow
         fidelity.Margin = new Padding(7, 0, 0, 0);
         modes.Controls.Add(preferred, 0, 0);
         modes.Controls.Add(fidelity, 1, 0);
-        content.Controls.Add(modes, 0, 2);
+        content.Controls.Add(modes, 0, 4);
 
         var shortcuts = LabelText("F9  监控面板     F10  设置菜单     Alt + Enter  切换全屏", 9.5F);
         shortcuts.ForeColor = Muted;
-        content.Controls.Add(shortcuts, 0, 3);
+        content.Controls.Add(shortcuts, 0, 5);
         return content;
     }
 
@@ -318,7 +340,7 @@ internal sealed class Launcher : NavyWindow
 
     private Control BuildHelp()
     {
-        var content = Grid(1, 158, 12, 223, 12, 238, 12, 184, 12, 30);
+        var content = Grid(1, 158, 12, 180, 12, 176, 12, 220, 12, 30);
         var keys = Card(26, 35, 35, 35);
         keys.Controls.Add(LabelText("快捷键", 11, FontStyle.Bold), 0, 0);
         keys.Controls.Add(Shortcut("F9", "打开监控面板，查看帧率、帧时间和显存。"), 0, 1);
@@ -326,33 +348,27 @@ internal sealed class Launcher : NavyWindow
         keys.Controls.Add(Shortcut("Alt + Enter", "在全屏与窗口模式之间切换。"), 0, 3);
         content.Controls.Add(keys, 0, 0);
 
-        var modes = Card(24, 23, 25, 25, 25, 48, 27);
-        modes.Controls.Add(LabelText("主机模式与流送预算", 11, FontStyle.Bold), 0, 0);
-        modes.Controls.Add(LabelText("6 GB 显存优先选 Series S，先试 30 FPS 和 DLSS「平衡」或「性能」。", 9.5F), 0, 1);
-        modes.Controls.Add(LabelText("8–10 GB 优先选 Series S，从 1080p 和 2500 MB 流送预算起步。", 9.5F), 0, 2);
-        modes.Controls.Add(LabelText("12 GB 可先用 Series S。需要 Series X 时，流送预算可从 3000 MB 起步。", 9.5F), 0, 3);
-        modes.Controls.Add(LabelText("16 GB 及以上可选 Series X，流送预算填 default。", 9.5F), 0, 4);
-        modes.Controls.Add(LabelText("8 GB 显存持续接近上限时，可试 2200 或 2000 MB。仍吃紧时，在 F10 将「纹理细节」降一级。预算过低会影响远处纹理。", 9.5F), 0, 5);
-        modes.Controls.Add(LabelText("在「设置 → 启动性能」填预算。数值覆盖 F10，default 取消固定预算。", 9.5F), 0, 6);
-        content.Controls.Add(modes, 0, 2);
+        var start = Card(24, 42, 42, 42);
+        start.Controls.Add(LabelText("启动游戏", 11, FontStyle.Bold), 0, 0);
+        start.Controls.Add(LabelText("点「浏览…」选择游戏目录。优先考虑帧率时可先试 Series S，画质余量充足再试 Series X。", 9.5F), 0, 1);
+        start.Controls.Add(LabelText("在两个启动按钮上方选择 NVIDIA 着色器堆。选择 1024 或 2048 MiB 后，启动器会先核对驱动并应用所选档位。", 9.5F), 0, 2);
+        start.Controls.Add(LabelText("需要修改时会请求管理员授权。取消或应用失败会停止启动。「沿用驱动设置」会保留驱动的当前值。", 9.5F), 0, 3);
+        content.Controls.Add(start, 0, 2);
 
-        var frames = Card(24, 41, 42, 36, 27, 42);
-        frames.Controls.Add(LabelText("分辨率与帧生成", 11, FontStyle.Bold), 0, 0);
-        frames.Controls.Add(LabelText("「高级启动设置」可调输出分辨率。「启动性能」可选 30、40 或 60 FPS。", 9.5F), 0, 1);
-        frames.Controls.Add(LabelText("先关闭帧生成，用 F9 看基础帧率和帧时间。F10 的 DLSS 从「质量」开始，显卡仍吃紧时试「平衡」。", 9.5F), 0, 2);
-        frames.Controls.Add(LabelText("基础帧率稳定后，显卡支持时可试 2× 帧生成。NVIDIA Reflex 可保持开启。", 9.5F), 0, 3);
-        frames.Controls.Add(LabelText("使用 HDR10 前，请先在 Windows 显示设置中启用 HDR。", 9.5F), 0, 4);
-        frames.Controls.Add(LabelText("预编译线程选「跟随默认」时会按系统内存限制并发。手动提高线程数会增加内存占用。", 9.5F), 0, 5);
-        content.Controls.Add(frames, 0, 4);
+        var settings = Card(24, 42, 42, 42);
+        settings.Controls.Add(LabelText("设置", 11, FontStyle.Bold), 0, 0);
+        settings.Controls.Add(LabelText("「启动性能」的帧率上限可选 30、40 或 60 FPS。用 F9 看基础帧率，再选能稳定达到的档位。", 9.5F), 0, 1);
+        settings.Controls.Add(LabelText("显存吃紧时可分步降低「纹理流送预算」。数值覆盖 F10 的预算，填 default 可取消启动器的固定预算。", 9.5F), 0, 2);
+        settings.Controls.Add(LabelText("「数据目录」可管理存档、设置和缓存。完成后点「保存设置」，运行日志可从左侧「打开日志」查看。", 9.5F), 0, 3);
+        content.Controls.Add(settings, 0, 4);
 
-        var heap = Card(24, 42, 24, 24, 22, 22);
-        heap.Controls.Add(LabelText("NVIDIA 着色器堆", 11, FontStyle.Bold), 0, 0);
-        heap.Controls.Add(LabelText(@"加载后退出且日志提示着色器堆不足时，在 %LOCALAPPDATA%\LarpLauncher\runtime 下找到本版运行目录的 bin。", 9.5F), 0, 1);
-        heap.Controls.Add(LabelText(@"在 bin 目录用 PowerShell 执行 .\larp.exe nv-profile 查询当前值。", 9.5F), 0, 2);
-        heap.Controls.Add(LabelText("需修改时，用管理员 PowerShell 在同一目录执行对应命令。", 9.5F), 0, 3);
-        heap.Controls.Add(LabelText(@".\larp.exe nv-profile --mb 1024  （8–10 GB 显存）", 9.5F), 0, 4);
-        heap.Controls.Add(LabelText(@".\larp.exe nv-profile --mb 2048  （12 GB 及以上）", 9.5F), 0, 5);
-        content.Controls.Add(heap, 0, 6);
+        var advanced = Card(24, 42, 42, 42, 42);
+        advanced.Controls.Add(LabelText("高级启动设置", 11, FontStyle.Bold), 0, 0);
+        advanced.Controls.Add(LabelText("从「设置」打开「高级启动设置…」可选窗口或无边框全屏、输出分辨率及 HDR10。使用 HDR10 前先启用 Windows HDR。", 9.5F), 0, 1);
+        advanced.Controls.Add(LabelText("在「输入方式」选择自动切换、键鼠或手柄。「按键提示样式」可显示键盘实际绑定。", 9.5F), 0, 2);
+        advanced.Controls.Add(LabelText("预编译线程选「跟随默认」会按系统内存限制并发。排查掉帧时可在启动时显示性能面板。", 9.5F), 0, 3);
+        advanced.Controls.Add(LabelText("DLSS、FSR 和帧生成在游戏内 F10 调整。可先关帧生成，用 F9 观察基础帧率和帧时间。", 9.5F), 0, 4);
+        content.Controls.Add(advanced, 0, 6);
 
         var project = new LinkLabel {
             Name = "ProjectLink", Text = "XG.GM", Tag = ProjectUrl,
@@ -549,6 +565,7 @@ internal sealed class Launcher : NavyWindow
         string state = stateDirectory;
         string mode = useSeriesS ? "Series S" : "Series X";
         bool playIntro = preferences.PlayIntro;
+        int heapMiB = ShaderHeapSizes[shaderHeapDropdown.SelectedIndex];
         SetLaunching(true);
         SetStatus("正在准备 " + mode + "…");
         try
@@ -559,9 +576,18 @@ internal sealed class Launcher : NavyWindow
             string runtime = await Task.Run(delegate { return StandaloneRuntime.Prepare(Path.Combine(launcherHome, "runtime")); });
             if (IsDisposed || explicitExit) return;
 
+            if (heapMiB != 0)
+            {
+                SetStatus("正在检查 NVIDIA 着色器堆…");
+                await Task.Run(delegate { LauncherShaderHeap.Apply(runtime, heapMiB); });
+                if (IsDisposed || explicitExit) return;
+                SetStatus("正在启动 " + mode + "…");
+            }
+
             LauncherFiles.InitializeProfile(state, runtime, game);
             options.Save(state);
             preferences.GameDirectory = game;
+            preferences.ShaderHeapMiB = heapMiB;
             preferences.Save();
             var launch = new ProcessStartInfo {
                 FileName = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe"),
@@ -627,6 +653,7 @@ internal sealed class Launcher : NavyWindow
     private void SetLaunching(bool value)
     {
         launching = value;
+        shaderHeapDropdown.Enabled = !value;
         seriesS.Enabled = !value;
         seriesX.Enabled = !value;
         AcceptButton = activePage == 0 && !value ? seriesS : null;
