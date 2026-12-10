@@ -9,31 +9,34 @@ internal sealed partial class Launcher
     private OurRadioSettings radioDraft;
     private bool radioSavedEnabled;
     private Label radioStatus;
-    private Label radioProfile;
+    private Label radioSelectedMusicFolder;
     private Button radioReload;
     private Control radioFields;
-    private TextBox radioMusic;
     private TextBox radioName;
 
     private Control BuildRadioSettings()
     {
-        var content = Grid(1, 97, 8, 190, 8, 100);
+        var content = Grid(1, 97, 8, 166, 8, 100);
         var state = Card(26, 44);
         radioStatus = RadioNote("", "RadioStatus");
         state.Controls.Add(radioStatus, 0, 0);
-        var profile = Grid(2);
-        profile.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        profile.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 118));
-        radioProfile = RadioNote("", "RadioProfile");
+        var folder = Grid(2, 44);
+        folder.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        folder.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 118));
+        var folderPath = Grid(1, 19, 25);
+        folderPath.Controls.Add(RadioNote("当前歌曲文件夹", "RadioMusicFolderCaption"), 0, 0);
+        radioSelectedMusicFolder = RadioNote("未选择", "RadioSelectedMusicFolder");
+        radioSelectedMusicFolder.UseMnemonic = false;
+        folderPath.Controls.Add(radioSelectedMusicFolder, 0, 1);
         radioReload = LauncherButtons.Create("重新读取", Pale, Highlight, "ReloadRadio");
         radioReload.Margin = new Padding(8, 3, 0, 3);
         radioReload.Click += delegate { RefreshRadioContext(true); };
-        profile.Controls.Add(radioProfile, 0, 0);
-        profile.Controls.Add(radioReload, 1, 0);
-        state.Controls.Add(profile, 0, 1);
+        folder.Controls.Add(folderPath, 0, 0);
+        folder.Controls.Add(radioReload, 1, 0);
+        state.Controls.Add(folder, 0, 1);
         content.Controls.Add(state, 0, 0);
 
-        var fields = Card(23, 31, 22, 38, 46);
+        var fields = Card(23, 31, 38, 46);
         radioFields = fields;
         radioName = PathField();
         radioName.Name = "RadioStationName";
@@ -41,25 +44,22 @@ internal sealed partial class Launcher
         radioName.Margin = new Padding(0, 2, 0, 4);
         fields.Controls.Add(LabelText("电台名称", 10, FontStyle.Bold), 0, 0);
         fields.Controls.Add(radioName, 0, 1);
-        fields.Controls.Add(LabelText("音乐文件夹", 10, FontStyle.Bold), 0, 2);
 
-        radioMusic = PathField();
-        radioMusic.Name = "RadioMusicDirectory";
-        radioMusic.AccessibleName = "音乐文件夹";
-        radioMusic.Margin = new Padding(0, 4, 8, 0);
-        var choose = LauncherButtons.Create("浏览…", Pale, Highlight, "ChooseRadioMusic");
+        var choose = LauncherButtons.Create("选择文件夹", Pale, Highlight, "ChooseRadioMusic");
         choose.Margin = new Padding(0, 0, 7, 0);
-        choose.Click += delegate { BrowseFolder(radioMusic, true, "选择存放本地音乐的文件夹。"); };
+        choose.Click += delegate {
+            if (radioDraft == null || launching) return;
+            ApplySelectedRadioMusicFolder(ChooseFolder(radioDraft.MusicDirectory, true, "选择存放本地音乐的文件夹。"));
+        };
         var open = LauncherButtons.Create("打开文件夹", Pale, Highlight, "OpenRadioMusic");
         open.Click += delegate { OpenRadioMusicDirectory(); };
         var music = Grid(3);
-        music.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        music.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 94));
+        music.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 128));
         music.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 116));
-        music.Controls.Add(radioMusic, 0, 0);
-        music.Controls.Add(choose, 1, 0);
-        music.Controls.Add(open, 2, 0);
-        fields.Controls.Add(music, 0, 3);
+        music.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        music.Controls.Add(choose, 0, 0);
+        music.Controls.Add(open, 1, 0);
+        fields.Controls.Add(music, 0, 2);
 
         var actions = Grid(2);
         actions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
@@ -68,7 +68,7 @@ internal sealed partial class Launcher
         save.Margin = new Padding(0, 5, 0, 2);
         save.Click += delegate { SaveRadioSettings(); };
         actions.Controls.Add(save, 1, 0);
-        fields.Controls.Add(actions, 0, 4);
+        fields.Controls.Add(actions, 0, 3);
         fields.Enabled = false;
         content.Controls.Add(fields, 0, 2);
 
@@ -104,12 +104,9 @@ internal sealed partial class Launcher
                 || !String.Equals(radioStateDirectory, stateDirectory, StringComparison.OrdinalIgnoreCase))
             {
                 radioDraft = settings;
-                radioMusic.Text = settings.MusicDirectory;
                 radioName.Text = settings.StationName;
                 radioStateDirectory = stateDirectory;
             }
-            radioProfile.Text = "数据目录  " + stateDirectory;
-            tips.SetToolTip(radioProfile, stateDirectory);
             radioSavedEnabled = settings.Enabled;
             radioModSetting.Checked = radioSavedEnabled;
         }
@@ -117,10 +114,27 @@ internal sealed partial class Launcher
         {
             radioDraft = null;
             radioStateDirectory = null;
+            radioName.Clear();
+            radioSavedEnabled = false;
+            radioModSetting.Checked = false;
             radioStatus.Text = "无法读取电台设置。 " + error.Message;
-            tips.SetToolTip(radioStatus, error.Message);
         }
+        UpdateRadioMusicFolder();
         UpdateRadioActions();
+    }
+
+    private void ApplySelectedRadioMusicFolder(string selected)
+    {
+        if (selected == null) return;
+        radioDraft.MusicDirectory = selected;
+        UpdateRadioMusicFolder();
+    }
+
+    private void UpdateRadioMusicFolder()
+    {
+        string path = radioDraft == null ? "" : radioDraft.MusicDirectory;
+        radioSelectedMusicFolder.Text = String.IsNullOrEmpty(path) ? "未选择" : path;
+        tips.SetToolTip(radioSelectedMusicFolder, path);
     }
 
     private void UpdateRadioActions()
@@ -166,7 +180,6 @@ internal sealed partial class Launcher
         try
         {
             radioDraft.StationName = radioName.Text;
-            radioDraft.MusicDirectory = radioMusic.Text;
             radioDraft.Save();
             RefreshRadioContext(true);
             SetStatus("电台设置已保存。");
@@ -176,9 +189,10 @@ internal sealed partial class Launcher
 
     private void OpenRadioMusicDirectory()
     {
+        if (radioDraft == null || launching) return;
         try
         {
-            string folder = LauncherFiles.AbsoluteDirectory(radioMusic.Text);
+            string folder = LauncherFiles.AbsoluteDirectory(radioDraft.MusicDirectory);
             Directory.CreateDirectory(folder);
             OpenFolder(folder, "音乐文件夹不可用。");
         }

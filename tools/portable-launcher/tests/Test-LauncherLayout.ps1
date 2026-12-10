@@ -105,6 +105,83 @@ internal static class Probe
         typeof(Button).GetMethod("OnClick", Instance).Invoke(button, new object[] { EventArgs.Empty });
     }
 
+    private static void CheckMusicFolder(Form form, Label header, string path)
+    {
+        Check(header.Text == path, "Radio header does not identify the current song folder: " + header.Text);
+        Check(Field<ToolTip>(form, "tips").GetToolTip(header) == path, "Radio header must offer the full path.");
+        Check(!header.UseMnemonic, "Radio folder paths must display ampersands literally.");
+        Check(header.AutoEllipsis, "Long radio folder paths must be shortened to fit.");
+    }
+
+    private static void CheckRadioSettings(Form form, Control page)
+    {
+        var choose = ButtonOn(page, "ChooseRadioMusic");
+        var reload = ButtonOn(page, "ReloadRadio");
+        var save = ButtonOn(page, "SaveRadio");
+        var caption = Descendants(page).OfType<Label>().FirstOrDefault(item => item.Name == "RadioMusicFolderCaption");
+        var header = Descendants(page).OfType<Label>().FirstOrDefault(item => item.Name == "RadioSelectedMusicFolder");
+        Check(choose != null && choose.Text == "\u9009\u62e9\u6587\u4ef6\u5939", "Incorrect song folder button caption.");
+        Check(caption != null && caption.Text == "\u5f53\u524d\u6b4c\u66f2\u6587\u4ef6\u5939", "Missing current song folder caption.");
+        Check(header != null, "Missing current song folder in radio header.");
+        Check(reload != null && reload.Enabled, "Radio reload was disabled in the bundled edition.");
+        Check(Descendants(page).OfType<TextBox>().All(item => item.Name == "RadioStationName"),
+            "The music path should appear only in the top card.");
+        if (header == null || reload == null || !reload.Enabled) return;
+
+        var station = Descendants(page).First(item => item.Name == "RadioStationName");
+        var applySelection = launcher.GetMethod("ApplySelectedRadioMusicFolder", Instance);
+        string profile = Field<string>(form, "stateDirectory");
+        string settings = Path.Combine(profile, "our-radio.ini");
+        string savedStation = station.Text;
+        string savedFolder = Path.Combine(profile, "CustomRadio");
+        string savedSettings = File.Exists(settings) ? File.ReadAllText(settings) : null;
+        CheckMusicFolder(form, header, savedFolder);
+
+        // Bypass the modal shell picker and exercise its success and cancel callbacks.
+        string draftFolder = Path.Combine(profile, new string('m', 65) + " \u4e2d\u6587 & [draft]");
+        station.Text = "Unsaved layout test station";
+        applySelection.Invoke(form, new object[] { draftFolder });
+        CheckMusicFolder(form, header, draftFolder);
+        applySelection.Invoke(form, new object[] { null });
+        CheckMusicFolder(form, header, draftFolder);
+        Check((File.Exists(settings) ? File.ReadAllText(settings) : null) == savedSettings,
+            "Selecting a radio path saved it before the user clicked Save.");
+        Click(reload);
+        Check(station.Text == savedStation, "Radio reload did not restore the saved station.");
+        CheckMusicFolder(form, header, savedFolder);
+
+        if (save != null && save.Enabled)
+        {
+            applySelection.Invoke(form, new object[] { draftFolder });
+            Click(save);
+            Check(File.ReadAllLines(settings).Contains("music_dir=" + draftFolder), "The chosen radio folder was not saved.");
+            Click(reload);
+            CheckMusicFolder(form, header, draftFolder);
+            applySelection.Invoke(form, new object[] { savedFolder });
+            Click(save);
+        }
+
+        string anotherProfile = Path.Combine(profile, "second-profile");
+        Directory.CreateDirectory(anotherProfile);
+        string anotherSettings = Path.Combine(anotherProfile, "our-radio.ini");
+        string anotherFolder = Path.Combine(anotherProfile, "Songs");
+        File.WriteAllText(anotherSettings, "music_dir=" + anotherFolder + Environment.NewLine);
+        var stateField = launcher.GetField("stateDirectory", Instance);
+        var refresh = launcher.GetMethod("RefreshRadioContext", Instance);
+        stateField.SetValue(form, anotherProfile);
+        refresh.Invoke(form, new object[] { false });
+        CheckMusicFolder(form, header, anotherFolder);
+        using (File.Open(anotherSettings, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            Click(reload);
+            Check(!header.Text.Contains(anotherFolder) && String.IsNullOrEmpty(Field<ToolTip>(form, "tips").GetToolTip(header)),
+                "An unreadable profile left a stale song folder in the header.");
+        }
+        stateField.SetValue(form, profile);
+        refresh.Invoke(form, new object[] { false });
+        CheckMusicFolder(form, header, savedFolder);
+    }
+
     [STAThread]
     private static int Main(string[] args)
     {
@@ -174,22 +251,12 @@ internal static class Probe
 
                 Select(form, radio);
                 foreach (string id in RadioButtons) Fits(form, ButtonOn(pages[radio], id));
-                var reload = ButtonOn(pages[radio], "ReloadRadio");
-                if (reload != null && reload.Enabled)
-                {
-                    var station = Descendants(pages[radio]).First(item => item.Name == "RadioStationName");
-                    string saved = station.Text;
-                    station.Text = "Unsaved layout test station";
-                    Click(reload);
-                    Check(station.Text == saved, "Radio reload did not restore saved settings.");
-                }
-                else
-                    Check(false, "Radio reload was disabled in the bundled edition.");
+                CheckRadioSettings(form, pages[radio]);
                 Capture(form, output, enlarged ? "radio-settings-125pct" : "radio-settings");
             }
         }
         foreach (string failure in Failures) Console.Error.WriteLine(failure);
-        Console.WriteLine(Failures.Count == 0 ? "PASS both window sizes, unique mod switches, persistence and radio reload" :
+        Console.WriteLine(Failures.Count == 0 ? "PASS both window sizes, unique mod switches, persistence and current radio folder" :
             "FAIL " + Failures.Count + " layout or persistence checks");
         return Failures.Count == 0 ? 0 : 1;
     }

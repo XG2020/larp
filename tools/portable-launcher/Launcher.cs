@@ -35,13 +35,15 @@ internal sealed partial class Launcher : NavyWindow
     private static readonly int[] ShaderHeapSizes = { 0, 1024, 2048 };
     private const int ExtensionsPage = 3;
     private const int RadioPage = 4;
-    private static readonly string[] Titles = { "启动游戏", "启动器设置", "使用说明", "模组管理", "电台设置" };
+    private const int SavesPage = 5;
+    private static readonly string[] Titles = { "启动游戏", "启动器设置", "使用说明", "模组管理", "电台设置", "存档管理" };
     private static readonly string[] Subtitles = {
         "选择游戏目录、着色器堆和主机模式。",
         "管理存档与配置所在的目录、开场动画和窗口行为。",
         "启动器各项设置及游戏内快捷键。",
         "管理内置组件，以及通过 LARP 模组目录加载的扩展。",
-        "选择本地曲库和游戏内显示的电台名称。"
+        "选择本地曲库和游戏内显示的电台名称。",
+        "查看此数据目录中的游戏存档，并导出或恢复完整备份。"
     };
 
     private readonly string launcherHome;
@@ -133,7 +135,7 @@ internal sealed partial class Launcher : NavyWindow
         frame.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         Controls.Add(frame);
 
-        var menu = Grid(1, 46, 24, 24, 44, 44, 44, 44, 44);
+        var menu = Grid(1, 46, 24, 24, 44, 44, 44, 44, 44, 44);
         menu.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         menu.RowStyles.Add(new RowStyle(SizeType.Absolute, 37));
         menu.Padding = new Padding(16, 25, 16, 18);
@@ -144,8 +146,8 @@ internal sealed partial class Launcher : NavyWindow
         var version = LabelText(LauncherBranding.Version, 10);
         version.ForeColor = NavText;
         menu.Controls.Add(version, 0, 1);
-        string[] nav = { "启动", "设置", "使用说明", "模组管理", "电台设置" };
-        int[] navOrder = { 0, 1, ExtensionsPage, RadioPage, 2 };
+        string[] nav = { "启动", "设置", "使用说明", "模组管理", "电台设置", "存档管理" };
+        int[] navOrder = { 0, 1, SavesPage, ExtensionsPage, RadioPage, 2 };
         for (int index = 0; index < nav.Length; index++)
         {
             int page = navOrder[index];
@@ -178,6 +180,7 @@ internal sealed partial class Launcher : NavyWindow
         pages[2] = HostPage(BuildHelp());
         pages[ExtensionsPage] = HostPage(BuildExtensions());
         pages[RadioPage] = HostPage(BuildRadioSettings());
+        pages[SavesPage] = HostPage(BuildSaveManagement());
         foreach (Panel panel in pages) stage.Controls.Add(panel);
         main.Controls.Add(stage, 0, 2);
 
@@ -361,8 +364,9 @@ internal sealed partial class Launcher : NavyWindow
         behavior.Controls.Add(closeRow, 0, 1);
         content.Controls.Add(behavior, 0, 4);
 
-        var saveRow = Grid(3);
+        var saveRow = Grid(4);
         saveRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 164));
+        saveRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 126));
         saveRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         saveRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 132));
         Button advanced = LauncherButtons.Create("高级启动设置…", Pale, Highlight);
@@ -371,9 +375,13 @@ internal sealed partial class Launcher : NavyWindow
             catch (Exception error) { ShowError("无法打开高级启动设置", error.Message); }
         };
         saveRow.Controls.Add(advanced, 0, 0);
+        Button cache = LauncherButtons.Create("缓存管理…", Pale, Highlight, "ManageCaches");
+        cache.Margin = new Padding(8, 0, 0, 0);
+        cache.Click += delegate { ShowCacheManagement(); };
+        saveRow.Controls.Add(cache, 1, 0);
         Button save = LauncherButtons.Create("保存设置", Highlight, Color.White);
         save.Click += delegate { SaveSettings(); };
-        saveRow.Controls.Add(save, 2, 0);
+        saveRow.Controls.Add(save, 3, 0);
         content.Controls.Add(saveRow, 0, 6);
         return content;
     }
@@ -509,7 +517,7 @@ internal sealed partial class Launcher : NavyWindow
         return row;
     }
 
-    private void SelectPage(int page)
+    private async void SelectPage(int page)
     {
         activePage = page;
         for (int index = 0; index < pages.Length; index++)
@@ -521,9 +529,10 @@ internal sealed partial class Launcher : NavyWindow
         pages[page].BringToFront();
         pageTitle.Text = Titles[page];
         pageSubtitle.Text = Subtitles[page];
-        AcceptButton = page == 0 && !launching ? seriesS : null;
+        UpdateGameLaunchButtons();
         if (page == ExtensionsPage) RefreshExtensions();
         if (page == ExtensionsPage || page == RadioPage) RefreshRadioContext(false);
+        if (page == SavesPage) await RefreshSaveManagement();
     }
 
     private string ResolveStateDirectory(string value)
@@ -558,25 +567,27 @@ internal sealed partial class Launcher : NavyWindow
 
     private void BrowseFolder(TextBox target, bool allowNew, string description)
     {
-        string value = target.Text.Trim();
+        string selected = ChooseFolder(target.Text.Trim(), allowNew, description);
+        if (selected != null) target.Text = selected;
+    }
+
+    private string ChooseFolder(string current, bool allowNew, string description)
+    {
         string selected;
-        if (NativeFolderPicker.TryShow(this, description, value, out selected))
-        {
-            if (selected != null) target.Text = selected;
-            return;
-        }
+        if (NativeFolderPicker.TryShow(this, description, current, out selected)) return selected;
 
         using (var chooser = new FolderBrowserDialog {
             Description = description, ShowNewFolderButton = allowNew
         })
         {
-            if (Directory.Exists(value)) chooser.SelectedPath = value;
-            if (chooser.ShowDialog(this) == DialogResult.OK) target.Text = chooser.SelectedPath;
+            if (Directory.Exists(current)) chooser.SelectedPath = current;
+            return chooser.ShowDialog(this) == DialogResult.OK ? chooser.SelectedPath : null;
         }
     }
 
     private void SaveSettings()
     {
+        if (dataOperationBusy) { SetStatus("请等待存档或缓存操作完成。"); return; }
         string oldData = preferences.DataDirectory;
         string oldGame = preferences.GameDirectory;
         bool oldIntro = preferences.PlayIntro;
@@ -666,7 +677,7 @@ internal sealed partial class Launcher : NavyWindow
 
     private async Task LaunchAsync(bool useSeriesS)
     {
-        if (launching) return;
+        if (launching || dataOperationBusy) return;
         if (!IsGameDirectory(gameFolder.Text))
         {
             ShowError("请选择有效的游戏目录", "目录中应包含 " + GameExecutable + "。");
@@ -681,8 +692,10 @@ internal sealed partial class Launcher : NavyWindow
         int heapMiB = ShaderHeapSizes[shaderHeapDropdown.SelectedIndex];
         SetLaunching(true);
         SetStatus("正在准备 " + mode + "…");
+        FileStream profileLease = null;
         try
         {
+            profileLease = new LauncherProfileData(state).LockForLaunch();
             LauncherLaunchOptions options = String.Equals(optionsDirectory, state, StringComparison.OrdinalIgnoreCase)
                 ? SelectedLaunchOptions() : LauncherLaunchOptions.Read(state);
             options.Validate();
@@ -766,6 +779,7 @@ internal sealed partial class Launcher : NavyWindow
         }
         finally
         {
+            if (profileLease != null) profileLease.Dispose();
             if (!IsDisposed) SetLaunching(false);
         }
     }
@@ -776,9 +790,8 @@ internal sealed partial class Launcher : NavyWindow
         shaderHeapDropdown.Enabled = !value;
         UpdateExtensionActions();
         UpdateRadioActions();
-        seriesS.Enabled = !value;
-        seriesX.Enabled = !value;
-        AcceptButton = activePage == 0 && !value ? seriesS : null;
+        UpdateSaveActions();
+        UpdateGameLaunchButtons();
     }
 
     private void SetStatus(string message)
@@ -837,6 +850,13 @@ internal sealed partial class Launcher : NavyWindow
 
     protected override void OnFormClosing(FormClosingEventArgs args)
     {
+        if (dataOperationBusy && args.CloseReason == CloseReason.UserClosing)
+        {
+            args.Cancel = true;
+            explicitExit = false;
+            SetStatus("请等待存档或缓存操作完成。");
+            return;
+        }
         if (!explicitExit && args.CloseReason == CloseReason.UserClosing)
         {
             CloseAction choice = preferences.CloseWindow;
