@@ -419,6 +419,32 @@ fn window_mapped_for(size: u64) -> Option<(ID3D12Resource, *mut u8)> {
     made
 }
 
+/// Registers a carded copy before it can be found by another thread.
+fn note_carded_in<T>(carded: &Mutex<Vec<std::sync::Weak<T>>>, shadow: &Arc<T>) {
+    let mut carded = carded.lock().unwrap_or_else(|e| e.into_inner());
+    carded.retain(|weak| weak.strong_count() > 0);
+    carded.push(Arc::downgrade(shadow));
+}
+
+fn card_dirty_from<T>(
+    carded: &Mutex<Vec<std::sync::Weak<T>>>,
+    mut take_dirty: impl FnMut(&T) -> Vec<(usize, usize)>,
+) -> Vec<(Arc<T>, Vec<(usize, usize)>)> {
+    let mut out = Vec::new();
+    let mut carded = carded.lock().unwrap_or_else(|e| e.into_inner());
+    carded.retain(|weak| {
+        let Some(shadow) = weak.upgrade() else {
+            return false;
+        };
+        let ranges = take_dirty(&shadow);
+        if !ranges.is_empty() {
+            out.push((shadow, joined(ranges)));
+        }
+        true
+    });
+    out
+}
+
 /// The copies in the card's memory whose CPU side changed since they were
 /// last asked: each with the changed offsets, in order and joined where
 /// they touch. The ranges are taken: the caller copies them to the card's
@@ -431,14 +457,9 @@ fn window_mapped_for(size: u64) -> Option<(ID3D12Resource, *mut u8)> {
 /// ([`Shadow::card_merge_relay`]). Notes of sends that every fetch still to
 /// be merged came after are dropped.
 pub(crate) fn card_dirty(sent_as: u64) -> Vec<(Arc<Shadow>, Vec<(usize, usize)>)> {
-    let mut out = Vec::new();
-    let mut carded = CARDED.lock().unwrap_or_else(|e| e.into_inner());
     let fetched = RELAY_FETCHED.load(Ordering::Acquire);
-    carded.retain(|weak| {
-        let Some(shadow) = weak.upgrade() else {
-            return false;
-        };
-        let ranges = shadow
+    card_dirty_from(&CARDED, |shadow| {
+        shadow
             .card
             .as_ref()
             .map(|c| {
@@ -449,13 +470,8 @@ pub(crate) fn card_dirty(sent_as: u64) -> Vec<(Arc<Shadow>, Vec<(usize, usize)>)
                 sent.extend(ranges.iter().map(|&(a, b)| (a, b, sent_as)));
                 ranges
             })
-            .unwrap_or_default();
-        if !ranges.is_empty() {
-            out.push((shadow, joined(ranges)));
-        }
-        true
-    });
-    out
+            .unwrap_or_default()
+    })
 }
 
 /// Ranges in order, those that overlap or touch as one.
@@ -4519,6 +4535,12 @@ fn lookup(address: u64, len: u64, end: u64) -> Option<Arc<Shadow>> {
             },
             Plan::Mirrored => Arc::new(mirrored(key.0, bytes)?),
         };
+        // A dirty sweep must be able to find a copy as soon as another
+        // thread can find it in the buffer table. Register it before taking
+        // the table lock. Copies that lose the race leave only a weak reference.
+        if copy.card.is_some() {
+            note_carded_in(&CARDED, &copy);
+        }
         // Whether no upload memory could be made for its first upload: it
         // is stored without one.
         let mut no_memory = false;
@@ -4589,9 +4611,6 @@ fn lookup(address: u64, len: u64, end: u64) -> Option<Arc<Shadow>> {
             }
             if let Some(old) = old {
                 crate::host::retire(old);
-            }
-            if copy.card.is_some() {
-                CARDED.lock().unwrap_or_else(|e| e.into_inner()).push(Arc::downgrade(&copy));
             }
             note_small(&copy);
             return Some(copy);
@@ -5179,5 +5198,41 @@ mod grid_start_tests {
     #[test]
     fn no_element_no_grid() {
         assert_eq!(grid_start(100, 0, LEAD), None);
+    }
+}
+
+#[cfg(test)]
+mod carded_tests {
+    use super::{Arc, Mutex, card_dirty_from, note_carded_in};
+
+    #[derive(Default)]
+    struct TestCard(Mutex<Vec<(usize, usize)>>);
+
+    #[test]
+    fn registered_carded_copy_can_send_its_dirty_ranges_as_soon_as_visible() {
+        let carded = Mutex::new(Vec::new());
+        let loser = Arc::new(TestCard::default());
+        note_carded_in(&carded, &loser);
+        drop(loser);
+
+        let copy = Arc::new(TestCard::default());
+        note_carded_in(&carded, &copy);
+        assert_eq!(carded.lock().unwrap().len(), 1);
+
+        // On another thread seeing the copy, its first dirty ranges can be
+        // taken by the same sweep even while the creating thread still holds it.
+        let sent = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                copy.0.lock().unwrap().extend([(64, 128), (0, 64), (256, 512)]);
+                card_dirty_from(&carded, |shadow| std::mem::take(&mut *shadow.0.lock().unwrap()))
+            }).join().unwrap()
+        });
+        assert_eq!(sent.len(), 1);
+        assert!(Arc::ptr_eq(&sent[0].0, &copy));
+        assert_eq!(sent[0].1, vec![(0, 128), (256, 512)]);
+        drop(sent);
+        drop(copy);
+        assert!(card_dirty_from(&carded, |_| unreachable!()).is_empty());
+        assert!(carded.lock().unwrap().is_empty());
     }
 }
