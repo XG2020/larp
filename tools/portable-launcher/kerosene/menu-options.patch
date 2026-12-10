@@ -10,6 +10,30 @@ diff --git a/src/core.h b/src/core.h
      float textNudge = 0.0f;
      bool experimental = true;   // allow features built on unverified natives
      bool cleanMode = false;     // clean recording: hide all Kerosene drawing and notifications
+diff --git a/src/main.cpp b/src/main.cpp
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -69,7 +69,7 @@ void uiMain() {
+     locations::load();
+     buildMenus();
+
+-    // One log line for the start (the notification says the same, so it isn't logged a second time).
++    // Record versions in the log and keep the on-screen controls concise.
+     const uint32_t ver = getGameVersion();
+     const std::string key = ui::keyName(ui::hotkey(ui::Hotkey::Menu));
+     util::log("v%s ready (game %u, ViceHook %06X, %s): %s opens the menu", KEROSENE_VERSION_STRING, ver, getHookVersion(),
+@@ -76,8 +76,10 @@ void uiMain() {
+               ui::layerName(), key.c_str());
+     if (ver != KEROSENE_GAME_BUILD)
+         util::toast("Kerosene v%s: untested game build %u (made for " KEROSENE_GAME_BUILD_STR ")", KEROSENE_VERSION_STRING, ver);
++    else if (i18n::language() == "zh-CN")
++        util::toast("修改器注入成功  键盘 %s/手柄 RB + 十字键左", key.c_str());
+     else
+-        util::toast("Kerosene v%s ready: %s opens the menu (pad: RB + d-pad left)", KEROSENE_VERSION_STRING, key.c_str());
++        util::toast("Trainer ready: %s / RB + D-pad Left", key.c_str());
+
+     bool recovered = false;
+     double last = util::now();
 diff --git a/src/settings.cpp b/src/settings.cpp
 --- a/src/settings.cpp
 +++ b/src/settings.cpp
