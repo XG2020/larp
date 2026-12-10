@@ -84,7 +84,7 @@ impl Opt {
                 When::Start("no hook of the condition of the settings manager's update")
             }
             When::Reset if matches!(self.def.target, Target::Upscaler | Target::UpscalerScale) && !larp_gpu::dlss::live() => {
-                When::Start("neither DLSS nor FSR is there, or no hook of the title's frame reset")
+                When::Start("no external upscaler or title frame-reset support")
             }
             w => w,
         }
@@ -279,7 +279,7 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             "1" => Some(1.0),
             "2" => Some(2.0),
             "3" => Some(3.0),
-            "4" if s.target == Target::FrameGenerator => Some(4.0),
+            "4" => Some(4.0),
             t => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value),
         },
         // A strength from 0 to 1, or off.

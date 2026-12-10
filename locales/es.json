@@ -503,9 +503,9 @@
         "setting.tree_quality.label": "Calidad de árboles",
         "setting.tree_tessellation_enabled.about": "Teselado de los árboles.",
         "setting.tree_tessellation_enabled.label": "Teselado de árboles",
-        "setting.upscaler.about": "Qué escala la imagen: NVIDIA DLSS o AMD FSR (FSR 4 en las tarjetas AMD que lo tienen, si no FSR 3.1), en lugar del propio del juego, que renderiza a dos tercios de la salida (no).",
+        "setting.upscaler.about": "Qué escala la imagen: NVIDIA DLSS o AMD FSR (FSR 4 en las tarjetas AMD que lo tienen, si no FSR 3.1), en lugar del propio del juego, que renderiza a dos tercios de la salida (no). Intel XeSS-SR requiere su biblioteca de ejecución y una GPU D3D12 con Shader Model 6.4.",
         "setting.upscaler.label": "Escalador",
-        "setting.upscaler_mode.about": "Tamaño de render con DLSS o FSR, cada lado como parte del de salida: calidad 0,667, equilibrado 0,58, rendimiento 0,5, rendimiento ultra 0,333, al múltiplo de 16 píxeles más cercano.",
+        "setting.upscaler_mode.about": "Tamaño de render con DLSS o FSR, cada lado como parte del de salida: calidad 0,667, equilibrado 0,58, rendimiento 0,5, rendimiento ultra 0,333, al múltiplo de 16 píxeles más cercano. Con XeSS, el SDK de Intel determina la resolución de entrada del modo elegido.",
         "setting.upscaler_mode.label": "Modo del escalador",
         "setting.upscaler_sharpening.about": "Nitidez de la imagen escalada: la propia de FSR con FSR, NVIDIA Image Scaling con DLSS, ninguna con el escalador del juego. La nitidez del juego nunca se usa con un escalador.",
         "setting.upscaler_sharpening.label": "Nitidez del escalador",
@@ -547,6 +547,7 @@
         "status.exposure_active": "Activa: {0} EV ({1}x de brillo lineal).",
         "status.fg_ditto_active": "DittoSR genera {0} por cada frame ({1}×).",
         "status.fg_dlss_active": "DLSS genera {0} por fotograma ({1}x).",
+        "status.fg_dlss_xess_exclusive": "La generación de fotogramas DLSS está inactiva mientras se usa la superresolución XeSS.",
         "status.fg_fsr_active": "FSR genera {0} por fotograma ({1}x), con {2}.",
         "status.fg_most": "Su máximo es {0}x.",
         "status.fg_mvfg_active": "MVFG genera {0} por cada frame ({1}×).",
@@ -568,6 +569,7 @@
         "status.taken_next_start": "Se aplica en el próximo inicio.",
         "status.texture_drop_inactive": "sin efecto: la elección de banda del juego no es la de la capa en esta versión",
         "status.upscaler_missing": "{0} no está: {1}.",
-        "status.waits_frame_reset": "Espera al reinicio de fotograma del juego."
+        "status.waits_frame_reset": "Espera al reinicio de fotograma del juego.",
+        "status.xess_answers": "XeSS-SR seleccionado."
     }
 }

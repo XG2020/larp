@@ -505,9 +505,9 @@
         "setting.tree_quality.label": "Baumqualität",
         "setting.tree_tessellation_enabled.about": "Tessellation von Bäumen.",
         "setting.tree_tessellation_enabled.label": "Baum-Tessellation",
-        "setting.upscaler.about": "Bild-Upscaling: NVIDIA DLSS oder AMD FSR (FSR 4 wo verfügbar, sonst FSR 3.1) statt des eigenen Upscalers (aus).",
+        "setting.upscaler.about": "Bild-Upscaling: NVIDIA DLSS oder AMD FSR (FSR 4 wo verfügbar, sonst FSR 3.1) statt des eigenen Upscalers (aus). Intel XeSS-SR benötigt die XeSS-Laufzeit und eine D3D12-GPU mit Shader Model 6.4.",
         "setting.upscaler.label": "Upscaler",
-        "setting.upscaler_mode.about": "Rendergröße bei DLSS/FSR relativ zur Ausgabe: Qualität 0,667, Ausgewogen 0,58, Leistung 0,5, Ultra-Leistung 0,333.",
+        "setting.upscaler_mode.about": "Rendergröße bei DLSS/FSR relativ zur Ausgabe: Qualität 0,667, Ausgewogen 0,58, Leistung 0,5, Ultra-Leistung 0,333. Für XeSS bestimmt das Intel-SDK die Eingangsauflösung des gewählten Modus.",
         "setting.upscaler_mode.label": "Upscaler-Modus",
         "setting.upscaler_sharpening.about": "Schärfung des hochskalierten Bildes: FSR-eigenes RCAS, NVIDIA Image Scaling bei DLSS, keine beim Titel-Upscaler.",
         "setting.upscaler_sharpening.label": "Upscaler-Schärfung",
@@ -549,6 +549,7 @@
         "status.exposure_active": "Aktiv: {0} EV ({1}x lineare Helligkeit).",
         "status.fg_ditto_active": "DittoSR erzeugt {0} pro Frame ({1}x).",
         "status.fg_dlss_active": "DLSS erzeugt {0} pro Frame ({1}x).",
+        "status.fg_dlss_xess_exclusive": "Die DLSS-Framegenerierung ist inaktiv, solange XeSS-Super-Resolution ausgewählt ist.",
         "status.fg_fsr_active": "FSR erzeugt {0} pro Frame ({1}x), über {2}.",
         "status.fg_most": "Maximum ist {0}x.",
         "status.fg_mvfg_active": "MVFG erzeugt {0} pro Frame ({1}x).",
@@ -570,6 +571,7 @@
         "status.taken_next_start": "Wird beim nächsten Start übernommen.",
         "status.texture_drop_inactive": "nicht aktiv: Stufenwahl des Titels in diesem Build nicht ersetzt",
         "status.upscaler_missing": "{0} nicht verfügbar: {1}.",
-        "status.waits_frame_reset": "Wartet auf Frame-Reset des Titels."
+        "status.waits_frame_reset": "Wartet auf Frame-Reset des Titels.",
+        "status.xess_answers": "XeSS-SR ausgewählt."
     }
 }

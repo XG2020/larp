@@ -193,6 +193,22 @@ const NO_UPSCALER: &str =
 
 const NO_CAMERA_HOOK: &str = "no hook for this build (the title's viewport records): no camera";
 
+fn blocks_generator(upscaler: u32, generator: Generator) -> bool {
+    upscaler == crate::dlss::XESS && generator == Generator::Dlss
+}
+
+#[test]
+fn xess_blocks_only_the_dlss_generator() {
+    use crate::dlss::{DLSS, FSR, OWN, XESS};
+    for upscaler in [DLSS, FSR, OWN] {
+        assert!(!blocks_generator(upscaler, Generator::Dlss));
+    }
+    assert!(blocks_generator(XESS, Generator::Dlss));
+    for generator in [Generator::Fsr, Generator::Mvfg, Generator::Ditto] {
+        assert!(!blocks_generator(XESS, generator));
+    }
+}
+
 /// `generator` can generate in this run.
 fn can(generator: Generator) -> bool {
     GAVE_UP[generator.index()].get().is_none() && matches!(OFFERED[generator.index()].get(), Some(Ok(_)))
@@ -201,6 +217,9 @@ fn can(generator: Generator) -> bool {
 /// The most frames `generator` can generate to one of the title's, or why
 /// it cannot in this run.
 fn offered_by(generator: Generator) -> Result<u32, String> {
+    if blocks_generator(crate::dlss::upscaler(), generator) {
+        return Err(larp_core::i18n::text("status.fg_dlss_xess_exclusive").to_owned());
+    }
     if let Some(why) = GAVE_UP[generator.index()].get() {
         return Err(format!("given up for the rest of the run: {why}"));
     }
@@ -268,6 +287,9 @@ pub fn status() -> String {
     let asked = asked();
     if asked == 0 {
         return String::new();
+    }
+    if crate::slfg::live() && blocks_generator(crate::dlss::upscaler(), Generator::Dlss) {
+        return larp_core::i18n::text("status.fg_dlss_xess_exclusive").to_owned();
     }
     if let Some(said) = crate::slfg::status() {
         return said;
@@ -874,7 +896,7 @@ fn input_copies(depth: &ID3D12Resource, vectors: &ID3D12Resource) -> Option<Arc<
 /// dispatch stands, and its camera is read.
 pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
     // Streamline's frame generation (`crate::slfg`) tags the same copies.
-    if generated_each() == 0 && !(crate::slfg::live() && asked() != 0) {
+    if generated_each() == 0 && !(crate::slfg::live() && asked_count() != 0) {
         return;
     }
     let _zone = larp_tracy::zone!("frame generation: copy the frame's inputs");
@@ -2434,7 +2456,7 @@ pub(crate) fn report(frames: f64) {
 /// five), for Streamline's frame generation (`crate::slfg`), which says
 /// itself what the card gives.
 pub(crate) fn asked_count() -> u32 {
-    asked()
+    if blocks_generator(crate::dlss::upscaler(), Generator::Dlss) { 0 } else { asked() }
 }
 
 /// A frame's inputs for Streamline's frame generation: the copies of its

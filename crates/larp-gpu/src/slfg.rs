@@ -49,6 +49,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::*};
 use std::sync::{Mutex, OnceLock};
 
+use windows::Win32::Foundation::LUID;
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::*;
 use windows::core::Interface;
@@ -141,8 +142,8 @@ struct Functions {
 }
 
 static FUNCTIONS: OnceLock<Functions> = OnceLock::new();
-/// slInit said DLSS-G and Reflex are supported on this adapter.
-static SUPPORTED: AtomicBool = AtomicBool::new(false);
+/// slInit completed before the host made its device.
+static INITIALIZED: AtomicBool = AtomicBool::new(false);
 /// The device was handed over and the functions found.
 static FG_READY: AtomicBool = AtomicBool::new(false);
 static REFLEX_READY: AtomicBool = AtomicBool::new(false);
@@ -309,18 +310,25 @@ fn load_and_init() -> Result<(), String> {
     if code != 0 {
         return Err(format!("slInit failed: {} ({code})", abi::result_name(code)));
     }
-    let adapter = default_adapter();
-    let luid = adapter.as_ref().map(|a| a.1);
+    INITIALIZED.store(true, Release);
+    tracing::info!(library = %path.display(), "Streamline initialized before device creation (no downloads)");
+    Ok(())
+}
+
+fn check_feature_support(query: abi::SlIsFeatureSupported, feature: u32, luid: &LUID) -> i32 {
+    let info = abi::AdapterInfo {
+        base: abi::BaseStructure::new(abi::ADAPTER_INFO, 1),
+        device_luid: std::ptr::from_ref(luid).cast(),
+        device_luid_size: size_of_val(luid) as u32,
+        vk_physical_device: std::ptr::null_mut(),
+    };
+    // SAFETY: the adapter description and LUID both live through the call.
+    unsafe { query(feature, &info) }
+}
+
+fn device_features_supported(sl: &Sl, luid: &LUID) -> bool {
     let supported = |feature: u32, name: &str| -> bool {
-        let Some(luid) = luid else { return false };
-        let info = abi::AdapterInfo {
-            base: abi::BaseStructure::new(abi::ADAPTER_INFO, 1),
-            device_luid: std::ptr::from_ref(&luid).cast(),
-            device_luid_size: size_of_val(&luid) as u32,
-            vk_physical_device: std::ptr::null_mut(),
-        };
-        // SAFETY: an adapter description that lives through the call.
-        let code = unsafe { (sl.is_feature_supported)(feature, &info) };
+        let code = check_feature_support(sl.is_feature_supported, feature, luid);
         let needs = requirements(sl, feature);
         if code == abi::RESULT_OK {
             tracing::info!(requirements = needs, "Streamline: {name} is supported on this GPU");
@@ -333,17 +341,12 @@ fn load_and_init() -> Result<(), String> {
     let framegen = supported(abi::FEATURE_DLSS_G, "DLSS Frame Generation");
     let reflex = supported(abi::FEATURE_REFLEX, "Reflex");
     tracing::info!(
-        library = %path.display(),
-        adapter = adapter.as_ref().map_or("?", |a| a.0.as_str()),
+        adapter_luid = format_args!("{:08x}:{:08x}", luid.HighPart, luid.LowPart),
         framegen,
         reflex,
-        "Streamline loaded (manual hooking, no downloads)"
+        "Streamline: selected D3D12 device support"
     );
-    if !(framegen && reflex) {
-        return Err("DLSS Frame Generation or Reflex is not supported on this adapter (see above)".into());
-    }
-    SUPPORTED.store(true, Release);
-    Ok(())
+    framegen && reflex
 }
 
 fn requirements(sl: &Sl, feature: u32) -> String {
@@ -363,17 +366,6 @@ fn requirements(sl: &Sl, feature: u32) -> String {
         if r.flags & abi::REQUIRES_HARDWARE_SCHEDULING != 0 { ", hardware GPU scheduling" } else { "" },
         if r.flags & abi::REQUIRES_VSYNC_OFF != 0 { ", v-sync off" } else { "" },
     )
-}
-
-fn default_adapter() -> Option<(String, windows::Win32::Foundation::LUID)> {
-    // SAFETY: plain factory and adapter queries.
-    unsafe {
-        let factory: IDXGIFactory1 = CreateDXGIFactory1().ok()?;
-        let adapter = factory.EnumAdapters1(0).ok()?;
-        let desc = adapter.GetDesc1().ok()?;
-        let len = desc.Description.iter().position(|&c| c == 0).unwrap_or(desc.Description.len());
-        Some((String::from_utf16_lossy(&desc.Description[..len]), desc.AdapterLuid))
-    }
 }
 
 unsafe extern "C" fn log_message(kind: u32, message: *const c_char) {
@@ -506,10 +498,17 @@ fn log_version(sl: &Sl, feature: u32, name: &str) {
 /// made on the proxy, [`swap_chain_factory`]); `None`: the host makes its
 /// queue as before.
 pub(crate) fn device_made(device: &ID3D12Device) -> Option<ID3D12CommandQueue> {
-    if !SUPPORTED.load(Acquire) {
+    if !INITIALIZED.load(Acquire) {
         return None;
     }
     let sl = SL.get()?;
+    // The host's high-performance adapter can differ from DXGI adapter zero.
+    // SAFETY: the host has already created the D3D12 device.
+    let luid = unsafe { device.GetAdapterLuid() };
+    if !device_features_supported(sl, &luid) {
+        let _ = WHY_NOT.set("DLSS Frame Generation or Reflex is not supported on the selected D3D12 device".into());
+        return None;
+    }
     // SAFETY: the native device.
     let code = unsafe { (sl.set_d3d_device)(device.as_raw()) };
     if code != 0 {
@@ -756,6 +755,7 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
         }
         None => {
             if state.on {
+                tracing::debug!(frame, wanted, "Streamline: no upscaler inputs for this present");
                 // No upscaling this frame (a menu, a load): what was tagged
                 // may no longer hold what it did.
                 let tags = [abi::BUFFER_DEPTH, abi::BUFFER_MOTION_VECTORS]
@@ -895,6 +895,9 @@ pub(crate) fn after_present() {
     }
     FG_PER.store(state.num_frames_actually_presented.max(1), Relaxed);
     SHOWN.fetch_add(u64::from(state.num_frames_actually_presented), Relaxed);
+    if state.status == 0 && state.num_frames_actually_presented > 1 {
+        once!(info, shown = state.num_frames_actually_presented, "Streamline: SDK reported generated frames presented");
+    }
     let before = FG_STATUS.swap(state.status, Relaxed);
     if state.status != before {
         tracing::warn!(
@@ -971,4 +974,28 @@ pub(crate) fn line(frames: f64) {
         SHOWN.swap(0, Relaxed),
         FG_STATUS.load(Relaxed),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn support_query_passes_the_selected_d3d12_luid() {
+        unsafe extern "C" fn query(feature: u32, adapter: *const abi::AdapterInfo) -> i32 {
+            // SAFETY: check_feature_support supplies valid data for this call.
+            let adapter = unsafe { &*adapter };
+            if feature != abi::FEATURE_DLSS_G || adapter.device_luid_size != size_of::<LUID>() as u32
+                || !adapter.vk_physical_device.is_null()
+            {
+                return 1;
+            }
+            // SAFETY: check_feature_support points at a live LUID.
+            let luid = unsafe { &*adapter.device_luid.cast::<LUID>() };
+            i32::from(luid.LowPart != 0x1357_2468 || luid.HighPart != -42)
+        }
+
+        let selected = LUID { LowPart: 0x1357_2468, HighPart: -42 };
+        assert_eq!(check_feature_support(query, abi::FEATURE_DLSS_G, &selected), abi::RESULT_OK);
+    }
 }

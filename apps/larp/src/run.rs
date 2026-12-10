@@ -421,6 +421,7 @@ fn dlss(hash: &str, image: &larp_loader::LoadedImage) -> Result<()> {
         (dlss::DLSS, "DLSS", dlss::prepare()),
         (dlss::FSR, "FSR", larp_hle::fsr::prepare(amd)),
         (dlss::DITTO, "DittoSR", larp_hle::fsr::prepare(ditto)),
+        (dlss::XESS, "XeSS-SR", larp_hle::xess::prepare()),
     ] {
         match prepared {
             Ok(line) => {
@@ -434,7 +435,7 @@ fn dlss(hash: &str, image: &larp_loader::LoadedImage) -> Result<()> {
         }
     }
     if !ready {
-        not_used("neither DLSS, FSR nor DittoSR is there");
+        not_used("no external upscaler is available");
         return Ok(());
     }
     // The imports first: only the FidelityFX path calls them, and it is not

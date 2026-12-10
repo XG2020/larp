@@ -501,9 +501,9 @@
         "setting.tree_quality.label": "Jakość drzew",
         "setting.tree_tessellation_enabled.about": "Teselacja drzew.",
         "setting.tree_tessellation_enabled.label": "Teselacja drzew",
-        "setting.upscaler.about": "Skalowanie obrazu: NVIDIA DLSS lub AMD FSR (FSR 4 jeśli wspierany, inaczej FSR 3.1) zamiast skalera gry.",
+        "setting.upscaler.about": "Skalowanie obrazu: NVIDIA DLSS lub AMD FSR (FSR 4 jeśli wspierany, inaczej FSR 3.1) zamiast skalera gry. Intel XeSS-SR wymaga biblioteki wykonawczej XeSS i karty D3D12 z obsługą Shader Model 6.4.",
         "setting.upscaler.label": "Skaler obrazu",
-        "setting.upscaler_mode.about": "Skala renderowania przy DLSS/FSR: jakość 0,667, zrównoważony 0,58, wydajność 0,5, ultra wydajność 0,333.",
+        "setting.upscaler_mode.about": "Skala renderowania przy DLSS/FSR: jakość 0,667, zrównoważony 0,58, wydajność 0,5, ultra wydajność 0,333. W przypadku XeSS rozdzielczość wejściową dla wybranego trybu określa SDK firmy Intel.",
         "setting.upscaler_mode.label": "Tryb skalera",
         "setting.upscaler_sharpening.about": "Wyostrzanie obrazu po skalowaniu: RCAS dla FSR, NVIDIA Image Scaling dla DLSS, brak dla skalera gry.",
         "setting.upscaler_sharpening.label": "Wyostrzanie skalera",
@@ -545,6 +545,7 @@
         "status.exposure_active": "Aktywne: {0} EV ({1}x jasność liniowa).",
         "status.fg_ditto_active": "DittoSR generuje {0} na klatkę ({1}x).",
         "status.fg_dlss_active": "DLSS generuje {0} na klatkę ({1}x).",
+        "status.fg_dlss_xess_exclusive": "Generowanie klatek DLSS jest nieaktywne, gdy wybrano skalowanie XeSS.",
         "status.fg_fsr_active": "FSR generuje {0} na klatkę ({1}x), przez {2}.",
         "status.fg_most": "Maksimum to {0}x.",
         "status.fg_mvfg_active": "MVFG generuje {0} na klatkę ({1}x).",
@@ -566,6 +567,7 @@
         "status.taken_next_start": "Zadziała przy następnym uruchomieniu.",
         "status.texture_drop_inactive": "nieaktywne: wybór pasma gry nie jest zastąpiony w tej wersji",
         "status.upscaler_missing": "{0} niedostępny: {1}.",
-        "status.waits_frame_reset": "Oczekuje na reset klatki gry."
+        "status.waits_frame_reset": "Oczekuje na reset klatki gry.",
+        "status.xess_answers": "Wybrano XeSS-SR."
     }
 }

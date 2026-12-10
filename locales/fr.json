@@ -505,9 +505,9 @@
         "setting.tree_quality.label": "Qualité des arbres",
         "setting.tree_tessellation_enabled.about": "Tessellation des arbres.",
         "setting.tree_tessellation_enabled.label": "Tessellation arbres",
-        "setting.upscaler.about": "Mise à l'échelle : NVIDIA DLSS ou AMD FSR (FSR 4 si disponible, sinon FSR 3.1) au lieu de celui du jeu.",
+        "setting.upscaler.about": "Mise à l'échelle : NVIDIA DLSS ou AMD FSR (FSR 4 si disponible, sinon FSR 3.1) au lieu de celui du jeu. Intel XeSS-SR nécessite sa bibliothèque d’exécution et un GPU D3D12 prenant en charge le Shader Model 6.4.",
         "setting.upscaler.label": "Upscaler",
-        "setting.upscaler_mode.about": "Échelle de rendu avec DLSS/FSR : qualité 0,667, équilibré 0,58, performance 0,5, ultra perf. 0,333.",
+        "setting.upscaler_mode.about": "Échelle de rendu avec DLSS/FSR : qualité 0,667, équilibré 0,58, performance 0,5, ultra perf. 0,333. Pour XeSS, le SDK Intel détermine la résolution d’entrée du mode choisi.",
         "setting.upscaler_mode.label": "Mode upscaler",
         "setting.upscaler_sharpening.about": "Netteté de l'image mise à l'échelle : RCAS pour FSR, NVIDIA Image Scaling pour DLSS, aucune pour l'upscaler du jeu.",
         "setting.upscaler_sharpening.label": "Netteté upscaler",
@@ -549,6 +549,7 @@
         "status.exposure_active": "Actif : {0} EV ({1}x luminosité linéaire).",
         "status.fg_ditto_active": "DittoSR génère {0} image(s) par frame ({1}x).",
         "status.fg_dlss_active": "DLSS génère {0} image(s) par frame ({1}x).",
+        "status.fg_dlss_xess_exclusive": "La génération d’images DLSS est inactive lorsque la super résolution XeSS est sélectionnée.",
         "status.fg_fsr_active": "FSR génère {0} image(s) par frame ({1}x), via {2}.",
         "status.fg_most": "Maximum {0}x.",
         "status.fg_mvfg_active": "MVFG génère {0} image(s) par frame ({1}x).",
@@ -570,6 +571,7 @@
         "status.taken_next_start": "Pris en compte au prochain démarrage.",
         "status.texture_drop_inactive": "inactif : choix de bande du titre non remplacé dans cette version",
         "status.upscaler_missing": "{0} indisponible : {1}.",
-        "status.waits_frame_reset": "En attente de réinitialisation d'image du titre."
+        "status.waits_frame_reset": "En attente de réinitialisation d'image du titre.",
+        "status.xess_answers": "XeSS-SR sélectionné."
     }
 }

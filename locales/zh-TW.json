@@ -504,9 +504,9 @@
         "setting.tree_quality.label": "樹木品質",
         "setting.tree_tessellation_enabled.about": "樹木曲面細分。",
         "setting.tree_tessellation_enabled.label": "樹木曲面細分",
-        "setting.upscaler.about": "畫面超解析度技術：NVIDIA DLSS 或 AMD FSR（支援 FSR 4 則用 FSR 4，否則 FSR 3.1），取代遊戲內建超分（關閉）。",
+        "setting.upscaler.about": "畫面超解析度技術：NVIDIA DLSS 或 AMD FSR（支援 FSR 4 則用 FSR 4，否則 FSR 3.1），取代遊戲內建超分（關閉）。Intel XeSS-SR 需要 XeSS 執行階段及支援 D3D12 Shader Model 6.4 的顯示卡。",
         "setting.upscaler.label": "超解析度",
-        "setting.upscaler_mode.about": "開啟 DLSS/FSR 時的算圖比例：品質 0.667、平衡 0.58、效能 0.5、超級效能 0.333（依 16 像素對齊）。",
+        "setting.upscaler_mode.about": "開啟 DLSS/FSR 時的算圖比例：品質 0.667、平衡 0.58、效能 0.5、超級效能 0.333（依 16 像素對齊）。XeSS 會向 Intel SDK 查詢所選模式支援的輸入解析度。",
         "setting.upscaler_mode.label": "超分模式",
         "setting.upscaler_sharpening.about": "超分畫面的銳化：FSR 使用內建 RCAS，DLSS 使用 NVIDIA Image Scaling，遊戲內建超分下不啟用。",
         "setting.upscaler_sharpening.label": "超分銳化",
@@ -548,6 +548,7 @@
         "status.exposure_active": "已啟用：{0} EV（{1}x 線性亮度）。",
         "status.fg_ditto_active": "DittoSR 每幀生成 {0} 幀 ({1}x)。",
         "status.fg_dlss_active": "DLSS 正在為每幀生成 {0} 幀（{1}x）。",
+        "status.fg_dlss_xess_exclusive": "選用 XeSS 超解析度時，DLSS 畫格生成會暫停。",
         "status.fg_fsr_active": "FSR 正在為每幀生成 {0} 幀（{1}x），版本 {2}。",
         "status.fg_most": "最高支援 {0}x。",
         "status.fg_mvfg_active": "MVFG 正在為每幀生成 {0} 幀（{1}x）。",
@@ -569,6 +570,7 @@
         "status.taken_next_start": "將在下次啟動時生效。",
         "status.texture_drop_inactive": "未生效：目前版本未接管遊戲的紋理分級選擇",
         "status.upscaler_missing": "{0} 不可用：{1}。",
-        "status.waits_frame_reset": "等待遊戲幀重置。"
+        "status.waits_frame_reset": "等待遊戲幀重置。",
+        "status.xess_answers": "已選擇 XeSS-SR。"
     }
 }

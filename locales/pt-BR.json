@@ -501,9 +501,9 @@
         "setting.tree_quality.label": "Qualidade de árvores",
         "setting.tree_tessellation_enabled.about": "Tesselação de árvores.",
         "setting.tree_tessellation_enabled.label": "Tesselação de árvores",
-        "setting.upscaler.about": "Upscaling da imagem: NVIDIA DLSS ou AMD FSR (FSR 4 quando disponível, senão FSR 3.1), em vez do upscaler do jogo.",
+        "setting.upscaler.about": "Upscaling da imagem: NVIDIA DLSS ou AMD FSR (FSR 4 quando disponível, senão FSR 3.1), em vez do upscaler do jogo. O Intel XeSS-SR requer sua biblioteca de execução e uma GPU D3D12 com suporte ao Shader Model 6.4.",
         "setting.upscaler.label": "Upscaler",
-        "setting.upscaler_mode.about": "Escala de renderização com DLSS/FSR: qualidade 0,667; balanceado 0,58; desempenho 0,5; ultra desempenho 0,333.",
+        "setting.upscaler_mode.about": "Escala de renderização com DLSS/FSR: qualidade 0,667; balanceado 0,58; desempenho 0,5; ultra desempenho 0,333. Com XeSS, o SDK da Intel determina a resolução de entrada do modo escolhido.",
         "setting.upscaler_mode.label": "Modo do upscaler",
         "setting.upscaler_sharpening.about": "Nitidez após upscaling: RCAS no FSR, NVIDIA Image Scaling no DLSS e nenhuma no upscaler do jogo.",
         "setting.upscaler_sharpening.label": "Nitidez do upscaler",
@@ -545,6 +545,7 @@
         "status.exposure_active": "Ativa: {0} EV ({1}x brilho linear).",
         "status.fg_ditto_active": "DittoSR gera {0} para cada quadro ({1}x).",
         "status.fg_dlss_active": "DLSS gera {0} para cada quadro ({1}x).",
+        "status.fg_dlss_xess_exclusive": "A geração de quadros DLSS fica inativa enquanto a super-resolução XeSS está selecionada.",
         "status.fg_fsr_active": "FSR gera {0} para cada quadro ({1}x), por {2}.",
         "status.fg_most": "O máximo é {0}x.",
         "status.fg_mvfg_active": "MVFG gera {0} para cada quadro ({1}x).",
@@ -566,6 +567,7 @@
         "status.taken_next_start": "Aplicado na próxima inicialização.",
         "status.texture_drop_inactive": "sem efeito: a escolha de banda do jogo não é a da camada nesta build",
         "status.upscaler_missing": "{0} ausente: {1}.",
-        "status.waits_frame_reset": "Aguardando a reinicialização de quadros do jogo."
+        "status.waits_frame_reset": "Aguardando a reinicialização de quadros do jogo.",
+        "status.xess_answers": "XeSS-SR selecionado."
     }
 }
