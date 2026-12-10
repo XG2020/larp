@@ -6,7 +6,9 @@ param(
     [string]$OutputPath,
     [string]$LauncherIcon,
     [string]$GameWindowIcon,
-    [ValidateLength(1, 63)][ValidatePattern('\A(?=.*\S)[^\p{Cc}]+\z')][string]$LauncherTitle
+    [ValidateLength(1, 63)][ValidatePattern('\A(?=.*\S)[^\p{Cc}]+\z')][string]$LauncherTitle,
+    [string]$TrainerArchive,
+    [string]$TrainerSourceDirectory
 )
 
 $ErrorActionPreference = 'Stop'
@@ -15,9 +17,15 @@ $baseVersion = 'v1.1.12'
 $baseCommit = '0890fd3009923a129944a3ae8eff21adc47c72c7'
 $officialHash = '26EAB6AF6213767B671CA43051541E0BAD38EE9A826B1352A8AA4A9D1E2B02BD'
 $version = '1.1.17'
+$trainerVersion = 'v0.10.1-alpha'
+$trainerHash = 'EAE4D5C6810EFA65087279B0241FBA6A45CDFAA9B43CEE0549D60D37D0FEF537'
+$trainerRelease = "https://github.com/ACDevkit/Kerosene/releases/tag/$trainerVersion"
 if (!$NativePath) { $NativePath = Join-Path $repo 'target/release/larp.exe' }
 if (!$CompiledShaderDir) { $CompiledShaderDir = Join-Path $repo 'target/shader-replace' }
-if (!$OutputPath) { $OutputPath = Join-Path $repo "target/dist/LarpLauncher-v$version.exe" }
+if (!$OutputPath) {
+    $suffix = if ($TrainerArchive) { '-F4' } else { '' }
+    $OutputPath = Join-Path $repo "target/dist/LarpLauncher-v$version$suffix.exe"
+}
 
 function Resolve-InputFile([string]$Path) {
     if (!(Test-Path -LiteralPath $Path -PathType Leaf)) { throw "Missing input file: $Path" }
@@ -81,6 +89,8 @@ $archiveHash = (Get-FileHash -LiteralPath $archiveFile -Algorithm SHA256).Hash
 if ($archiveHash -cne $officialHash) {
     throw "Official $baseVersion Windows NVIDIA FULL ZIP SHA-256 mismatch. Expected $officialHash, got $archiveHash."
 }
+if ($TrainerSourceDirectory -and !$TrainerArchive) { throw '-TrainerSourceDirectory requires -TrainerArchive.' }
+$trainerFile = if ($TrainerArchive) { Resolve-InputFile $TrainerArchive }
 $native = Resolve-InputFile $NativePath
 $nativeHash = (Get-FileHash -LiteralPath $native -Algorithm SHA256).Hash
 $CompiledShaderDir = (Resolve-Path -LiteralPath $CompiledShaderDir).ProviderPath
@@ -115,6 +125,60 @@ function Add-PackText([string]$Name, [string]$Text) {
     try { $writer.Write($Text) } finally { $writer.Dispose() }
 }
 
+function Add-PackTrainer([string]$Path, [string]$MenuPath) {
+    $prefix = 'optional/kerosene'
+    # Larp visits the top-level mods folder first, so ViceHook provides the plugin imports
+    # before Larp reaches Kerosene in the second mod root.
+    $files = [ordered]@{ 'mods/ViceHook.dll' = "$prefix/mods/ViceHook.dll" }
+    foreach ($name in 'Kerosene/locations.txt', 'Kerosene/peds.txt',
+        'Kerosene/scenarios.txt', 'Kerosene/vehicles.txt', 'Kerosene/weapons.txt',
+        'Kerosene/locales/en-US.ini', 'Kerosene/locales/zh-CN.ini') {
+        $files["mods/$name"] = "$prefix/bin/mods/$name"
+    }
+    foreach ($name in 'Kerosene-LICENSE.txt', 'ViceHook-LICENSE.txt', 'ViceHook-NOTICE.md', 'THIRD-PARTY.txt') {
+        $files["licenses/$name"] = "licenses/kerosene/$name"
+    }
+
+    $trainerStream = [IO.File]::OpenRead($Path)
+    try {
+        $digest = (Get-FileHash -InputStream $trainerStream -Algorithm SHA256).Hash
+        if ($digest -cne $trainerHash) {
+            throw "Kerosene $trainerVersion Larp ZIP SHA-256 mismatch. Expected $trainerHash, got $digest."
+        }
+        $trainerStream.Position = 0
+        $trainer = [IO.Compression.ZipArchive]::new($trainerStream, [IO.Compression.ZipArchiveMode]::Read, $true)
+        try {
+            foreach ($name in $files.Keys) {
+                $entry = $trainer.GetEntry($name)
+                if (!$entry -or $entry.Length -eq 0) { throw "Kerosene archive is missing $name." }
+                $source = $entry.Open()
+                try { Add-PackStream $files[$name] $source } finally { $source.Dispose() }
+            }
+        } finally { $trainer.Dispose() }
+    } finally { $trainerStream.Dispose() }
+
+    $menuArgs = @{ OutputPath = $MenuPath }
+    if ($TrainerSourceDirectory) { $menuArgs.SourceDirectory = $TrainerSourceDirectory }
+    & (Join-Path $PSScriptRoot 'kerosene/Build-Menu.ps1') @menuArgs | Out-Host
+    $menu = [IO.File]::OpenRead($MenuPath)
+    try {
+        $menuHash = (Get-FileHash -InputStream $menu -Algorithm SHA256).Hash
+        $menu.Position = 0
+        Add-PackStream "$prefix/bin/mods/Kerosene.asi" $menu
+    } finally { $menu.Dispose() }
+
+    $data = "$prefix/bin/mods/Kerosene"
+    Add-PackText "$data/settings.ini" ((
+        'language=zh-CN', 'menu_key=F4', 'ghost_key=End', 'pricedown_headings=0',
+        'holiday_2026=1', 'theme_file=compact.ini'
+    ) -join "`n")
+    Add-PackText "$data/themes/compact.ini" ((
+        'name=Compact Christmas', 'base=Christmas', 'candy_cane=1'
+    ) -join "`n")
+    Add-PackFile 'licenses/kerosene/MinHook-LICENSE.txt' (Join-Path $PSScriptRoot 'licenses/MinHook-LICENSE.txt')
+    return $menuHash
+}
+
 $outputDir = Split-Path -Parent $output
 $staging = Join-Path $outputDir ('.larp-pack-' + [Guid]::NewGuid().ToString('N'))
 $null = [IO.Directory]::CreateDirectory($staging)
@@ -122,6 +186,7 @@ $bundlePath = Join-Path $staging 'LarpRuntime.zip'
 $hashPath = Join-Path $staging 'LarpRuntime.sha256'
 $stagedExe = Join-Path $staging ([IO.Path]::GetFileName($output))
 $titleSource = Join-Path $staging 'LauncherTitle.cs'
+$trainerMenuPath = Join-Path $staging 'Kerosene.asi'
 $entryTime = [DateTimeOffset]::new(2000, 1, 1, 0, 0, 0, [TimeSpan]::Zero)
 try {
     $official = [IO.Compression.ZipFile]::OpenRead($archiveFile)
@@ -146,13 +211,21 @@ try {
             Add-PackText 'controls.example.ini' ($controls.Replace('keyboard_driving = 0', 'keyboard_driving = 1'))
             Add-PackFile 'LICENSE' (Join-Path $repo 'LICENSE')
             Add-PackText 'README.txt' ("Larp portable launcher v$version" + "`nSelect an existing game directory before launching Series S or Series X.`n")
-            Add-PackText 'BUILD.txt' ((@(
+            $build = @(
                 "Larp portable launcher v$version (Windows x64)"
                 "Official Windows NVIDIA base $baseVersion $baseCommit"
                 "Official FULL ZIP SHA-256 $archiveHash"
                 "bin/larp.exe SHA-256 $nativeHash"
                 "Replacement shaders and metadata: $($shaders.Count) files"
-            ) -join "`n") + "`n")
+            )
+            if ($trainerFile) {
+                $trainerMenuHash = Add-PackTrainer $trainerFile $trainerMenuPath
+                $build += "Optional Kerosene $trainerVersion (Larp), $trainerRelease"
+                $build += "Kerosene Larp ZIP SHA-256 $trainerHash"
+                $build += "Custom Kerosene.asi SHA-256 $trainerMenuHash (compact settings menu)"
+                $build += "Kerosene menu patch SHA-256 $((Get-FileHash -LiteralPath (Join-Path $PSScriptRoot 'kerosene/menu-options.patch')).Hash)"
+            }
+            Add-PackText 'BUILD.txt' (($build -join "`n") + "`n")
         } finally { $bundle.Dispose() }
     } finally { $official.Dispose() }
 
@@ -164,6 +237,7 @@ try {
         '/reference:System.IO.Compression.FileSystem.dll', "/resource:$bundlePath,LarpRuntime.zip",
         "/resource:$hashPath,LarpRuntime.sha256", "/out:$stagedExe"
     )
+    if ($trainerFile) { $compilerArgs += '/define:BUNDLED_KEROSENE' }
     if ($launcherIco) { $compilerArgs += "/win32icon:$launcherIco" }
     if ($LauncherTitle) {
         $escapedTitle = -join ($LauncherTitle.ToCharArray() | ForEach-Object { '\u{0:x4}' -f [int]$_ })
@@ -186,7 +260,7 @@ internal static partial class LauncherBranding
     }
     [IO.File]::Move($stagedExe, $output)
 
-    [pscustomobject]@{
+    $result = [ordered]@{
         Artifact = $output
         Bytes = (Get-Item -LiteralPath $output).Length
         SHA256 = (Get-FileHash -LiteralPath $output -Algorithm SHA256).Hash
@@ -194,11 +268,18 @@ internal static partial class LauncherBranding
         BundleSHA256 = $bundleHash
         ShaderAndMetadataFiles = $shaders.Count
         RuntimeDlls = $dlls.Count
-    } | ConvertTo-Json -Compress
+    }
+    if ($trainerFile) {
+        $result['TrainerVersion'] = $trainerVersion
+        $result['TrainerArchiveSHA256'] = $trainerHash
+        $result['TrainerMenuSHA256'] = $trainerMenuHash
+    }
+    [pscustomobject]$result | ConvertTo-Json -Compress
 } finally {
     if ([IO.File]::Exists($bundlePath)) { [IO.File]::Delete($bundlePath) }
     if ([IO.File]::Exists($hashPath)) { [IO.File]::Delete($hashPath) }
     if ([IO.File]::Exists($stagedExe)) { [IO.File]::Delete($stagedExe) }
     if ([IO.File]::Exists($titleSource)) { [IO.File]::Delete($titleSource) }
+    if ([IO.File]::Exists($trainerMenuPath)) { [IO.File]::Delete($trainerMenuPath) }
     [IO.Directory]::Delete($staging)
 }

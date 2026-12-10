@@ -38,6 +38,10 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\portable-launche
 
 启动时选择你自己的游戏目录。数据目录留空时，存档、设置和键位使用 `%LOCALAPPDATA%\LarpLauncher\profile`。
 
+**中文修改器版。** 在启动页勾选「启用内置修改器（F4）」，进入故事模式后按 F4 打开或收起 Kerosene。中文紧凑菜单从「主菜单」开始。取消勾选后，下次启动使用普通运行环境。两种模式共用已选的数据目录。[操作说明与第三方署名](docs/controls-and-input.md#4-native-mods-loader--trainers-worldsmith--z-rox--kerosene)
+
+构建修改器版时，在上面的打包命令中另加 `-TrainerArchive 'C:\path\to\Kerosene-0.10.1-alpha-larp.zip'`。打包脚本校验官方发行包，使用其中的 ViceHook 和数据文件，再用 Git 和 MSVC x64 从固定版本源码编译精简菜单。已有对应提交的本地检出时，可通过 `-TrainerSourceDirectory` 指定目录。玩家只需运行生成的 EXE。[Kerosene 0.10.1-alpha 发行包](https://github.com/ACDevkit/Kerosene/releases/tag/v0.10.1-alpha)
+
 ## 项目说明
 
 [![CI](https://github.com/gamingwithhomie/larp/actions/workflows/ci.yml/badge.svg)](https://github.com/gamingwithhomie/larp/actions/workflows/ci.yml)

@@ -62,6 +62,7 @@ internal sealed class Launcher : NavyWindow
     private ComboBox frameRateDropdown;
     private TextBox streamBudgetField;
     private string optionsDirectory;
+    private CheckBox bundledTrainer;
     private Button seriesS;
     private Button seriesX;
     private NotifyIcon tray;
@@ -241,8 +242,40 @@ internal sealed class Launcher : NavyWindow
 
         var shortcuts = LabelText("F9  性能面板     F10  设置菜单     Alt + Enter  无边框全屏", 9.5F);
         shortcuts.ForeColor = Muted;
-        content.Controls.Add(shortcuts, 0, 5);
+        if (StandaloneRuntime.HasBundledTrainer)
+        {
+            var controls = Grid(2);
+            controls.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 183));
+            controls.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            bundledTrainer = new CheckBox {
+                Name = "BundledTrainer", Text = "启用内置修改器（F4）",
+                AccessibleDescription = "下次启动时加载 Kerosene。进入游戏后按 F4 打开修改器。",
+                Checked = preferences.BundledTrainerEnabled, Dock = DockStyle.Fill, Margin = Padding.Empty
+            };
+            tips.SetToolTip(bundledTrainer, bundledTrainer.AccessibleDescription);
+            bundledTrainer.CheckedChanged += SaveBundledTrainer;
+            controls.Controls.Add(bundledTrainer, 0, 0);
+            controls.Controls.Add(shortcuts, 1, 0);
+            content.Controls.Add(controls, 0, 5);
+        }
+        else content.Controls.Add(shortcuts, 0, 5);
         return content;
+    }
+
+    private void SaveBundledTrainer(object sender, EventArgs args)
+    {
+        bool enabled = bundledTrainer.Checked;
+        if (enabled == preferences.BundledTrainerEnabled) return;
+        try
+        {
+            preferences.SetBundledTrainer(enabled);
+            SetStatus(enabled ? "下次启动将加载修改器，进入游戏后按 F4 打开。" : "下次启动将关闭内置修改器。");
+        }
+        catch (Exception error)
+        {
+            bundledTrainer.Checked = preferences.BundledTrainerEnabled;
+            ShowError("无法保存修改器设置", error.Message);
+        }
     }
 
     private Control MakeMode(bool useSeriesS, out Button launch)
@@ -400,7 +433,9 @@ internal sealed class Launcher : NavyWindow
             "LARP_RESIDENCY_ALIAS_POOL", "LARP_ALIAS_SHARE", "LARP_MFG_UNLOCKER", "LARP_CVV"), 66, 150);
 
         AddHelpCard(content, "游戏内快捷键", new[,] {
-            { "F4 / Alt + F4", "F4 的用途由当前安装的修改器或自定义键位决定。Alt + F4 关闭游戏窗口。" },
+            { "F4 / Alt + F4", StandaloneRuntime.HasBundledTrainer
+                ? "在启动页启用内置修改器后，进入游戏按 F4 打开 Kerosene。Alt + F4 关闭游戏窗口。"
+                : "F4 的用途由当前安装的修改器或自定义键位决定。Alt + F4 关闭游戏窗口。" },
             { "Backspace", "外置 MFG Unlocker 成功加载后，打开插件菜单。" },
             { "F5 / F6", "键鼠输入可用时，F5 临时切换步行键位，F6 捕获或释放鼠标。" },
             { "F7", "在常规构建中切换第一人称视角，需游戏版本 1.0.2.1。" },
@@ -658,6 +693,7 @@ internal sealed class Launcher : NavyWindow
         string state = stateDirectory;
         string mode = useSeriesS ? "Series S" : "Series X";
         bool playIntro = preferences.PlayIntro;
+        bool useTrainer = bundledTrainer != null && bundledTrainer.Checked;
         int heapMiB = ShaderHeapSizes[shaderHeapDropdown.SelectedIndex];
         SetLaunching(true);
         SetStatus("正在准备 " + mode + "…");
@@ -666,7 +702,9 @@ internal sealed class Launcher : NavyWindow
             LauncherLaunchOptions options = String.Equals(optionsDirectory, state, StringComparison.OrdinalIgnoreCase)
                 ? SelectedLaunchOptions() : LauncherLaunchOptions.Read(state);
             options.Validate();
-            string runtime = await Task.Run(delegate { return StandaloneRuntime.Prepare(Path.Combine(launcherHome, "runtime")); });
+            string runtime = await Task.Run(delegate {
+                return StandaloneRuntime.PrepareForLaunch(Path.Combine(launcherHome, "runtime"), useTrainer);
+            });
             if (IsDisposed || explicitExit) return;
 
             if (heapMiB != 0)
@@ -747,6 +785,7 @@ internal sealed class Launcher : NavyWindow
     {
         launching = value;
         shaderHeapDropdown.Enabled = !value;
+        if (bundledTrainer != null) bundledTrainer.Enabled = !value;
         seriesS.Enabled = !value;
         seriesX.Enabled = !value;
         AcceptButton = activePage == 0 && !value ? seriesS : null;

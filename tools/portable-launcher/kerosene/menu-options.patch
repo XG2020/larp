@@ -1,0 +1,374 @@
+diff --git a/src/core.h b/src/core.h
+--- a/src/core.h
++++ b/src/core.h
+@@ -238,8 +238,6 @@
+ struct Settings {
+     float x = 0.030f, y = 0.070f, width = 0.250f;
+     int accent = 5;             // Christmas (Limited), the holiday default
+-    bool showLogo = true;
+-    bool snow = true;           // Christmas (and themes with snow=1): falling snow in the banner
+     float textNudge = 0.0f;
+     bool experimental = true;   // allow features built on unverified natives
+     bool cleanMode = false;     // clean recording: hide all Kerosene drawing and notifications
+diff --git a/src/settings.cpp b/src/settings.cpp
+--- a/src/settings.cpp
++++ b/src/settings.cpp
+@@ -2,8 +2,6 @@
+ //
+ // Translations (0.10.0): Menu Settings > Language, by xuanwoa (github.com/xuanwoa, pull request #15).
+ #include "kerosene.h"
+-
+-extern bool g_unloaded;  // main.cpp
+
+ namespace settingsm {
+ namespace {
+@@ -58,8 +56,6 @@
+     if (int t = ui::themeByFile(ini.get("theme_file")); t >= 0) s.accent = t;  // custom themes are kept by file name
+     // The 2026 holiday edition starts in the Christmas theme once; a theme picked after that is kept.
+     if (!ini.geti("holiday_2026", 0)) s.accent = ui::kChristmasAccent;
+-    s.showLogo = ini.geti("show_logo", s.showLogo) != 0;
+-    s.snow = ini.geti("snow", s.snow) != 0;
+     s.showHints = ini.geti("show_hints", s.showHints) != 0;
+     s.pricedown = ini.geti("pricedown_headings", s.pricedown) != 0;
+     s.textNudge = std::max(-0.3f, std::min(0.3f, ini.getf("text_nudge", s.textNudge)));
+@@ -98,8 +94,6 @@
+     ini.seti("accent", s.accent);
+     ini.set("theme_file", ui::themeFile(s.accent));
+     ini.seti("holiday_2026", 1);
+-    ini.seti("show_logo", s.showLogo);
+-    ini.seti("snow", s.snow);
+     ini.seti("show_hints", s.showHints);
+     ini.seti("pricedown_headings", s.pricedown);
+     ini.set("language", s.language.empty() ? "en-US" : s.language);
+@@ -136,8 +130,6 @@
+             int n = ui::reloadThemes();
+             util::notify("%d custom theme%s found", n, n == 1 ? "" : "s");
+         })
+-        .toggle("Show Logo Banner", &s.showLogo, "The Kerosene banner (Kerosene\\banner.png) in the header, or the drawn wordmark.", persist)
+-        .toggle("Snow", &s.snow, "Falling snow in the banner on the Christmas theme (and custom themes with snow=1). Off: the menu is completely still while you aren't moving through it.", persist)
+         .toggle("Footer Key Hints", &s.showHints, "Show the controls under the menu.", persist)
+         .toggle("Pricedown Headings", &s.pricedown, "Page titles in the GTA Pricedown font. Off: the overlay's Segoe UI.", persist)
+         .list("Language", &g_languageChoice, i18n::languages(), "Saved to settings.ini; reload the plugin for the new language to take effect.", [] {
+@@ -178,21 +170,6 @@
+             for (int i = 0; i < int(ui::Hotkey::Count); ++i) ui::settings.keys[i] = keep.keys[i];  // Hotkeys has its own reset
+             save();
+             util::notify("Menu UI reset");
+-        })
+-        .action("Unload Kerosene", "Turns everything off and ignores the menu key until the game restarts (or ViceHook's Insert reload).", [] {
+-            freecam::ghost(false);
+-            freecam::setActive(false);
+-            noclip::off();
+-            firstperson::off();
+-            player::reset();
+-            world::reset();
+-            visuals::reset();
+-            npc::reset();
+-            bodyshape::off();
+-            addons::shutdown();
+-            ui::close();
+-            g_unloaded = true;
+-            util::notify("Kerosene unloaded");
+         })
+         .link("About", about, "Version, credits and licences.");
+
+diff --git a/src/ui.cpp b/src/ui.cpp
+--- a/src/ui.cpp
++++ b/src/ui.cpp
+@@ -40,13 +40,12 @@
+     {"Ocean Cyan", 0x2EE6FFFF, 0xFF3EA5FF},
+     {"Sunset Drive", 0xFF8A3DFF, 0xFF3E7EFF},
+     {"Miami Mint", 0x3CF5BEFF, 0x2EE6FFFF},
+-    {"Christmas (Limited)", 0xFF3B4EFF, 0x34D67AFF},  // holiday edition: red-green banner, snow, candy-cane title bar
++    {"Christmas (Limited)", 0xFF3B4EFF, 0x34D67AFF},  // holiday edition: candy-cane title bar
+ };
+
+ // Everything a theme file (Kerosene\themes\*.ini) can set. X(variable, default, key in the theme file).
+ // The built-in themes use these defaults; a custom theme starts from them and overrides what it lists.
+ #define KEROSENE_THEME_COLORS(X) \
+-    X(BannerTop, 0x2A1450FF, "banner_top") X(BannerBottom, 0x0F0A1CFF, "banner_bottom") \
+     X(TitleBar, 0x0A0713F5, "title_bar") X(CrumbBar, 0x140E22F0, "breadcrumb") X(Panel, 0x0E0A17E0, "panel") \
+     X(RowStripe, 0xFFFFFF07, "row_stripe") X(DescBg, 0x0A0712F0, "description") X(FooterBg, 0x07050DF5, "footer") \
+     X(Track, 0xFFFFFF16, "scrollbar") X(Text, 0xE9E4F5FF, "text") X(TextSel, 0xFFFFFFFF, "text_selected") \
+@@ -55,7 +54,7 @@
+     X(Exp, 0xFFB547FF, "badge_exp") X(NA, 0x7A7290FF, "badge_na") X(Border, 0x00000000, "border_color") \
+     X(Sel, 0x00000000, "selection_color") X(Glow, 0x00000000, "glow_color")
+ #define KEROSENE_THEME_SIZES(X) \
+-    X(BannerH, 0.088f, "banner_height") X(TitleH, 0.036f, "title_height") X(CrumbH, 0.024f, "breadcrumb_height") \
++    X(TitleH, 0.036f, "title_height") X(CrumbH, 0.024f, "breadcrumb_height") \
+     X(RowH, 0.0335f, "row_height") X(PadX, 0.012f, "padding") X(FooterRowH, 0.021f, "footer_row_height") \
+     X(TextTitle, 0.022f, "text_title") X(TextRow, 0.0180f, "text_row") X(TextDesc, 0.0150f, "text_description") \
+     X(TextSmall, 0.0135f, "text_small") X(TextFooter, 0.0125f, "text_footer") X(BorderPx, 0.f, "border_width") \
+@@ -90,10 +89,9 @@
+ double g_nextWatch = 0;
+ uint32_t g_acc = 0, g_acc2 = 0;
+ struct ThemeLook {
+-    bool snow = false, candy = false, stripes = true, bannerLines = true, site = true, version = true,
+-         pageTitles = true, selBar = true;
+-    int logo = -1, banner = -1, background = -1, selection = -1, description = -1, footer = -1;
+-    float logoAspect = 1.f, logoScale = 1.f, bannerAlpha = 1.f, backgroundAlpha = 1.f, selectionAlpha = 1.f;
++    bool candy = false, stripes = true, pageTitles = true, selBar = true;
++    int background = -1, selection = -1, description = -1, footer = -1;
++    float backgroundAlpha = 1.f, selectionAlpha = 1.f;
+ };
+ ThemeLook g_look;
+ std::map<std::string, int> g_texCache;
+@@ -127,20 +125,10 @@
+     *out = uint32_t(c[0]) << 24 | uint32_t(c[1]) << 16 | uint32_t(c[2]) << 8 | uint32_t(c[3]);
+     return true;
+ }
+-float pngAspect(const std::wstring& path) {
+-    unsigned char h[24] = {};
+-    FILE* f = _wfopen(path.c_str(), L"rb");
+-    if (!f) return 0.f;
+-    fread(h, 1, sizeof(h), f);
+-    fclose(f);
+-    auto be = [&](int o) { return float(uint32_t(h[o]) << 24 | uint32_t(h[o + 1]) << 16 | uint32_t(h[o + 2]) << 8 | h[o + 3]); };
+-    return be(20) > 0.f ? be(16) / be(20) : 0.f;
+-}
+-int themeImage(const util::Ini& ini, const char* key, float* aspect = nullptr) {
++int themeImage(const util::Ini& ini, const char* key) {
+     std::string v = util::trim(ini.get(key));
+     if (v.empty()) return -1;
+     std::wstring path = (g_imageDir.empty() ? themesDir() : g_imageDir) + util::toWide(v);
+-    if (aspect) *aspect = pngAspect(path);
+     auto it = g_texCache.find(util::toUtf8(path));
+     if (it != g_texCache.end()) return it->second;
+     int t = util::fileExists(path) ? createTexture(util::toUtf8(path).c_str()) : -1;
+@@ -185,18 +173,14 @@
+     ini.load(path);
+     g_appliedFile = ct.file;
+     fileTime(path, &g_appliedTime);
+-    // base: a built-in theme to start from (its accents; Christmas also brings snow and the candy cane)
++    // base: a built-in theme to start from (its accents; Christmas also brings the candy cane)
+     int base = 0;
+     const std::string b = util::lower(util::trim(ini.get("base")));
+     for (int i = 0; i < kAccentCount; ++i)
+         if (!b.empty() && util::lower(kAccents[i].name).find(b) == 0) base = i;
+     g_acc = kAccents[base].primary;
+     g_acc2 = kAccents[base].secondary;
+-    if (base == kChristmasAccent) {
+-        g_look.snow = g_look.candy = true;
+-        th::BannerTop = 0x7A1426FF;
+-        th::BannerBottom = 0x0D2617FF;
+-    }
++    g_look.candy = base == kChristmasAccent;
+     parseColor(ini.get("accent"), &g_acc);
+     parseColor(ini.get("accent2"), &g_acc2);
+ #define X(v, d, k) parseColor(ini.get(k), &th::v);
+@@ -208,25 +192,17 @@
+     KEROSENE_THEME_SIZES(X)
+ #undef X
+     for (float* t : {&th::TextTitle, &th::TextRow, &th::TextDesc, &th::TextSmall, &th::TextFooter}) *t *= textScale;
+-    for (float* t : {&th::BannerH, &th::TitleH, &th::CrumbH, &th::RowH, &th::FooterRowH}) *t *= sizeScale;
++    for (float* t : {&th::TitleH, &th::CrumbH, &th::RowH, &th::FooterRowH}) *t *= sizeScale;
+     th::MaxVisible = std::max(4, std::min(20, ini.geti("rows_visible", th::MaxVisible)));
+     auto flag = [&](const char* k, bool* v) { *v = ini.geti(k, *v ? 1 : 0) != 0; };
+-    flag("snow", &g_look.snow);
+     flag("candy_cane", &g_look.candy);
+     flag("row_stripes", &g_look.stripes);
+-    flag("banner_lines", &g_look.bannerLines);
+-    flag("show_site", &g_look.site);
+-    flag("show_version", &g_look.version);
+     flag("page_title_images", &g_look.pageTitles);
+     flag("selection_bar", &g_look.selBar);
+-    g_look.logo = themeImage(ini, "logo_image", &g_look.logoAspect);
+-    g_look.banner = themeImage(ini, "banner_image");
+     g_look.background = themeImage(ini, "background_image");
+     g_look.selection = themeImage(ini, "selection_image");
+     g_look.description = themeImage(ini, "description_image");
+     g_look.footer = themeImage(ini, "footer_image");
+-    g_look.logoScale = std::max(0.2f, std::min(1.5f, ini.getf("logo_scale", 1.f)));
+-    g_look.bannerAlpha = std::max(0.f, std::min(1.f, ini.getf("banner_image_opacity", 1.f)));
+     g_look.backgroundAlpha = std::max(0.f, std::min(1.f, ini.getf("background_image_opacity", 1.f)));
+     g_look.selectionAlpha = std::max(0.f, std::min(1.f, ini.getf("selection_image_opacity", 1.f)));
+     // Opening the menu re-reads the theme (reloadThemes): only a different file, or the same file saved again, is news.
+@@ -913,14 +889,7 @@
+     for (int sh = 0; sh < 32; sh += 8) d = std::max(d, std::abs(int((a >> sh) & 0xFF) - int((b >> sh) & 0xFF)));
+     return std::max(1, std::min({px, cap, (d + 2) / 3}));
+ }
+-void vgrad(float x, float y, float w, float h, uint32_t top, uint32_t bot) {
+-    int p0 = int(std::round(y * g_winH)), p1 = int(std::round((y + h) * g_winH));
+-    int rows = std::max(1, p1 - p0), steps = gradSteps(top, bot, rows, 32);
+-    for (int i = 0; i < steps; ++i) {
+-        int a = p0 + rows * i / steps, b = p0 + rows * (i + 1) / steps;
+-        rect(x, a / g_winH, w, (b - a) / g_winH, LerpColor(top, bot, (i + 0.5f) / steps));
+-    }
+-}
++
+ void hgrad(float x, float y, float w, float h, uint32_t l, uint32_t r) {
+     int p0 = int(std::round(x * g_winW)), p1 = int(std::round((x + w) * g_winW));
+     int cols = std::max(1, p1 - p0), steps = gradSteps(l, r, cols, 40);
+@@ -1022,24 +991,6 @@
+         if (t >= 0) return t;
+     }
+     return -1;
+-}
+-int g_logo = -2;
+-float g_logoAspect = 1.f;
+-int logoTex() {
+-    if (g_logo == -2) {
+-        g_logo = loadTexture("banner.png");
+-        unsigned char hdr[24] = {};
+-        if (FILE* f = _wfopen((util::dataDir() + L"banner.png").c_str(), L"rb")) {
+-            fread(hdr, 1, sizeof(hdr), f);
+-            fclose(f);
+-        }
+-        auto be32 = [&](int o) { return float(uint32_t(hdr[o]) << 24 | uint32_t(hdr[o + 1]) << 16 | uint32_t(hdr[o + 2]) << 8 | hdr[o + 3]); };
+-        const float pw = be32(16), ph = be32(20);  // PNG IHDR
+-        if (pw > 0.f && ph > 0.f) g_logoAspect = pw / ph;
+-        else g_logo = -1;
+-        util::log(g_logo >= 0 ? "banner.png loaded" : "Kerosene\\banner.png not found: drawing the wordmark");
+-    }
+-    return g_logo;
+ }
+ int titleTex(Menu& m) {
+     if (m.tex == -2) m.tex = m.image.empty() ? -1 : loadTexture("titles\\" + m.image + ".png");
+@@ -1359,43 +1310,6 @@
+     text(t, x + w * 0.5f, cy, th::TextFooter, active ? th::TextDim : WithA(th::TextMuted, 0x70), 1);
+ }
+
+-// ---- Christmas (Limited) -------------------------------------------------------------------
+-namespace xmas {
+-constexpr uint32_t BannerTop = 0x7A1426FF, BannerBottom = 0x0D2617FF, Gold = 0xFFD36BFF;
+-
+-float frac(float v) { return v - std::floor(v); }
+-float hash(int i) { return frac(std::sin(float(i) * 12.9898f) * 43758.5453f); }
+-
+-// Snowflakes drifting down inside a box. The overlay repaints the whole screen-sized layer whenever the draw
+-// list changes, so the snow moves on a 20 Hz clock, not every frame: at most 20 repaints a second for it,
+-// and flakes this slow (12-30 px/s) still move about a pixel a step.
+-constexpr double kSnowHz = 20.0;
+-void snow(float x, float y, float w, float h, int count, uint32_t alpha) {
+-    const float t = float(std::floor(util::now() * kSnowHz) / kSnowHz);
+-    for (int i = 0; i < count; ++i) {
+-        const float speed = 0.10f + hash(i * 3 + 1) * 0.16f;
+-        const float fy = frac(hash(i) + t * speed);
+-        const float fx = frac(hash(i * 7 + 2) + 0.025f * std::sin(t * (0.8f + hash(i) * 0.9f) + float(i)));
+-        const float s = hash(i * 5 + 3) > 0.75f ? 3.f : 2.f;
+-        const uint32_t a = uint32_t(float(alpha) * (fy < 0.15f ? fy / 0.15f : fy > 0.85f ? (1.f - fy) / 0.15f : 1.f));
+-        rect(x + fx * w, y + fy * (h - PY(s)), PX(s), PY(s), WithA(0xFFFFFFFF, a));
+-    }
+-}
+-
+-// Snow lying on the banner's top edge, with a few uneven drifts.
+-void snowCap(float x, float y, float w) {
+-    rect(x, y, w, PY(3), 0xF4F8FFF0);
+-    const int n = std::max(6, int(w / PX(26)));
+-    for (int i = 0; i < n; ++i) {
+-        const float bw = PX(10.f + hash(i + 40) * 22.f), bh = PY(1.f + hash(i + 80) * 3.f);
+-        const float bx = x + (w - bw) * float(i) / float(n - 1);
+-        rect(bx, y + PY(3), bw, bh, 0xE8F0FFD8);
+-        rect(bx + bw * 0.2f, y + PY(3) + bh, bw * 0.6f, PY(1), 0xE8F0FF70);
+-    }
+-}
+-
+-}  // namespace xmas
+-
+ void drawMenu() {
+     if (g_nav.empty()) return;
+     ensureTheme();
+@@ -1410,10 +1324,8 @@
+     Menu& m = get(f.menu);
+     const int n = int(m.items.size());
+
+-    // 1. Banner
+     const float menuTop = y;
+     const bool builtinXmas = settings.accent == kChristmasAccent;
+-    const bool snowOn = (builtinXmas || g_look.snow) && settings.snow;
+     // Glow and border around the whole menu: drawn first, under everything (its height is known from last frame).
+     static float s_lastH = 0.3f;
+     if (th::GlowPx > 0.f && (th::Glow & 0xFF)) {
+@@ -1423,44 +1335,7 @@
+             rect(x - g, y - gy, w + g * 2.f, s_lastH + gy * 2.f, WithA(th::Glow, uint32_t(ga * g_alpha / 5.f)));
+         }
+     }
+-    vgrad(x, y, w, th::BannerH, builtinXmas ? xmas::BannerTop : th::BannerTop, builtinXmas ? xmas::BannerBottom : th::BannerBottom);
+-    if (g_look.banner >= 0) drawImage(g_look.banner, x, y, w, th::BannerH, g_alpha * g_look.bannerAlpha);
+-    if (snowOn) xmas::snow(x, y, w, th::BannerH, 34, 0xC8);
+-    if (g_look.bannerLines)
+-        for (int i = 0; i < 3; ++i)
+-            rect(x, y + th::BannerH - PY(7.f + i * 6.f), w, PY(1), WithA(acc2, uint32_t(0x34 - i * 0x10)));
+-    hgrad(x, y, w, PY(2), acc, acc2);
+-    int logo = settings.showLogo ? (g_look.logo >= 0 ? g_look.logo : logoTex()) : -1;
+-    const float logoAspect = g_look.logo >= 0 && g_look.logoAspect > 0.f ? g_look.logoAspect : g_logoAspect;
+-    if (logo >= 0) {
+-        float lh = th::BannerH * 0.70f * g_look.logoScale, lw = lh * logoAspect * (g_winH / g_winW);
+-        if (lw > w * 0.80f) { lw = w * 0.80f; lh = lw / (logoAspect * (g_winH / g_winW)); }
+-        drawImage(logo, SnapX(x + (w - lw) * 0.5f), SnapY(y + (th::BannerH - lh) * 0.45f), lw, lh, g_alpha);
+-    } else {
+-        float cx = x + w * 0.5f, cy = y + th::BannerH * 0.46f;
+-        text("KEROSENE", cx + PX(3), cy + PY(3), 0.044f, WithA(acc2, 0xB0), 1);
+-        text("KEROSENE", cx, cy, 0.044f, acc, 1);
+-    }
+-    if (g_look.version)
+-        text("v" KEROSENE_VERSION_STRING, x + w - PX(8), y + th::BannerH - PY(12), th::TextFooter - 0.001f, WithA(th::TextDim, 0xC0), 2);
+-    // kerosene.gg, bottom left opposite the version, on every theme: "kerosene" in soft white, ".gg" in the
+-    // accent, under a soft accent glow. Two-tone without measuring text: the whole name is drawn in the accent,
+-    // then "kerosene" over it from the same left edge, which covers the same glyphs exactly. The glow is still
+-    // (a pulsing one changed the draw list every frame, so the overlay repainted all the time) and four copies.
+-    if (g_look.site) {
+-        const char* site = "kerosene.gg";
+-        const float sx = SnapX(x + PX(9)), sy = SnapY(y + th::BannerH - PY(12)), sz = th::TextFooter - 0.001f;
+-        const uint32_t glow = WithA(acc, 0x3A);
+-        static const int kOff[4][2] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
+-        for (const auto& o : kOff) text(site, sx + PX(float(o[0])), sy + PY(float(o[1])), sz, glow, 0);
+-        text(site, sx, sy, sz, WithA(acc, 0xFF), 0);
+-        text("kerosene", sx, sy, sz, 0xF4EEFFFF, 0);
+-    }
+-    if (snowOn) xmas::snowCap(x, y, w);
+-    hgrad(x, y + th::BannerH - PY(2), w, PY(2), acc, acc2);
+-    y += th::BannerH;
+-
+-    // 2. Title bar
++    // 1. Title bar
+     rect(x, y, w, th::TitleH, th::TitleBar);
+     if (builtinXmas || g_look.candy) {  // candy cane
+         const float bh = th::TitleH - PY(16), seg = PY(4);
+@@ -1488,7 +1363,7 @@
+     text(util::fmt("%d / %d", n > 0 ? f.sel + 1 : 0, n), x + w - th::PadX, tcy, th::TextSmall, th::TextDim, 2);
+     y += th::TitleH;
+
+-    // 3. Breadcrumb (+ search filter)
++    // 2. Breadcrumb (+ search filter)
+     rect(x, y, w, th::CrumbH, th::CrumbBar);
+     std::string crumb = breadcrumb(w - th::PadX * 2.f - (m.filter.empty() ? 0.f : 0.08f));
+     text(crumb, x + th::PadX, y + th::CrumbH * 0.5f, th::TextSmall, th::TextDim, 0);
+@@ -1496,7 +1371,7 @@
+         text("\"" + fit(m.filter, 0.07f, th::TextSmall) + "\"", x + w - th::PadX, y + th::CrumbH * 0.5f, th::TextSmall, acc2, 2);
+     y += th::CrumbH;
+
+-    // 4. Rows
++    // 3. Rows
+     const int vis = std::min(n, th::MaxVisible);
+     const float listH = float(std::max(vis, 1)) * th::RowH;
+     const bool scroll = n > th::MaxVisible;
+@@ -1537,7 +1412,7 @@
+     }
+     y += listH;
+
+-    // 5. Description
++    // 4. Description
+     const Item* cur = n > 0 ? &m.items[size_t(f.sel)] : nullptr;
+     std::string desc = cur ? cur->desc : i18n::tr("Nothing here yet.");
+     if (cur && cur->badge == Badge::Exp)
+@@ -1565,7 +1440,7 @@
+         text(lines[i], x + th::PadX + PX(4), y + PY(6) + lineH * (float(i) + 0.5f), th::TextDesc, th::TextDim, 0);
+     y += descH;
+
+-    // 6. Footer
++    // 5. Footer
+     if (settings.showHints) {
+         bool adj = cur && cur->adjustable();
+         const bool alternate = cur && bool(cur->onRight);
+@@ -1605,9 +1480,9 @@
+         rect(x + w, menuTop, bx, h, bc);
+     }
+
+-    // 7. Text entry box over the list
++    // 6. Text entry box over the list
+     if (g_text.active) {
+-        float bw = w - PX(24), bh = PY(84), bx = x + PX(12), by = settings.y + th::BannerH + th::TitleH + PY(40);
++        float bw = w - PX(24), bh = PY(84), bx = x + PX(12), by = menuTop + th::TitleH + PY(40);
+         rect(bx - PX(2), by - PY(2), bw + PX(4), bh + PY(4), acc);
+         rect(bx, by, bw, bh, 0x0B0814FA);
+         text(g_text.prompt, bx + PX(12), by + PY(18), th::TextSmall, th::TextDim, 0);

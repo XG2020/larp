@@ -18,16 +18,23 @@ internal enum CloseAction
 internal sealed class LauncherPreferences
 {
     private readonly string path;
+    private readonly string trainerPath;
 
     internal string DataDirectory = "";
     internal string GameDirectory = "";
     internal bool PlayIntro;
     internal CloseAction CloseWindow;
     internal int ShaderHeapMiB;
+    internal bool BundledTrainerEnabled { get; private set; }
 
     internal LauncherPreferences(string home)
     {
         path = Path.Combine(home, "launcher-prefs.ini");
+        // Keep this setting when an older launcher writes its own preferences.
+        trainerPath = Path.Combine(home, "bundled-trainer.ini");
+        try { BundledTrainerEnabled = File.ReadAllText(trainerPath, Encoding.UTF8).Trim() == "enabled=1"; }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
         try
         {
             if (!File.Exists(path)) return;
@@ -55,6 +62,12 @@ internal sealed class LauncherPreferences
         }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }
+    }
+
+    internal void SetBundledTrainer(bool enabled)
+    {
+        LauncherFiles.WriteText(trainerPath, enabled ? "enabled=1\n" : "enabled=0\n");
+        BundledTrainerEnabled = enabled;
     }
 
     internal void Save()
@@ -171,10 +184,34 @@ internal static class StandaloneRuntime
     private const string ResourceName = "LarpRuntime.zip";
     private const string HashResourceName = "LarpRuntime.sha256";
     private const string Marker = ".ready";
+    private const string OptionalTrainerRoot = "optional/kerosene";
+    private const string OptionalTrainerPrefix = OptionalTrainerRoot + "/";
+    private const string TrainerBridge = "mods/ViceHook.dll";
+    private const string TrainerPlugin = "bin/mods/Kerosene.asi";
+    private const string TrainerData = "bin/mods/Kerosene";
     private static readonly string[] RequiredFiles = { "bin/launch.ps1", "bin/larp.exe", "options.ini" };
+    private static readonly string[] TrainerFiles = {
+        TrainerBridge, TrainerPlugin, TrainerData + "/settings.ini", TrainerData + "/locales/zh-CN.ini",
+        TrainerData + "/themes/compact.ini"
+    };
+    private static readonly string[] TrainerDirectories = {
+        "mods", "bin/mods", TrainerData, TrainerData + "/locales", TrainerData + "/themes"
+    };
+#if BUNDLED_KEROSENE
+    internal static readonly bool HasBundledTrainer = true;
+#else
+    internal static readonly bool HasBundledTrainer = false;
+#endif
 
     internal static string Prepare(string root)
     {
+        return PrepareForLaunch(root, false);
+    }
+
+    internal static string PrepareForLaunch(string root, bool trainer)
+    {
+        if (trainer && !HasBundledTrainer)
+            throw new InvalidOperationException("此启动器没有内置 Kerosene 修改器。");
         root = Path.GetFullPath(root);
         Directory.CreateDirectory(root);
         RejectReparsePoint(root);
@@ -186,17 +223,19 @@ internal static class StandaloneRuntime
                 throw new InvalidDataException("启动器缺少内置运行文件。");
             // Older packages have only the ZIP resource and still use its digest as their cache key.
             string hash = packagedHash ?? HashBundle(bundle);
-            string installed = Under(root, hash);
-            using (var gate = new Mutex(false, @"Local\LarpLauncher.Runtime." + hash))
+            // The mod loader scans a fixed runtime folder. Keep the two variants installed separately.
+            string key = trainer ? hash + "-kerosene" : hash;
+            string installed = Under(root, key);
+            using (var gate = new Mutex(false, @"Local\LarpLauncher.Runtime." + key))
             {
                 try { gate.WaitOne(); }
                 catch (AbandonedMutexException) { /* The previous extractor stopped. */ }
                 try
                 {
-                    if (Ready(installed, hash)) return installed;
+                    if (Ready(installed, key, trainer)) return installed;
                     if (packagedHash != null && !String.Equals(HashBundle(bundle), hash, StringComparison.Ordinal))
                         throw new InvalidDataException("内置运行包的 SHA-256 校验失败。");
-                    return Install(root, installed, hash, bundle);
+                    return Install(root, installed, key, bundle, trainer);
                 }
                 finally { gate.ReleaseMutex(); }
             }
@@ -228,15 +267,20 @@ internal static class StandaloneRuntime
         }
     }
 
-    private static string Install(string root, string installed, string hash, Stream bundle)
+    private static string Install(string root, string installed, string key, Stream bundle, bool trainer)
     {
         string temp = Under(root, ".extract-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(temp);
         try
         {
-            Extract(temp, bundle);
-            CheckRequiredFiles(temp);
-            File.WriteAllText(Under(temp, Marker), hash, Encoding.ASCII);
+            Extract(temp, bundle, trainer);
+            foreach (string relative in RequiredPaths(trainer))
+            {
+                string path = Under(temp, relative);
+                if (!File.Exists(path) || EmptyTrainerModule(relative, path))
+                    throw new InvalidDataException("启动器运行包缺少文件或文件为空：" + relative);
+            }
+            File.WriteAllText(Under(temp, Marker), key, Encoding.ASCII);
             if (Directory.Exists(installed))
             {
                 RejectReparsePoint(installed);
@@ -257,35 +301,50 @@ internal static class StandaloneRuntime
         }
     }
 
-    private static bool Ready(string folder, string hash)
+    private static bool Ready(string folder, string key, bool trainer)
     {
         if (!Directory.Exists(folder)) return false;
         RejectReparsePoint(folder);
         string marker = Under(folder, Marker);
         if (!File.Exists(marker)) return false;
         RejectReparsePoint(marker);
-        if (!String.Equals(File.ReadAllText(marker, Encoding.ASCII), hash, StringComparison.Ordinal))
+        if (!String.Equals(File.ReadAllText(marker, Encoding.ASCII), key, StringComparison.Ordinal))
             return false;
-        string bin = Under(folder, "bin");
-        if (!Directory.Exists(bin)) return false;
-        RejectReparsePoint(bin);
-        foreach (string relative in RequiredFiles)
+        if (!DirectoryIsReady(folder, "bin")) return false;
+        if (trainer)
+            foreach (string directory in TrainerDirectories)
+                if (!DirectoryIsReady(folder, directory)) return false;
+        foreach (string relative in RequiredPaths(trainer))
         {
             string path = Under(folder, relative);
             if (!File.Exists(path)) return false;
             RejectReparsePoint(path);
+            if (EmptyTrainerModule(relative, path)) return false;
         }
         return true;
     }
 
-    private static void CheckRequiredFiles(string folder)
+    private static bool DirectoryIsReady(string folder, string relative)
     {
-        foreach (string relative in RequiredFiles)
-            if (!File.Exists(Under(folder, relative)))
-                throw new InvalidDataException("启动器运行包缺少文件：" + relative);
+        string path = Under(folder, relative);
+        if (!Directory.Exists(path)) return false;
+        RejectReparsePoint(path);
+        return true;
     }
 
-    private static void Extract(string folder, Stream bundle)
+    private static IEnumerable<string> RequiredPaths(bool trainer)
+    {
+        foreach (string relative in RequiredFiles) yield return relative;
+        if (trainer)
+            foreach (string relative in TrainerFiles) yield return relative;
+    }
+
+    private static bool EmptyTrainerModule(string relative, string path)
+    {
+        return (relative == TrainerBridge || relative == TrainerPlugin) && new FileInfo(path).Length == 0;
+    }
+
+    private static void Extract(string folder, Stream bundle, bool trainer)
     {
         var entries = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         using (var zip = new ZipArchive(bundle, ZipArchiveMode.Read, true))
@@ -299,6 +358,21 @@ internal static class StandaloneRuntime
                     throw new InvalidDataException("运行包包含重复或保留的路径。");
                 foreach (string part in relative.Split('/'))
                     ValidateSegment(part);
+                if (directory && (relative.Equals("optional", StringComparison.OrdinalIgnoreCase)
+                    || relative.Equals(OptionalTrainerRoot, StringComparison.OrdinalIgnoreCase)))
+                    continue;
+                if (relative.Equals(OptionalTrainerRoot, StringComparison.OrdinalIgnoreCase)
+                    || relative.StartsWith(OptionalTrainerPrefix, StringComparison.OrdinalIgnoreCase))
+                {
+                    string trainerPath = relative.Length >= OptionalTrainerPrefix.Length
+                        ? relative.Substring(OptionalTrainerPrefix.Length) : "";
+                    if (!IsTrainerEntry(trainerPath, directory))
+                        throw new InvalidDataException("Kerosene 运行包包含无效路径。");
+                    if (!trainer || directory) continue;
+                    relative = trainerPath;
+                    if (!entries.Add(relative))
+                        throw new InvalidDataException("Kerosene 运行包包含重复路径。");
+                }
                 string target = Under(folder, relative);
                 if (directory)
                 {
@@ -311,6 +385,19 @@ internal static class StandaloneRuntime
                     from.CopyTo(to);
             }
         }
+    }
+
+    private static bool IsTrainerEntry(string path, bool directory)
+    {
+        if (path.StartsWith(TrainerData + "/", StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (directory)
+            return path.Equals(TrainerData, StringComparison.OrdinalIgnoreCase)
+                || path.Equals("mods", StringComparison.OrdinalIgnoreCase)
+                || path.Equals("bin", StringComparison.OrdinalIgnoreCase)
+                || path.Equals("bin/mods", StringComparison.OrdinalIgnoreCase);
+        return path.Equals(TrainerBridge, StringComparison.OrdinalIgnoreCase)
+            || path.Equals(TrainerPlugin, StringComparison.OrdinalIgnoreCase);
     }
 
     private static void ValidateSegment(string part)

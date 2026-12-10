@@ -12,7 +12,7 @@ function Assert-Equal($Expected, $Actual, [string]$Check) {
     if ($Expected -cne $Actual) { throw "$Check (expected '$Expected', received '$Actual')" }
 }
 
-function New-Fixture([string]$Name, [string]$Bundle, [string]$Hash) {
+function New-Fixture([string]$Name, [string]$Bundle, [string]$Hash, [switch]$BundledTrainer) {
     $assemblyPath = Join-Path $work "$Name.dll"
     $compilerArgs = @(
         '/nologo', '/langversion:5', '/codepage:65001', '/target:library', '/platform:x64',
@@ -23,26 +23,62 @@ function New-Fixture([string]$Name, [string]$Bundle, [string]$Hash) {
         [IO.File]::WriteAllText($hashPath, $Hash, [Text.Encoding]::ASCII)
         $compilerArgs += "/resource:$hashPath,LarpRuntime.sha256"
     }
+    if ($BundledTrainer) {
+        $runner = Join-Path $work 'TrainerFixture.cs'
+        [IO.File]::WriteAllText($runner, @'
+using System.Threading;
+using System.Threading.Tasks;
+
+internal static class TrainerFixture
+{
+    internal static string[] PrepareConcurrently(string root)
+    {
+        using (var start = new ManualResetEvent(false))
+        {
+            var work = new Task<string>[4];
+            for (int n = 0; n < work.Length; n++)
+            {
+                bool enabled = n % 2 != 0;
+                work[n] = Task.Factory.StartNew(delegate {
+                    start.WaitOne();
+                    return StandaloneRuntime.PrepareForLaunch(root, enabled);
+                });
+            }
+            start.Set();
+            Task.WaitAll(work);
+            var result = new string[work.Length];
+            for (int n = 0; n < work.Length; n++) result[n] = work[n].Result;
+            return result;
+        }
+    }
+}
+'@)
+        $compilerArgs += '/define:BUNDLED_KEROSENE', $runner
+    }
     & $csc @compilerArgs $storage
     if ($LASTEXITCODE -ne 0) { throw "Fixture compilation failed ($Name)" }
     $assembly = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes($assemblyPath))
-    $type = $assembly.GetType('StandaloneRuntime', $true)
-    $type.GetMethod('Prepare', [Reflection.BindingFlags]'Static,NonPublic')
+    $assembly.GetType('StandaloneRuntime', $true)
 }
 
-function Invoke-Prepare([Reflection.MethodInfo]$Prepare, [string]$Root) {
-    $Prepare.Invoke($null, [object[]]@($Root))
+function Invoke-Prepare([type]$Runtime, [string]$Root) {
+    $Runtime.GetMethod('Prepare', [Reflection.BindingFlags]'Static,NonPublic').Invoke($null, [object[]]@($Root))
 }
 
-function Assert-Rejected([Reflection.MethodInfo]$Prepare, [string]$Root) {
+function Invoke-PrepareForLaunch([type]$Runtime, [string]$Root, [bool]$Trainer) {
+    $Runtime.GetMethod('PrepareForLaunch', [Reflection.BindingFlags]'Static,NonPublic').Invoke($null, [object[]]@($Root, $Trainer))
+}
+
+function Assert-Rejected([type]$Runtime, [string]$Root, [string]$Reason = '*SHA-256*',
+                         [type]$ErrorType = [IO.InvalidDataException], [switch]$Trainer) {
     $rejected = $false
-    try { $null = Invoke-Prepare $Prepare $Root }
+    try { $null = Invoke-PrepareForLaunch $Runtime $Root ([bool]$Trainer) }
     catch {
         $failure = $_.Exception.GetBaseException()
-        if ($failure -isnot [IO.InvalidDataException] -or $failure.Message -notlike '*SHA-256*') { throw }
+        if ($failure.GetType() -ne $ErrorType -or $failure.Message -notlike $Reason) { throw }
         $rejected = $true
     }
-    if (!$rejected) { throw "Expected invalid SHA-256 to refuse installation ($Root)" }
+    if (!$rejected) { throw "Expected installation to be refused ($Root)" }
 }
 
 try {
@@ -95,7 +131,93 @@ try {
     $legacyInstall = Join-Path $legacyRoot $hash
     Assert-Equal $legacyInstall (Invoke-Prepare $legacy $legacyRoot) 'Legacy fallback calculated the ZIP hash'
     Assert-Equal $legacyInstall (Invoke-Prepare $legacy $legacyRoot) 'Legacy fallback reused the installation'
-    Write-Output 'Standalone runtime cold, warm, mismatch, recovery, and legacy tests passed.'
+    Assert-Equal $legacyInstall (Invoke-PrepareForLaunch $legacy $legacyRoot $false) 'Ordinary launch uses the legacy installation'
+    $flags = [Reflection.BindingFlags]'Static,NonPublic'
+    Assert-Equal $false ($legacy.GetField('HasBundledTrainer', $flags).GetValue($null)) 'Legacy edition exposes no bundled trainer'
+    Assert-Rejected $legacy $legacyRoot -Reason '*Kerosene*' -ErrorType ([InvalidOperationException]) -Trainer
+
+    $files = @(
+        'mods/ViceHook.dll', 'bin/mods/Kerosene.asi', 'bin/mods/Kerosene/settings.ini',
+        'bin/mods/Kerosene/locales/zh-CN.ini', 'bin/mods/Kerosene/themes/compact.ini'
+    )
+    $optional = Join-Path $source 'optional/kerosene'
+    foreach ($file in $files) {
+        $path = Join-Path $optional $file
+        $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path))
+        [IO.File]::WriteAllText($path, $file)
+    }
+    $trainerZip = Join-Path $work 'trainer.zip'
+    [IO.Compression.ZipFile]::CreateFromDirectory($source, $trainerZip)
+    $trainerHash = (Get-FileHash -LiteralPath $trainerZip -Algorithm SHA256).Hash.ToLowerInvariant()
+    $trainerEdition = New-Fixture 'Trainer' $trainerZip $trainerHash -BundledTrainer
+    Assert-Equal $true ($trainerEdition.GetField('HasBundledTrainer', $flags).GetValue($null)) 'Trainer edition advertises its bundled trainer'
+    $trainerRoot = Join-Path $work 'trainer-runtime'
+    $off = Join-Path $trainerRoot $trainerHash
+    $on = Join-Path $trainerRoot "$trainerHash-kerosene"
+    $runnerType = $trainerEdition.Assembly.GetType('TrainerFixture', $true)
+    $paths = $runnerType.GetMethod('PrepareConcurrently', $flags).Invoke($null, [object[]]@([string]$trainerRoot))
+    Assert-Equal 4 $paths.Length 'Concurrent launch count'
+    for ($n = 0; $n -lt $paths.Length; $n++) {
+        $expectedPath = if ($n % 2 -eq 0) { $off } else { $on }
+        Assert-Equal $expectedPath $paths[$n] 'Concurrent launches use the selected variant'
+    }
+    Assert-Equal 2 @(Get-ChildItem -LiteralPath $trainerRoot -Directory -Force).Count 'Concurrent launches install each variant just once'
+    foreach ($file in $files) {
+        Assert-Equal $file ([IO.File]::ReadAllText((Join-Path $on $file))) 'Trainer payload installed at its exact mod path'
+        Assert-Equal $false (Test-Path -LiteralPath (Join-Path $off $file)) 'Default variant keeps the trainer out of mod paths'
+    }
+    Assert-Equal $false (Test-Path -LiteralPath (Join-Path $off 'optional')) 'Default variant omits optional entries'
+    Assert-Equal $false (Test-Path -LiteralPath (Join-Path $on 'optional')) 'Enabled variant contains no staging namespace'
+    foreach ($enabled in $false, $true, $false, $true) {
+        $expectedPath = if ($enabled) { $on } else { $off }
+        Assert-Equal $expectedPath (Invoke-PrepareForLaunch $trainerEdition $trainerRoot $enabled) 'Alternating launches keep both ready installations'
+    }
+    Assert-Equal $off (Invoke-Prepare $trainerEdition $trainerRoot) 'Original Prepare remains off in a trainer edition'
+
+    $locale = 'bin/mods/Kerosene/locales/zh-CN.ini'
+    [IO.File]::Delete((Join-Path $on $locale))
+    Assert-Equal $off (Invoke-PrepareForLaunch $trainerEdition $trainerRoot $false) 'Incomplete trainer installation leaves off variant ready'
+    Assert-Equal $on (Invoke-PrepareForLaunch $trainerEdition $trainerRoot $true) 'Trainer variant repairs a missing locale'
+    Assert-Equal $locale ([IO.File]::ReadAllText((Join-Path $on $locale))) 'Repair restored omitted locale'
+    foreach ($module in 'mods/ViceHook.dll', 'bin/mods/Kerosene.asi') {
+        $path = Join-Path $on $module
+        [IO.File]::WriteAllBytes($path, [byte[]]@())
+        Assert-Equal $on (Invoke-PrepareForLaunch $trainerEdition $trainerRoot $true) 'Trainer variant repairs an empty module'
+        Assert-Equal $module ([IO.File]::ReadAllText($path)) 'Repair restored module payload'
+    }
+
+    $plugin = 'bin/mods/Kerosene.asi'
+    $pluginPath = Join-Path $optional $plugin
+    [IO.File]::WriteAllBytes($pluginPath, [byte[]]@())
+    $emptyModuleZip = Join-Path $work 'empty-module.zip'
+    [IO.Compression.ZipFile]::CreateFromDirectory($source, $emptyModuleZip)
+    $emptyModuleHash = (Get-FileHash -LiteralPath $emptyModuleZip -Algorithm SHA256).Hash.ToLowerInvariant()
+    $emptyModuleTrainer = New-Fixture 'EmptyModuleTrainer' $emptyModuleZip $emptyModuleHash -BundledTrainer
+    $emptyModuleRoot = Join-Path $work 'empty-module'
+    Assert-Rejected $emptyModuleTrainer $emptyModuleRoot -Reason '*Kerosene.asi*' -Trainer
+    Assert-Equal 0 @(Get-ChildItem -LiteralPath $emptyModuleRoot -Force).Count 'Empty optional module leaves no installation'
+    [IO.File]::WriteAllText($pluginPath, $plugin)
+
+    [IO.File]::Delete((Join-Path $optional $locale))
+    $partialZip = Join-Path $work 'partial-trainer.zip'
+    [IO.Compression.ZipFile]::CreateFromDirectory($source, $partialZip)
+    $partialHash = (Get-FileHash -LiteralPath $partialZip -Algorithm SHA256).Hash.ToLowerInvariant()
+    $partialTrainer = New-Fixture 'PartialTrainer' $partialZip $partialHash -BundledTrainer
+    $partialRoot = Join-Path $work 'partial'
+    Assert-Rejected $partialTrainer $partialRoot -Reason '*zh-CN.ini*' -Trainer
+    Assert-Equal 0 @(Get-ChildItem -LiteralPath $partialRoot -Force).Count 'Failed optional extraction leaves no runtime marker or files'
+    Assert-Equal (Join-Path $partialRoot $partialHash) (Invoke-PrepareForLaunch $partialTrainer $partialRoot $false) 'Incomplete optional payload remains unused on ordinary launch'
+
+    [IO.File]::WriteAllText((Join-Path $optional 'bin/larp.exe'), 'not a trainer entry')
+    $invalidZip = Join-Path $work 'invalid-trainer.zip'
+    [IO.Compression.ZipFile]::CreateFromDirectory($source, $invalidZip)
+    $invalidHash = (Get-FileHash -LiteralPath $invalidZip -Algorithm SHA256).Hash.ToLowerInvariant()
+    $invalidTrainer = New-Fixture 'InvalidTrainer' $invalidZip $invalidHash -BundledTrainer
+    $invalidRoot = Join-Path $work 'invalid'
+    Assert-Rejected $invalidTrainer $invalidRoot -Reason '*Kerosene*' -Trainer
+    Assert-Equal 0 @(Get-ChildItem -LiteralPath $invalidRoot -Force).Count 'Optional entries cannot overwrite runtime files'
+
+    Write-Output 'Standalone runtime cold, warm, mismatch, recovery, legacy, and trainer variant tests passed.'
 } finally {
     $absolute = (Resolve-Path -LiteralPath $work).ProviderPath
     $prefix = Join-Path $tempRoot 'LarpRuntimeTest-'

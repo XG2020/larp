@@ -42,7 +42,7 @@ The PC presets follow the game's **Default** controller layout. These keys send 
 
 | Shortcut | Action and availability |
 |---|---|
-| `F4` | Check the installed Trainer's shortcut or the game's custom bindings. |
+| `F4` | Open or close Kerosene when enabled in the portable trainer edition. Other mods can define their own shortcuts. |
 | `F5` / `F6` | With keyboard and mouse input enabled, `F5` temporarily forces on-foot bindings and `F6` captures or releases the mouse. |
 | `F7` | Toggle first-person view in regular builds. Requires game version 1.0.2.1. |
 | `F8` | Cycle vehicle camera auto-center through Auto, Off, and On when keyboard and mouse input and the camera hook are available. |
@@ -145,6 +145,12 @@ $env:SDL_GAMECONTROLLERCONFIG = "0500b7e67e0500000920000000006803,Nintendo Switc
 ---
 
 ## 4. Native `mods\` Loader & Trainers (WorldSmith / Z-ROX / Kerosene)
+
+The **portable trainer edition** bundles Kerosene 0.10.1-alpha for the 1.0.2.1 story-mode build. On the launch page, tick **启用内置修改器（F4）** and start Series S or Series X. In game, **F4** opens and closes the Simplified Chinese menu. The compact theme starts with the menu title. Arrow keys navigate, Enter selects, and Backspace goes back. Clearing the checkbox selects the standard runtime on the next launch. Both modes use the selected save and settings directory. [Kerosene release](https://github.com/ACDevkit/Kerosene/releases/tag/v0.10.1-alpha)
+
+The bundled Kerosene settings menu omits Show Logo Banner, Snow (the banner decoration) and Unload Kerosene. You can turn off the bundled trainer in the launcher before starting another session. [Menu patch](../tools/portable-launcher/kerosene/menu-options.patch)
+
+Kerosene is by ACDevkit and its contributors, with ViceHook by 0x000NULL and contributors. KLVS and Z-ROX are credited for the research identified in Kerosene's notices. The trainer edition includes the upstream licences, third-party credits and data attributions under `licenses/kerosene/`.
 
 Enhanced `larp.exe` loads `.dll` and `.asi` mods natively at startup — no `xinput1_4.dll` proxy needed:
 
