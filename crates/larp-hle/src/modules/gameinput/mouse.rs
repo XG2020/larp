@@ -2481,6 +2481,13 @@ fn apply_driving_overrides(
             0.0
         }
     };
+    if !cinematic {
+        *left_y = on(0x10) - on(0x11);
+    }
+    // The wheel uses the original mouse LT/RT values to cycle within a slot.
+    if radial_wheel_active {
+        return;
+    }
     let gas = held_f32(keys, mb, &cfg.move_up);
     let brake = held_f32(keys, mb, &cfg.move_down);
     // In normal driving, LMB fires RB without RMB
@@ -2492,10 +2499,9 @@ fn apply_driving_overrides(
     } else {
         *left_trigger = on(cfg.left_trigger_vk).max(brake);
         *right_trigger = on(cfg.right_trigger_vk).max(gas);
-        if !radial_wheel_active && (mb & MB_LEFT) != 0 {
+        if (mb & MB_LEFT) != 0 {
             *buttons |= RIGHT_SHOULDER;
         }
-        *left_y = on(0x10) - on(0x11);
     }
 }
 
@@ -3351,6 +3357,21 @@ mod tests {
         let (mut cin_buttons, mut cin_lt, mut cin_rt, mut cin_ly) = (0u32, 1.0, 1.0, 0.0);
         apply_driving_overrides(&cfg, &[], MB_LEFT | MB_RIGHT, false, true, &mut cin_buttons, &mut cin_lt, &mut cin_rt, &mut cin_ly);
         assert_eq!((cin_buttons, cin_lt, cin_rt), (0, 1.0, 1.0));
+    }
+
+    #[test]
+    fn driving_radial_wheel_keeps_mouse_triggers_without_ws_latching() {
+        let cfg = default_bindings();
+        let keys = [ks(b'W'), ks(b'S')];
+        for cinematic in [false, true] {
+            for (mouse, triggers) in [(MB_LEFT, (0.0, 1.0)), (MB_RIGHT, (1.0, 0.0)), (0, (0.0, 0.0))] {
+                let (mut lt, mut rt) = triggers;
+                let (mut buttons, mut ly) = (0, 0.0);
+                apply_driving_overrides(&cfg, &keys, mouse, true, cinematic, &mut buttons, &mut lt, &mut rt, &mut ly);
+                assert_eq!((lt, rt), triggers);
+                assert_eq!(buttons & RIGHT_SHOULDER, 0);
+            }
+        }
     }
 
     #[test]
