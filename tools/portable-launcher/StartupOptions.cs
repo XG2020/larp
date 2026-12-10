@@ -60,11 +60,13 @@ internal static class StartupOptionsDialog
         private const string DirectStorageKey = "LARP_DSTORAGE_WORKERS";
         private const string ResidencyKey = "LARP_RESIDENCY_ALIAS_POOL";
         private const string AliasSharingKey = "LARP_ALIAS_SHARE";
+        private const string FrameGenerationBackendKey = "LARP_FG_BACKEND";
 
         private readonly OptionOverrides startupOverrides;
         private readonly OptionOverrides directStorageOverrides;
         private readonly OptionOverrides residencyOverrides;
         private readonly OptionOverrides aliasSharingOverrides;
+        private readonly OptionOverrides streamlineOverrides;
         private readonly StartupOptionValues inherited;
         private readonly Dictionary<ComboBox, Choice> fields = new Dictionary<ComboBox, Choice>();
         private readonly Label guideTitle = TextLabel("");
@@ -76,6 +78,7 @@ internal static class StartupOptionsDialog
             directStorageOverrides = new OptionOverrides(stateDirectory, "directstorage-options.ini");
             residencyOverrides = new OptionOverrides(stateDirectory, "residency-options.ini");
             aliasSharingOverrides = new OptionOverrides(stateDirectory, "alias-sharing-options.ini");
+            streamlineOverrides = new OptionOverrides(stateDirectory, "streamline-options.ini");
             inherited = new StartupOptionValues(stateDirectory, gameDirectory);
 
             Text = "高级启动设置";
@@ -163,6 +166,10 @@ internal static class StartupOptionsDialog
                 new Choice("16", "16 毫秒"), new Choice("32", "32 毫秒"));
 
             AddHeading(options, "NVIDIA 兼容性");
+            if (StandaloneRuntime.HasBundledStreamline)
+                AddField(options, FrameGenerationBackendKey,
+                    new Choice("", "自动（保持现有设置）"), new Choice("ngx", "NGX（默认后端）"),
+                    new Choice("streamline", "NVIDIA Streamline"));
             AddField(options, ResidencyKey, Switches);
             AddField(options, AliasSharingKey,
                 new Choice("", "自动"), new Choice("0", "独立分配"));
@@ -284,6 +291,7 @@ internal static class StartupOptionsDialog
                 case DirectStorageKey: return directStorageOverrides;
                 case ResidencyKey: return residencyOverrides;
                 case AliasSharingKey: return aliasSharingOverrides;
+                case FrameGenerationBackendKey: return streamlineOverrides;
                 default: return startupOverrides;
             }
         }
@@ -331,6 +339,7 @@ internal static class StartupOptionsDialog
                 directStorageOverrides.Save();
                 residencyOverrides.Save();
                 aliasSharingOverrides.Save();
+                streamlineOverrides.Save();
                 DialogResult = DialogResult.OK;
             }
             catch (IOException error) { ShowSaveError(error); }

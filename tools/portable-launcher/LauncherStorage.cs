@@ -201,6 +201,16 @@ internal static class StandaloneRuntime
     private static readonly string[] TrainerDirectories = {
         "mods", "bin/mods", TrainerData, TrainerData + "/locales", TrainerData + "/themes"
     };
+    private static readonly string[] XeSSFiles = {
+        "bin/xess/libxess.dll", "licenses/xess/LICENSE.txt", "licenses/xess/third-party-programs.txt"
+    };
+    private static readonly string[] StreamlineFiles = {
+        "bin/streamline/sl.interposer.dll", "bin/streamline/sl.common.dll",
+        "bin/streamline/sl.dlss_g.dll", "bin/streamline/sl.reflex.dll",
+        "bin/streamline/sl.pcl.dll", "bin/streamline/nvngx_dlssg.dll", "bin/streamline/nvngx_dlss.dll",
+        "licenses/streamline/license.txt", "licenses/streamline/3rd-party-licenses.md",
+        "licenses/streamline/nvngx_dlss.license.txt", "licenses/streamline/reflex.license.txt"
+    };
 #if BUNDLED_KEROSENE
     internal static readonly bool HasBundledTrainer = true;
 #else
@@ -210,6 +220,16 @@ internal static class StandaloneRuntime
     internal static readonly bool HasBundledRadio = true;
 #else
     internal static readonly bool HasBundledRadio = false;
+#endif
+#if BUNDLED_STREAMLINE
+    internal static readonly bool HasBundledStreamline = true;
+#else
+    internal static readonly bool HasBundledStreamline = false;
+#endif
+#if BUNDLED_XESS
+    internal static readonly bool HasBundledXeSS = true;
+#else
+    internal static readonly bool HasBundledXeSS = false;
 #endif
 
     internal static string Prepare(string root)
@@ -299,7 +319,7 @@ internal static class StandaloneRuntime
             foreach (string relative in RequiredPaths(trainer, radio))
             {
                 string path = Under(temp, relative);
-                if (!File.Exists(path) || EmptyModFile(relative, path))
+                if (!File.Exists(path) || EmptyOptionalFile(relative, path))
                     throw new InvalidDataException("启动器运行包缺少文件或文件为空：" + relative);
             }
             File.WriteAllText(Under(temp, Marker), key, Encoding.ASCII);
@@ -337,12 +357,16 @@ internal static class StandaloneRuntime
             foreach (string directory in TrainerDirectories)
                 if (!DirectoryIsReady(folder, directory)) return false;
         if (radio && (!DirectoryIsReady(folder, "mods") || !DirectoryIsReady(folder, "bin/mods"))) return false;
+        if (HasBundledStreamline && (!DirectoryIsReady(folder, "bin/streamline")
+            || !DirectoryIsReady(folder, "licenses") || !DirectoryIsReady(folder, "licenses/streamline"))) return false;
+        if (HasBundledXeSS && (!DirectoryIsReady(folder, "bin/xess")
+            || !DirectoryIsReady(folder, "licenses") || !DirectoryIsReady(folder, "licenses/xess"))) return false;
         foreach (string relative in RequiredPaths(trainer, radio))
         {
             string path = Under(folder, relative);
             if (!File.Exists(path)) return false;
             RejectReparsePoint(path);
-            if (EmptyModFile(relative, path)) return false;
+            if (EmptyOptionalFile(relative, path)) return false;
         }
         return true;
     }
@@ -358,6 +382,10 @@ internal static class StandaloneRuntime
     private static IEnumerable<string> RequiredPaths(bool trainer, bool radio)
     {
         foreach (string relative in RequiredFiles) yield return relative;
+        if (HasBundledXeSS)
+            foreach (string relative in XeSSFiles) yield return relative;
+        if (HasBundledStreamline)
+            foreach (string relative in StreamlineFiles) yield return relative;
         if (trainer)
             foreach (string relative in TrainerFiles) yield return relative;
         if (radio)
@@ -368,10 +396,11 @@ internal static class StandaloneRuntime
         }
     }
 
-    private static bool EmptyModFile(string relative, string path)
+    private static bool EmptyOptionalFile(string relative, string path)
     {
         return (relative == TrainerBridge || relative == TrainerPlugin || relative == RadioPlugin
-            || relative == RadioLibrary) && new FileInfo(path).Length == 0;
+            || relative == RadioLibrary || Array.IndexOf(StreamlineFiles, relative) >= 0 || Array.IndexOf(XeSSFiles, relative) >= 0)
+            && new FileInfo(path).Length == 0;
     }
 
     private static void Extract(string folder, Stream bundle, bool trainer, bool radio)

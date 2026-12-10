@@ -1,8 +1,16 @@
 # larp (Community Enhanced Fork)
 
-## 1.1.17 便携版
+## 1.1.18 便携版
 
 本项目以 LarpCity v1.1.12 为底包，面向 Windows NVIDIA，包含现代 PC 键位、飞行控制、键盘提示、中文启动器，以及此前回移植的水面和块状阴影修复。 [LarpCity v1.1.12](https://github.com/larpcity/larp/releases/tag/v1.1.12)
+
+- 完整版附带 Intel XeSS-SR。通过游戏 F10 的「超分辨率」选择 XeSS，使用 Intel D3D12 SDK 直接渲染。DLSS 和 XeSS 共用一个超分选项。[Intel XeSS SDK](https://github.com/intel/xess/releases/tag/v3.0.2)
+- NVIDIA Streamline 作为 DLSS 补帧后端可在「高级启动设置 → NVIDIA 兼容性」选择，下次启动生效。保留自动和 NGX 选项。[NVIDIA Streamline](https://github.com/NVIDIA-RTX/Streamline/releases/tag/v2.14.16)
+- 「存档管理」按当前数据目录显示槽位及其版本，支持导出和校验恢复。恢复时保留原存档副本。「设置 → 缓存管理」分别显示着色器和管线缓存的位置和大小，可单独清理。
+- 电台设置只在顶部显示当前歌曲文件夹，点击「选择文件夹」更换曲库，再保存设置。启动器图标和游戏窗口图标分别打包。
+- 回移了驾驶轮盘输入、异步完成回调、DirectStorage 请求和磁盘空间保护，以及 D3D12 子资源范围、资源发布顺序和管线描述读取修复。[回移和本机验证记录](docs/windows-nvidia-backport-plan.md)
+
+### 1.1.17 已有改动
 
 - 「高级启动设置 → NVIDIA 兼容性 → 渲染缓冲共享」可以选择「独立分配」，保存后重启游戏生效。本机 RTX 4070 Laptop 用随身望远镜观察傍晚岸线时，树枝上的红绿亮块在这一模式下消失。独立分配会增加显存用量。[水边问题对照](https://github.com/larpcity/larp/issues/1816)
 - F10 的「景深」可以在游戏中切换。关闭后，用户在 Series S 模式实测望远镜里的远景更清楚。默认沿用游戏景深。[景深合成开关](https://github.com/larpcity/larp/pull/4784)
@@ -25,7 +33,7 @@
 
 ### 构建便携启动器
 
-1.1.17 的着色器缓存影响为 `NONE`，可继续使用已有缓存。各项回移的测试条件与结果见[本机验证记录](docs/windows-nvidia-backport-plan.md)。
+各项回移的缓存影响、测试条件与结果见[本机验证记录](docs/windows-nvidia-backport-plan.md)。
 
 在 Windows x64 上安装 Rust、MSVC 和包含 DXC 的 Windows SDK，从仓库根目录编译运行时并打包。
 
@@ -34,7 +42,9 @@ cargo build --locked --release -p larp
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\portable-launcher\Pack.ps1 -OfficialArchive 'C:\path\to\larp-v1.1.12-windows-nvidia-FULL.zip'
 ```
 
-打包脚本从 LarpCity v1.1.12 Windows NVIDIA FULL 包读取运行库，并将本地编译的 `larp.exe` 和替换着色器打入 `target\dist\LarpLauncher-v1.1.17.exe`。可用 `-LauncherTitle` 指定标题，使用 `-LauncherIcon` 和 `-GameWindowIcon` 分别指定启动器和游戏窗口的本地 ICO 文件。 [打包脚本](tools/portable-launcher/Pack.ps1)
+打包脚本从 LarpCity v1.1.12 Windows NVIDIA FULL 包读取运行库，并将本地编译的 `larp.exe` 和替换着色器打入 `target\dist`。可用 `-LauncherTitle` 指定标题。`-LauncherIcon` 指向启动器的多尺寸 ICO，`-GameWindowIcon` 指向游戏窗口的 ICO。两者的 SHA-256 分别记入打包结果。 [打包脚本](tools/portable-launcher/Pack.ps1)
+
+构建包含两种图形 SDK 的版本时，传入 `-StreamlineSdkArchive <Streamline v2.14.16 SDK ZIP>` 和 `-XeSSRuntimeDirectory <XeSS SDK v3.0.2 运行库目录>`。后者需包含未修改的 `libxess.dll`、`LICENSE.txt`、`third-party-programs.txt`。脚本会核对发行文件摘要和签名，将正式运行库及许可说明随 EXE 分发。开发用 SDK 和第三方二进制不进入 Git。
 
 启动时选择你自己的游戏目录。数据目录留空时，存档、设置和键位使用 `%LOCALAPPDATA%\LarpLauncher\profile`。
 

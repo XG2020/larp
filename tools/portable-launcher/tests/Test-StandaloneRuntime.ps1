@@ -12,7 +12,8 @@ function Assert-Equal($Expected, $Actual, [string]$Check) {
     if ($Expected -cne $Actual) { throw "$Check (expected '$Expected', received '$Actual')" }
 }
 
-function New-Fixture([string]$Name, [string]$Bundle, [string]$Hash, [switch]$BundledTrainer) {
+function New-Fixture([string]$Name, [string]$Bundle, [string]$Hash,
+                     [switch]$BundledTrainer, [switch]$BundledStreamline, [switch]$BundledXeSS) {
     $assemblyPath = Join-Path $work "$Name.dll"
     $compilerArgs = @(
         '/nologo', '/langversion:5', '/codepage:65001', '/target:library', '/platform:x64',
@@ -23,6 +24,8 @@ function New-Fixture([string]$Name, [string]$Bundle, [string]$Hash, [switch]$Bun
         [IO.File]::WriteAllText($hashPath, $Hash, [Text.Encoding]::ASCII)
         $compilerArgs += "/resource:$hashPath,LarpRuntime.sha256"
     }
+    if ($BundledStreamline) { $compilerArgs += '/define:BUNDLED_STREAMLINE' }
+    if ($BundledXeSS) { $compilerArgs += '/define:BUNDLED_XESS' }
     if ($BundledTrainer) {
         $runner = Join-Path $work 'TrainerFixture.cs'
         [IO.File]::WriteAllText($runner, @'
@@ -217,7 +220,68 @@ try {
     Assert-Rejected $invalidTrainer $invalidRoot -Reason '*Kerosene*' -Trainer
     Assert-Equal 0 @(Get-ChildItem -LiteralPath $invalidRoot -Force).Count 'Optional entries cannot overwrite runtime files'
 
-    Write-Output 'Standalone runtime cold, warm, mismatch, recovery, legacy, and trainer variant tests passed.'
+    $streamlineSource = Join-Path $work 'streamline-source'
+    [IO.Compression.ZipFile]::ExtractToDirectory($validZip, $streamlineSource)
+    $streamlineFiles = @(
+        'bin/streamline/sl.interposer.dll', 'bin/streamline/sl.common.dll',
+        'bin/streamline/sl.dlss_g.dll', 'bin/streamline/sl.reflex.dll',
+        'bin/streamline/sl.pcl.dll', 'bin/streamline/nvngx_dlssg.dll', 'bin/streamline/nvngx_dlss.dll',
+        'licenses/streamline/license.txt', 'licenses/streamline/3rd-party-licenses.md',
+        'licenses/streamline/nvngx_dlss.license.txt', 'licenses/streamline/reflex.license.txt'
+    )
+    foreach ($path in $streamlineFiles) {
+        $target = Join-Path $streamlineSource $path
+        $null = [IO.Directory]::CreateDirectory((Split-Path -Parent $target))
+        [IO.File]::WriteAllText($target, $path)
+    }
+    $streamlineZip = Join-Path $work 'streamline.zip'
+    [IO.Compression.ZipFile]::CreateFromDirectory($streamlineSource, $streamlineZip)
+    $streamlineHash = (Get-FileHash -LiteralPath $streamlineZip).Hash.ToLowerInvariant()
+    $streamlineEdition = New-Fixture 'Streamline' $streamlineZip $streamlineHash -BundledStreamline
+    Assert-Equal $true ($streamlineEdition.GetField('HasBundledStreamline', $flags).GetValue($null)) 'Streamline edition advertises its payload'
+    Assert-Equal $false ($valid.GetField('HasBundledStreamline', $flags).GetValue($null)) 'Ordinary edition has no Streamline payload'
+    $streamlineRoot = Join-Path $work 'streamline-runtime'
+    $streamlineInstalled = Join-Path $streamlineRoot $streamlineHash
+    Assert-Equal $streamlineInstalled (Invoke-Prepare $streamlineEdition $streamlineRoot) 'Streamline cold installation'
+    foreach ($path in $streamlineFiles) {
+        Assert-Equal $path ([IO.File]::ReadAllText((Join-Path $streamlineInstalled $path))) 'Streamline members install at their exact paths'
+    }
+    $interposer = $streamlineFiles[0]
+    $interposerTarget = Join-Path $streamlineInstalled $interposer
+    [IO.File]::WriteAllBytes($interposerTarget, [byte[]]@())
+    Assert-Equal $streamlineInstalled (Invoke-Prepare $streamlineEdition $streamlineRoot) 'Streamline repairs an empty DLL'
+    Assert-Equal $interposer ([IO.File]::ReadAllText($interposerTarget)) 'Repair restored the runtime DLL'
+    $notice = $streamlineFiles[-1]
+    $noticeTarget = Join-Path $streamlineInstalled $notice
+    [IO.File]::Delete($noticeTarget)
+    Assert-Equal $streamlineInstalled (Invoke-Prepare $streamlineEdition $streamlineRoot) 'Streamline repairs a missing license'
+    Assert-Equal $notice ([IO.File]::ReadAllText($noticeTarget)) 'Repair restored the license text'
+    Assert-Rejected (New-Fixture 'StreamlineMissing' $validZip $hash -BundledStreamline) (Join-Path $work 'streamline-missing') -Reason '*sl.interposer.dll*'
+
+    $xessSource = Join-Path $work 'xess-source'
+    [IO.Compression.ZipFile]::ExtractToDirectory($validZip, $xessSource)
+    $xessFiles = @('bin/xess/libxess.dll', 'licenses/xess/LICENSE.txt', 'licenses/xess/third-party-programs.txt')
+    foreach ($relative in $xessFiles) {
+        $filePath = Join-Path $xessSource $relative
+        $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($filePath))
+        [IO.File]::WriteAllText($filePath, $relative)
+    }
+    $xessZip = Join-Path $work 'xess.zip'
+    [IO.Compression.ZipFile]::CreateFromDirectory($xessSource, $xessZip)
+    $xessHash = (Get-FileHash -LiteralPath $xessZip).Hash.ToLowerInvariant()
+    $xessEdition = New-Fixture 'XeSS' $xessZip $xessHash -BundledXeSS
+    $xessRoot = Join-Path $work 'xess-runtime'
+    $installed = Invoke-Prepare $xessEdition $xessRoot
+    $library = Join-Path $installed $xessFiles[0]
+    [IO.File]::WriteAllBytes($library, [byte[]]@())
+    Assert-Equal $installed (Invoke-Prepare $xessEdition $xessRoot) 'XeSS repairs an empty runtime'
+    Assert-Equal $xessFiles[0] ([IO.File]::ReadAllText($library)) 'XeSS restored the library'
+    [IO.File]::Delete((Join-Path $installed $xessFiles[2]))
+    Assert-Equal $installed (Invoke-Prepare $xessEdition $xessRoot) 'XeSS restores its notices'
+    Assert-Equal $true ([IO.File]::Exists((Join-Path $installed $xessFiles[2]))) 'XeSS notice is present after repair'
+    Assert-Rejected (New-Fixture 'XeSSMissing' $validZip $hash -BundledXeSS) (Join-Path $work 'xess-missing') -Reason '*libxess.dll*'
+
+    Write-Output 'Standalone runtime, legacy repair, trainer, Streamline and XeSS checks passed.'
 } finally {
     $absolute = (Resolve-Path -LiteralPath $work).ProviderPath
     $prefix = Join-Path $tempRoot 'LarpRuntimeTest-'

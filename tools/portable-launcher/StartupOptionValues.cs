@@ -91,6 +91,7 @@ internal sealed class StartupOptionValues
             case "LARP_PIPELINE_WAIT_MS": return "0";
             case "LARP_RESIDENCY_ALIAS_POOL": return "0";
             case "LARP_ALIAS_SHARE": return "";
+            case "LARP_FG_BACKEND": return "";
             case "LARP_MFG_UNLOCKER": return Menu("mfg_unlocker") == "1" ? "1" : "0";
             case "LARP_CVV": return cvv;
             default: throw new ArgumentException("Unknown startup option.", "key");

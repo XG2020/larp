@@ -9,7 +9,9 @@ param(
     [ValidateLength(1, 63)][ValidatePattern('\A(?=.*\S)[^\p{Cc}]+\z')][string]$LauncherTitle,
     [string]$TrainerArchive,
     [string]$TrainerSourceDirectory,
-    [string]$RadioPlugin
+    [string]$RadioPlugin,
+    [string]$StreamlineSdkArchive,
+    [string]$XeSSRuntimeDirectory
 )
 
 $ErrorActionPreference = 'Stop'
@@ -17,12 +19,33 @@ $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).ProviderPa
 $baseVersion = 'v1.1.12'
 $baseCommit = '0890fd3009923a129944a3ae8eff21adc47c72c7'
 $officialHash = '26EAB6AF6213767B671CA43051541E0BAD38EE9A826B1352A8AA4A9D1E2B02BD'
-$version = '1.1.17'
+$version = '1.1.18'
 $trainerVersion = 'v0.10.1-alpha'
 $trainerHash = 'EAE4D5C6810EFA65087279B0241FBA6A45CDFAA9B43CEE0549D60D37D0FEF537'
 $trainerRelease = "https://github.com/ACDevkit/Kerosene/releases/tag/$trainerVersion"
 $radioHash = 'AEE32DE6D9623A5D93B7508A1EEF138C4CAEF1E3273005374A17F9173CC356E7'
 $radioRelease = 'https://github.com/Salutatorian/our-radio/releases/tag/v0.2.0'
+$xessRelease = 'https://github.com/intel/xess/releases/tag/v3.0.2'
+$xessMembers = [ordered]@{
+    'libxess.dll' = '251659DD84A3E84DE67C886A4186E01F3ECA49B00641906FE38BB6B807E5D5B7'
+    'LICENSE.txt' = '784BE42C39A4A4D03CF85D88E15E59D75828FCA773CE45B8DBFFFBD7EAF208DF'
+    'third-party-programs.txt' = 'E8D8899DBFC4DE0E8CA25560BE9358E03C1405D7C956D20A1838C3C709B9B51C'
+}
+$streamlineVersion = 'v2.14.16'
+$streamlineRelease = "https://github.com/NVIDIA-RTX/Streamline/releases/tag/$streamlineVersion"
+# Byte-for-byte x64 production members from the official release, excluding the development SDK.
+$streamlineMembers = [ordered]@{
+    'bin/x64/sl.interposer.dll'     = 'B1D7395AEBD7B9722841D64DCF7433680020B6A8E421F851C16D5BA0C2182EDF'
+    'bin/x64/sl.common.dll'         = '38EEA3B4209AFC455636EA372B5933D65FCC13BECEC6C84D101DCFC4D8648F75'
+    'bin/x64/sl.dlss_g.dll'         = '3ED9538DF724993BEA8A050195A6A78B9C8C8A566D5B05ADE477AAB3C390E90F'
+    'bin/x64/sl.reflex.dll'         = '443577E869352436FF7EC8F4D9C90418D3E95368436CE219261E0F4F07A38122'
+    'bin/x64/sl.pcl.dll'            = '5698C38E722318681F215C9FE68E45B9BEDD51378ACC699D8EEE26E961E57770'
+    'bin/x64/nvngx_dlssg.dll'       = '8D59D49B36410DD6B62FEF2503A5871D347415BD85D943FA0848563A95DD50C7'
+    'bin/x64/nvngx_dlss.license.txt' = '3027F23CA5A46DD9CB8183FBD522983A86F64D7DAAC5982912BF9F214671F294'
+    'bin/x64/reflex.license.txt'    = 'EBF83C07FB3B2939908C3795D887AFDE3161C89A28BA391724EFC784CE1BDABE'
+    'license.txt'                 = '7B6F23E7D6F3AD6292F9308D2B42CDC3D82AE4E9B2ABB55F230279D83BEDD43D'
+    '3rd-party-licenses.md'         = 'CB251639994465F31D2178C16ACEDF1FF4F9CEF1C370A09782ED36D4C86C1DCA'
+}
 if (!$NativePath) { $NativePath = Join-Path $repo 'target/release/larp.exe' }
 if (!$CompiledShaderDir) { $CompiledShaderDir = Join-Path $repo 'target/shader-replace' }
 if (!$OutputPath) {
@@ -97,6 +120,8 @@ if ($TrainerSourceDirectory -and !$TrainerArchive) { throw '-TrainerSourceDirect
 $trainerFile = if ($TrainerArchive) { Resolve-InputFile $TrainerArchive }
 if ($RadioPlugin -and !$trainerFile) { throw 'Our Radio requires the ViceHook bridge from -TrainerArchive.' }
 $radioFile = if ($RadioPlugin) { Resolve-InputFile $RadioPlugin }
+$streamlineFile = if ($StreamlineSdkArchive) { Resolve-InputFile $StreamlineSdkArchive }
+$xessDir = if ($XeSSRuntimeDirectory) { (Resolve-Path -LiteralPath $XeSSRuntimeDirectory).ProviderPath }
 $native = Resolve-InputFile $NativePath
 $nativeHash = (Get-FileHash -LiteralPath $native -Algorithm SHA256).Hash
 $CompiledShaderDir = (Resolve-Path -LiteralPath $CompiledShaderDir).ProviderPath
@@ -129,6 +154,71 @@ function Add-PackText([string]$Name, [string]$Text) {
     $entry.LastWriteTime = $entryTime
     $writer = [IO.StreamWriter]::new($entry.Open(), [Text.UTF8Encoding]::new($false))
     try { $writer.Write($Text) } finally { $writer.Dispose() }
+}
+
+function Add-PackXeSS([string]$Directory) {
+    foreach ($name in $xessMembers.Keys) {
+        $path = Resolve-InputFile (Join-Path $Directory $name)
+        $stream = [IO.File]::OpenRead($path)
+        try {
+            if ((Get-FileHash -InputStream $stream -Algorithm SHA256).Hash -cne $xessMembers[$name]) {
+                throw "Intel XeSS SDK v3.0.2 component digest differs: $name"
+            }
+            $stream.Position = 0
+            if ($name -eq 'libxess.dll') {
+                $signature = Get-AuthenticodeSignature -LiteralPath $path
+                if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch '(?:^|,\s*)O=Intel Corporation(?:,|$)') {
+                    throw 'Intel XeSS-SR must have a valid Intel Corporation signature.'
+                }
+                Add-PackStream 'bin/xess/libxess.dll' $stream
+            } else {
+                Add-PackStream "licenses/xess/$name" $stream
+            }
+        } finally { $stream.Dispose() }
+    }
+}
+
+function Add-PackStreamline([string]$Path) {
+    $archiveSource = [IO.File]::OpenRead($Path)
+    try {
+        $digest = (Get-FileHash -InputStream $archiveSource -Algorithm SHA256).Hash
+        $archiveSource.Position = 0
+        $sdk = [IO.Compression.ZipArchive]::new($archiveSource, [IO.Compression.ZipArchiveMode]::Read, $true)
+        try {
+            foreach ($name in $streamlineMembers.Keys) {
+                $matches = @($sdk.Entries | Where-Object { $_.FullName -ceq $name })
+                if ($matches.Count -ne 1) { throw "Streamline $streamlineVersion needs exactly one $name." }
+                $entry = $matches[0]
+                $source = $entry.Open()
+                try { $memberHash = (Get-FileHash -InputStream $source -Algorithm SHA256).Hash }
+                finally { $source.Dispose() }
+                if ($memberHash -cne $streamlineMembers[$name]) {
+                    throw "Streamline $streamlineVersion production SHA-256 mismatch for $name."
+                }
+                $leaf = [IO.Path]::GetFileName($name)
+                $source = $entry.Open()
+                try {
+                    if ($leaf.EndsWith('.dll', [StringComparison]::OrdinalIgnoreCase)) {
+                        $verifyFile = Join-Path $staging 'streamline-signature.dll'
+                        try {
+                            $verify = [IO.File]::Open($verifyFile, 'CreateNew', 'Write', 'None')
+                            try { $source.CopyTo($verify) } finally { $verify.Dispose() }
+                            $signature = Get-AuthenticodeSignature -LiteralPath $verifyFile
+                            if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch '(?:^|,\s*)O=NVIDIA Corporation(?:,|$)') {
+                                throw "Streamline signature of $leaf is not valid NVIDIA Authenticode ($($signature.Status))."
+                            }
+                            Add-PackFile "bin/streamline/$leaf" $verifyFile
+                        } finally {
+                            if ([IO.File]::Exists($verifyFile)) { [IO.File]::Delete($verifyFile) }
+                        }
+                    } else {
+                        Add-PackStream "licenses/streamline/$leaf" $source
+                    }
+                } finally { $source.Dispose() }
+            }
+        } finally { $sdk.Dispose() }
+        return $digest
+    } finally { $archiveSource.Dispose() }
 }
 
 function Add-PackTrainer([string]$Path, [string]$MenuPath) {
@@ -244,6 +334,24 @@ try {
                 $build += "Optional Our Radio v0.2.0 by Salutatorian, $radioRelease"
                 $build += "our-radio.asi SHA-256 $radioHash"
             }
+            if ($streamlineFile) {
+                $streamlineArchiveHash = Add-PackStreamline $streamlineFile
+                # The shared NGX context starts in Streamline's plug-in folder.
+                # Keep the exact super-resolution model from the pinned FULL archive there too.
+                $sharedSrModel = $official.GetEntry('Larp/bin/dlss/nvngx_dlss.dll')
+                $source = $sharedSrModel.Open()
+                try { Add-PackStream 'bin/streamline/nvngx_dlss.dll' $source } finally { $source.Dispose() }
+                $build += "Optional NVIDIA Streamline $streamlineVersion production x64, $streamlineRelease"
+                $build += "Streamline input ZIP SHA-256 $streamlineArchiveHash (production members pinned individually)"
+                $build += 'Streamline uses the same pinned DLSS-SR model as bin/dlss'
+            }
+            if ($xessDir) {
+                Add-PackXeSS $xessDir
+                $build += "Intel XeSS-SR 2.0.2.68 from SDK v3.0.2, $xessRelease"
+                $build += "libxess.dll SHA-256 $($xessMembers['libxess.dll'])"
+            }
+            if ($launcherIco) { $build += "Launcher EXE icon SHA-256 $((Get-FileHash -LiteralPath $launcherIco).Hash)" }
+            if ($gameIco) { $build += "Game window icon SHA-256 $((Get-FileHash -LiteralPath $gameIco).Hash)" }
             Add-PackText 'BUILD.txt' (($build -join "`n") + "`n")
         } finally { $bundle.Dispose() }
     } finally { $official.Dispose() }
@@ -258,6 +366,8 @@ try {
     )
     if ($trainerFile) { $compilerArgs += '/define:BUNDLED_KEROSENE' }
     if ($radioFile) { $compilerArgs += '/define:BUNDLED_OUR_RADIO' }
+    if ($streamlineFile) { $compilerArgs += '/define:BUNDLED_STREAMLINE' }
+    if ($xessDir) { $compilerArgs += '/define:BUNDLED_XESS' }
     if ($launcherIco) { $compilerArgs += "/win32icon:$launcherIco" }
     if ($LauncherTitle) {
         $escapedTitle = -join ($LauncherTitle.ToCharArray() | ForEach-Object { '\u{0:x4}' -f [int]$_ })
@@ -295,6 +405,13 @@ internal static partial class LauncherBranding
         $result['TrainerMenuSHA256'] = $trainerMenuHash
     }
     if ($radioFile) { $result['RadioPluginSHA256'] = $radioHash }
+    if ($streamlineFile) {
+        $result['StreamlineVersion'] = $streamlineVersion
+        $result['StreamlineArchiveSHA256'] = $streamlineArchiveHash
+    }
+    if ($xessDir) { $result['XeSSRuntimeSHA256'] = $xessMembers['libxess.dll'] }
+    if ($launcherIco) { $result['LauncherIconSHA256'] = (Get-FileHash -LiteralPath $launcherIco).Hash }
+    if ($gameIco) { $result['GameWindowIconSHA256'] = (Get-FileHash -LiteralPath $gameIco).Hash }
     [pscustomobject]$result | ConvertTo-Json -Compress
 } finally {
     if ([IO.File]::Exists($bundlePath)) { [IO.File]::Delete($bundlePath) }

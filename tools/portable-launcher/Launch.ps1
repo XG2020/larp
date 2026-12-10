@@ -90,6 +90,26 @@ Set-LauncherOptions (Join-Path $here 'residency-options.ini') @{
 Set-LauncherOptions (Join-Path $here 'alias-sharing-options.ini') @{
     LARP_ALIAS_SHARE = '^0$'
 }
+Set-LauncherOptions (Join-Path $here 'streamline-options.ini') @{
+    LARP_FG_BACKEND = '^(ngx|streamline)$'
+}
+
+$backendMessage = $null
+if ($env:LARP_FG_BACKEND -eq 'streamline') {
+    $streamline = Join-Path $bin 'streamline'
+    $required = 'sl.interposer.dll', 'sl.common.dll', 'sl.dlss_g.dll', 'sl.reflex.dll', 'sl.pcl.dll',
+        'nvngx_dlssg.dll', 'nvngx_dlss.dll'
+    $missing = @($required | Where-Object { ![IO.File]::Exists((Join-Path $streamline $_)) })
+    if ($missing.Count) {
+        $env:LARP_FG_BACKEND = 'ngx'
+        $backendMessage = "launcher: Streamline runtime incomplete (missing $($missing -join ', ')); using NGX."
+    } else {
+        $env:LARP_STREAMLINE_DIR = $streamline
+        $backendMessage = 'launcher: DLSS frame-generation backend requested: NVIDIA Streamline.'
+    }
+} elseif ($env:LARP_FG_BACKEND -eq 'ngx') {
+    $backendMessage = 'launcher: DLSS frame-generation backend requested: NGX.'
+}
 
 $logs = Join-Path $here 'logs'
 foreach ($folder in $env:LARP_CACHE_DIR, $env:LARP_DATA_DIR, $logs) {
@@ -130,6 +150,11 @@ try {
         $radioLease = Open-OurRadioLibrary -ModuleDirectory (Join-Path $bin 'mods') -MusicDirectory $music -StationName $station
     }
     $output = [IO.File]::Open($log, 'Create', 'Write', 'Read')
+    if ($backendMessage) {
+        $messageBytes = [Text.Encoding]::UTF8.GetBytes($backendMessage + "`n")
+        $output.Write($messageBytes, 0, $messageBytes.Length)
+        $output.Flush()
+    }
     $errors = [IO.File]::Open($errorLog, 'Create', 'Write', 'Read')
     if (!$process.Start()) { throw 'Could not start larp.exe' }
     $copyOutput = $process.StandardOutput.BaseStream.CopyToAsync($output)

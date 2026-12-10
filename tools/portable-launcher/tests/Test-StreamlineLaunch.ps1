@@ -1,0 +1,104 @@
+# Runs the launcher script against a small process that reports its environment.
+$ErrorActionPreference = 'Stop'
+$tempRoot = (Resolve-Path -LiteralPath ([IO.Path]::GetTempPath())).ProviderPath
+$work = Join-Path $tempRoot ('LarpStreamlineLaunchTest-' + [Guid]::NewGuid().ToString('N'))
+$null = [IO.Directory]::CreateDirectory($work)
+
+function Assert-Equal($Expected, $Actual, [string]$Check) {
+    if ($Expected -cne $Actual) { throw "$Check (expected '$Expected', received '$Actual')" }
+}
+
+try {
+    $bin = Join-Path $work 'bin'
+    $game = Join-Path $work 'game'
+    $profile = Join-Path $work 'profile'
+    foreach ($dir in $bin, $game, $profile) { $null = [IO.Directory]::CreateDirectory($dir) }
+    $launch = Join-Path $bin 'launch.ps1'
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../Launch.ps1') -Destination $launch
+    [IO.File]::WriteAllText((Join-Path $game 'game_scarlett_master.exe'), 'title fixture')
+    [IO.File]::WriteAllText((Join-Path $profile 'game-dir.txt'), $game)
+    $source = Join-Path $work 'CheckEnvironment.cs'
+    [IO.File]::WriteAllText($source, @'
+using System;
+internal static class CheckEnvironment {
+    public static void Main() {
+        foreach (string key in new[] {
+            "LARP_FG_BACKEND", "LARP_STREAMLINE_DIR", "LARP_STREAMLINE_VERIFY"
+        }) {
+            Console.WriteLine(key + "=" + (Environment.GetEnvironmentVariable(key) ?? "<unset>"));
+        }
+    }
+}
+'@)
+    $csc = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
+    $native = Join-Path $bin 'larp.exe'
+    & $csc /nologo /target:exe /platform:x64 "/out:$native" $source
+    if ($LASTEXITCODE) { throw "Could not compile the launcher fixture ($LASTEXITCODE)" }
+    $shell = Join-Path $env:WINDIR 'System32/WindowsPowerShell/v1.0/powershell.exe'
+    $options = Join-Path $profile 'streamline-options.ini'
+    $log = Join-Path $profile 'logs/play.log'
+    $runtime = Join-Path $bin 'streamline'
+
+    function Launch-ForTest([AllowNull()][string]$Option, [int]$ExpectedExit) {
+        if ($Option) { [IO.File]::WriteAllText($options, $Option) }
+        else { [IO.File]::Delete($options) }
+        if ([IO.File]::Exists($log)) { [IO.File]::Delete($log) }
+        $start = [Diagnostics.ProcessStartInfo]::new()
+        $start.FileName = $shell
+        $start.Arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$launch`" -StateDirectory `"$profile`""
+        $start.UseShellExecute = $false
+        $start.CreateNoWindow = $true
+        $start.RedirectStandardOutput = $true
+        $start.RedirectStandardError = $true
+        $start.EnvironmentVariables['LARP_FG_BACKEND'] = 'streamline'
+        $start.EnvironmentVariables['LARP_STREAMLINE_VERIFY'] = '0'
+        $start.EnvironmentVariables['LARP_STREAMLINE_DIR'] = (Join-Path $work 'unexpected')
+        $process = [Diagnostics.Process]::Start($start)
+        try {
+            $out = $process.StandardOutput.ReadToEndAsync()
+            $errorOut = $process.StandardError.ReadToEndAsync()
+            if (!$process.WaitForExit(30000)) { $process.Kill(); throw 'Launch fixture timed out.' }
+            Assert-Equal $ExpectedExit $process.ExitCode ($out.GetAwaiter().GetResult() + $errorOut.GetAwaiter().GetResult())
+            if ($ExpectedExit) { return $errorOut.GetAwaiter().GetResult() }
+            return [IO.File]::ReadAllLines($log)
+        } finally { $process.Dispose() }
+    }
+
+    $automatic = @(Launch-ForTest $null 0)
+    if ($automatic -cnotcontains 'LARP_FG_BACKEND=<unset>' -or $automatic -cnotcontains 'LARP_STREAMLINE_DIR=<unset>') {
+        throw 'Automatic mode must ignore ambient Streamline settings.'
+    }
+    $ngx = @(Launch-ForTest 'LARP_FG_BACKEND=ngx' 0)
+    if ($ngx -cnotcontains 'LARP_FG_BACKEND=ngx' -or $ngx -cnotcontains 'LARP_STREAMLINE_DIR=<unset>') {
+        throw 'Explicit NGX selection was not passed to the process.'
+    }
+    $incomplete = @(Launch-ForTest 'LARP_FG_BACKEND=streamline' 0)
+    if ($incomplete -cnotcontains 'LARP_FG_BACKEND=ngx' -or $incomplete -cnotcontains 'LARP_STREAMLINE_DIR=<unset>' -or
+        !($incomplete -cmatch 'Streamline runtime incomplete.*using NGX')) {
+        throw 'Missing optional Streamline files did not fall back to NGX with a log message.'
+    }
+    $null = [IO.Directory]::CreateDirectory($runtime)
+    foreach ($leaf in 'sl.interposer.dll', 'sl.common.dll', 'sl.dlss_g.dll', 'sl.reflex.dll', 'sl.pcl.dll',
+                      'nvngx_dlssg.dll', 'nvngx_dlss.dll') {
+        [IO.File]::WriteAllText((Join-Path $runtime $leaf), 'presence fixture, never loaded')
+    }
+    $streamline = @(Launch-ForTest 'LARP_FG_BACKEND=streamline' 0)
+    if ($streamline -cnotcontains 'LARP_FG_BACKEND=streamline' -or
+        $streamline -cnotcontains "LARP_STREAMLINE_DIR=$runtime" -or
+        $streamline -cnotcontains 'LARP_STREAMLINE_VERIFY=<unset>') {
+        throw 'Streamline did not use the bundled runtime or inherited a signature bypass.'
+    }
+    $invalid = Launch-ForTest 'LARP_FG_BACKEND=other' 1
+    if (!$invalid.Contains('Invalid launcher startup option') -or [IO.File]::Exists($log)) {
+        throw 'An invalid backend reached the launch process.'
+    }
+    Write-Output 'Streamline launch automatic, NGX, bundled, missing-runtime, and validation tests passed.'
+} finally {
+    $absolute = (Resolve-Path -LiteralPath $work).ProviderPath
+    $prefix = Join-Path $tempRoot 'LarpStreamlineLaunchTest-'
+    if ($absolute -ine $work -or !$absolute.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase) -or
+        ((Get-Item -LiteralPath $absolute).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw "Unsafe fixture cleanup path $absolute"
+    }
+    Remove-Item -LiteralPath $absolute -Recurse -Force
+}
