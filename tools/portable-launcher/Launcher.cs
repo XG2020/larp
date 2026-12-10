@@ -17,7 +17,7 @@ internal static class LauncherProgram
     }
 }
 
-internal sealed class Launcher : NavyWindow
+internal sealed partial class Launcher : NavyWindow
 {
     private const string GameExecutable = "game_scarlett_master.exe";
     private const string ProjectUrl = "https://github.com/XG2020/larp";
@@ -33,21 +33,26 @@ internal sealed class Launcher : NavyWindow
     private const int HelpHeadingHeight = 30;
     private const int HelpRowHeight = 48;
     private static readonly int[] ShaderHeapSizes = { 0, 1024, 2048 };
-    private static readonly string[] Titles = { "启动游戏", "启动器设置", "使用说明" };
+    private const int ExtensionsPage = 3;
+    private const int RadioPage = 4;
+    private static readonly string[] Titles = { "启动游戏", "启动器设置", "使用说明", "模组管理", "电台设置" };
     private static readonly string[] Subtitles = {
         "选择游戏目录、着色器堆和主机模式。",
         "管理存档与配置所在的目录、开场动画和窗口行为。",
-        "启动器各项设置及游戏内快捷键。"
+        "启动器各项设置及游戏内快捷键。",
+        "管理内置组件，以及通过 LARP 模组目录加载的扩展。",
+        "选择本地曲库和游戏内显示的电台名称。"
     };
 
     private readonly string launcherHome;
     private readonly string defaultStateDirectory;
     private readonly LauncherPreferences preferences;
+    private readonly LauncherModLibrary modLibrary;
     private readonly Icon executableIcon;
     private string stateDirectory;
 
-    private readonly Panel[] pages = new Panel[3];
-    private readonly Button[] navButtons = new Button[3];
+    private readonly Panel[] pages = new Panel[Titles.Length];
+    private readonly Button[] navButtons = new Button[Titles.Length];
     private readonly ToolTip tips = new ToolTip();
     private Label pageTitle;
     private Label pageSubtitle;
@@ -62,7 +67,6 @@ internal sealed class Launcher : NavyWindow
     private ComboBox frameRateDropdown;
     private TextBox streamBudgetField;
     private string optionsDirectory;
-    private CheckBox bundledTrainer;
     private Button seriesS;
     private Button seriesX;
     private NotifyIcon tray;
@@ -72,15 +76,21 @@ internal sealed class Launcher : NavyWindow
     private bool explicitExit;
 
     internal Launcher()
-        : this(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LarpLauncher"))
+        : this(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LarpLauncher"),
+               Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "larp", "mods"))
     {
     }
 
-    internal Launcher(string home) : base(true, true)
+    internal Launcher(string home) : this(home, Path.Combine(home, "larp-user", "mods"))
+    {
+    }
+
+    internal Launcher(string home, string modsDirectory) : base(true, true)
     {
         launcherHome = home;
         defaultStateDirectory = Path.Combine(launcherHome, "profile");
         preferences = new LauncherPreferences(launcherHome);
+        modLibrary = new LauncherModLibrary(modsDirectory);
         try { stateDirectory = ResolveStateDirectory(preferences.DataDirectory); }
         catch (Exception error)
         {
@@ -123,7 +133,7 @@ internal sealed class Launcher : NavyWindow
         frame.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         Controls.Add(frame);
 
-        var menu = Grid(1, 46, 24, 24, 44, 44, 44);
+        var menu = Grid(1, 46, 24, 24, 44, 44, 44, 44, 44);
         menu.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         menu.RowStyles.Add(new RowStyle(SizeType.Absolute, 37));
         menu.Padding = new Padding(16, 25, 16, 18);
@@ -134,21 +144,22 @@ internal sealed class Launcher : NavyWindow
         var version = LabelText(LauncherBranding.Version, 10);
         version.ForeColor = NavText;
         menu.Controls.Add(version, 0, 1);
-        string[] nav = { "启动", "设置", "使用说明" };
+        string[] nav = { "启动", "设置", "使用说明", "模组管理", "电台设置" };
+        int[] navOrder = { 0, 1, ExtensionsPage, RadioPage, 2 };
         for (int index = 0; index < nav.Length; index++)
         {
-            int page = index;
-            Button button = LauncherButtons.Create(nav[index], Sidebar, NavText);
+            int page = navOrder[index];
+            Button button = LauncherButtons.Create(nav[page], Sidebar, NavText);
             button.Margin = new Padding(0, 0, 0, 5);
             button.Padding = new Padding(10, 0, 0, 0);
             button.TextAlign = ContentAlignment.MiddleLeft;
             button.Click += delegate { SelectPage(page); };
-            navButtons[index] = button;
+            navButtons[page] = button;
             menu.Controls.Add(button, 0, index + 3);
         }
         Button logs = LauncherButtons.Create("打开日志", Color.FromArgb(37, 54, 80), NavText);
         logs.Click += delegate { OpenLogs(); };
-        menu.Controls.Add(logs, 0, 7);
+        menu.Controls.Add(logs, 0, nav.Length + 4);
         frame.Controls.Add(menu, 0, 0);
 
         var main = Grid(1, 44, 29);
@@ -165,6 +176,8 @@ internal sealed class Launcher : NavyWindow
         pages[0] = HostPage(BuildHome());
         pages[1] = HostPage(BuildSettings());
         pages[2] = HostPage(BuildHelp());
+        pages[ExtensionsPage] = HostPage(BuildExtensions());
+        pages[RadioPage] = HostPage(BuildRadioSettings());
         foreach (Panel panel in pages) stage.Controls.Add(panel);
         main.Controls.Add(stage, 0, 2);
 
@@ -240,42 +253,11 @@ internal sealed class Launcher : NavyWindow
         modes.Controls.Add(fidelity, 1, 0);
         content.Controls.Add(modes, 0, 4);
 
-        var shortcuts = LabelText("F9  性能面板     F10  设置菜单     Alt + Enter  无边框全屏", 9.5F);
+        string keys = StandaloneRuntime.HasBundledTrainer ? "F4  修改器  ·  " : "";
+        var shortcuts = LabelText(keys + "F9  性能面板  ·  F10  设置菜单  ·  Alt + Enter  无边框全屏", 9.5F);
         shortcuts.ForeColor = Muted;
-        if (StandaloneRuntime.HasBundledTrainer)
-        {
-            var controls = Grid(2);
-            controls.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 183));
-            controls.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            bundledTrainer = new CheckBox {
-                Name = "BundledTrainer", Text = "启用内置修改器（F4）",
-                AccessibleDescription = "下次启动时加载 Kerosene。进入游戏后按 F4 打开修改器。",
-                Checked = preferences.BundledTrainerEnabled, Dock = DockStyle.Fill, Margin = Padding.Empty
-            };
-            tips.SetToolTip(bundledTrainer, bundledTrainer.AccessibleDescription);
-            bundledTrainer.CheckedChanged += SaveBundledTrainer;
-            controls.Controls.Add(bundledTrainer, 0, 0);
-            controls.Controls.Add(shortcuts, 1, 0);
-            content.Controls.Add(controls, 0, 5);
-        }
-        else content.Controls.Add(shortcuts, 0, 5);
+        content.Controls.Add(shortcuts, 0, 5);
         return content;
-    }
-
-    private void SaveBundledTrainer(object sender, EventArgs args)
-    {
-        bool enabled = bundledTrainer.Checked;
-        if (enabled == preferences.BundledTrainerEnabled) return;
-        try
-        {
-            preferences.SetBundledTrainer(enabled);
-            SetStatus(enabled ? "下次启动将加载修改器，进入游戏后按 F4 打开。" : "下次启动将关闭内置修改器。");
-        }
-        catch (Exception error)
-        {
-            bundledTrainer.Checked = preferences.BundledTrainerEnabled;
-            ShowError("无法保存修改器设置", error.Message);
-        }
     }
 
     private Control MakeMode(bool useSeriesS, out Button launch)
@@ -434,7 +416,7 @@ internal sealed class Launcher : NavyWindow
 
         AddHelpCard(content, "游戏内快捷键", new[,] {
             { "F4 / Alt + F4", StandaloneRuntime.HasBundledTrainer
-                ? "在启动页启用内置修改器后，进入游戏按 F4 打开 Kerosene。Alt + F4 关闭游戏窗口。"
+                ? "在「模组管理」启用内置修改器后，进入游戏按 F4 打开 Kerosene。Alt + F4 关闭游戏窗口。"
                 : "F4 的用途由当前安装的修改器或自定义键位决定。Alt + F4 关闭游戏窗口。" },
             { "Backspace", "外置 MFG Unlocker 成功加载后，打开插件菜单。" },
             { "F5 / F6", "键鼠输入可用时，F5 临时切换步行键位，F6 捕获或释放鼠标。" },
@@ -540,6 +522,8 @@ internal sealed class Launcher : NavyWindow
         pageTitle.Text = Titles[page];
         pageSubtitle.Text = Subtitles[page];
         AcceptButton = page == 0 && !launching ? seriesS : null;
+        if (page == ExtensionsPage) RefreshExtensions();
+        if (page == ExtensionsPage || page == RadioPage) RefreshRadioContext(false);
     }
 
     private string ResolveStateDirectory(string value)
@@ -693,7 +677,7 @@ internal sealed class Launcher : NavyWindow
         string state = stateDirectory;
         string mode = useSeriesS ? "Series S" : "Series X";
         bool playIntro = preferences.PlayIntro;
-        bool useTrainer = bundledTrainer != null && bundledTrainer.Checked;
+        bool useTrainer = StandaloneRuntime.HasBundledTrainer && preferences.BundledTrainerEnabled;
         int heapMiB = ShaderHeapSizes[shaderHeapDropdown.SelectedIndex];
         SetLaunching(true);
         SetStatus("正在准备 " + mode + "…");
@@ -702,8 +686,12 @@ internal sealed class Launcher : NavyWindow
             LauncherLaunchOptions options = String.Equals(optionsDirectory, state, StringComparison.OrdinalIgnoreCase)
                 ? SelectedLaunchOptions() : LauncherLaunchOptions.Read(state);
             options.Validate();
+            OurRadioSettings radio = OurRadioSettings.Load(state);
             string runtime = await Task.Run(delegate {
-                return StandaloneRuntime.PrepareForLaunch(Path.Combine(launcherHome, "runtime"), useTrainer);
+                string runtimeRoot = Path.Combine(launcherHome, "runtime");
+                return StandaloneRuntime.HasBundledRadio
+                    ? StandaloneRuntime.PrepareWithRadio(runtimeRoot, useTrainer, radio)
+                    : StandaloneRuntime.PrepareForLaunch(runtimeRoot, useTrainer);
             });
             if (IsDisposed || explicitExit) return;
 
@@ -732,6 +720,7 @@ internal sealed class Launcher : NavyWindow
                 RedirectStandardError = true,
                 StandardErrorEncoding = Encoding.UTF8
             };
+            radio.ApplyTo(launch);
             using (Process process = new Process { StartInfo = launch })
             {
                 var errors = new StringBuilder();
@@ -785,7 +774,8 @@ internal sealed class Launcher : NavyWindow
     {
         launching = value;
         shaderHeapDropdown.Enabled = !value;
-        if (bundledTrainer != null) bundledTrainer.Enabled = !value;
+        UpdateExtensionActions();
+        UpdateRadioActions();
         seriesS.Enabled = !value;
         seriesX.Enabled = !value;
         AcceptButton = activePage == 0 && !value ? seriesS : null;

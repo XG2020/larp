@@ -8,7 +8,8 @@ param(
     [string]$GameWindowIcon,
     [ValidateLength(1, 63)][ValidatePattern('\A(?=.*\S)[^\p{Cc}]+\z')][string]$LauncherTitle,
     [string]$TrainerArchive,
-    [string]$TrainerSourceDirectory
+    [string]$TrainerSourceDirectory,
+    [string]$RadioPlugin
 )
 
 $ErrorActionPreference = 'Stop'
@@ -20,10 +21,13 @@ $version = '1.1.17'
 $trainerVersion = 'v0.10.1-alpha'
 $trainerHash = 'EAE4D5C6810EFA65087279B0241FBA6A45CDFAA9B43CEE0549D60D37D0FEF537'
 $trainerRelease = "https://github.com/ACDevkit/Kerosene/releases/tag/$trainerVersion"
+$radioHash = 'AEE32DE6D9623A5D93B7508A1EEF138C4CAEF1E3273005374A17F9173CC356E7'
+$radioRelease = 'https://github.com/Salutatorian/our-radio/releases/tag/v0.2.0'
 if (!$NativePath) { $NativePath = Join-Path $repo 'target/release/larp.exe' }
 if (!$CompiledShaderDir) { $CompiledShaderDir = Join-Path $repo 'target/shader-replace' }
 if (!$OutputPath) {
     $suffix = if ($TrainerArchive) { '-F4' } else { '' }
+    if ($RadioPlugin) { $suffix += '-Radio' }
     $OutputPath = Join-Path $repo "target/dist/LarpLauncher-v$version$suffix.exe"
 }
 
@@ -91,6 +95,8 @@ if ($archiveHash -cne $officialHash) {
 }
 if ($TrainerSourceDirectory -and !$TrainerArchive) { throw '-TrainerSourceDirectory requires -TrainerArchive.' }
 $trainerFile = if ($TrainerArchive) { Resolve-InputFile $TrainerArchive }
+if ($RadioPlugin -and !$trainerFile) { throw 'Our Radio requires the ViceHook bridge from -TrainerArchive.' }
+$radioFile = if ($RadioPlugin) { Resolve-InputFile $RadioPlugin }
 $native = Resolve-InputFile $NativePath
 $nativeHash = (Get-FileHash -LiteralPath $native -Algorithm SHA256).Hash
 $CompiledShaderDir = (Resolve-Path -LiteralPath $CompiledShaderDir).ProviderPath
@@ -225,6 +231,19 @@ try {
                 $build += "Custom Kerosene.asi SHA-256 $trainerMenuHash (compact settings menu)"
                 $build += "Kerosene menu patch SHA-256 $((Get-FileHash -LiteralPath (Join-Path $PSScriptRoot 'kerosene/menu-options.patch')).Hash)"
             }
+            if ($radioFile) {
+                $radioStream = [IO.File]::OpenRead($radioFile)
+                try {
+                    if ((Get-FileHash -InputStream $radioStream -Algorithm SHA256).Hash -cne $radioHash) {
+                        throw "Our Radio v0.2.0 SHA-256 mismatch. Expected $radioHash."
+                    }
+                    $radioStream.Position = 0
+                    Add-PackStream 'optional/our-radio/bin/mods/our-radio.asi' $radioStream
+                } finally { $radioStream.Dispose() }
+                Add-PackFile 'optional/our-radio/bin/RadioLibrary.ps1' (Join-Path $PSScriptRoot 'RadioLibrary.ps1')
+                $build += "Optional Our Radio v0.2.0 by Salutatorian, $radioRelease"
+                $build += "our-radio.asi SHA-256 $radioHash"
+            }
             Add-PackText 'BUILD.txt' (($build -join "`n") + "`n")
         } finally { $bundle.Dispose() }
     } finally { $official.Dispose() }
@@ -238,6 +257,7 @@ try {
         "/resource:$hashPath,LarpRuntime.sha256", "/out:$stagedExe"
     )
     if ($trainerFile) { $compilerArgs += '/define:BUNDLED_KEROSENE' }
+    if ($radioFile) { $compilerArgs += '/define:BUNDLED_OUR_RADIO' }
     if ($launcherIco) { $compilerArgs += "/win32icon:$launcherIco" }
     if ($LauncherTitle) {
         $escapedTitle = -join ($LauncherTitle.ToCharArray() | ForEach-Object { '\u{0:x4}' -f [int]$_ })
@@ -274,6 +294,7 @@ internal static partial class LauncherBranding
         $result['TrainerArchiveSHA256'] = $trainerHash
         $result['TrainerMenuSHA256'] = $trainerMenuHash
     }
+    if ($radioFile) { $result['RadioPluginSHA256'] = $radioHash }
     [pscustomobject]$result | ConvertTo-Json -Compress
 } finally {
     if ([IO.File]::Exists($bundlePath)) { [IO.File]::Delete($bundlePath) }

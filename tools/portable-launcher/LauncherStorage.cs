@@ -189,6 +189,10 @@ internal static class StandaloneRuntime
     private const string TrainerBridge = "mods/ViceHook.dll";
     private const string TrainerPlugin = "bin/mods/Kerosene.asi";
     private const string TrainerData = "bin/mods/Kerosene";
+    private const string OptionalRadioRoot = "optional/our-radio";
+    private const string OptionalRadioPrefix = OptionalRadioRoot + "/";
+    private const string RadioPlugin = "bin/mods/our-radio.asi";
+    private const string RadioLibrary = "bin/RadioLibrary.ps1";
     private static readonly string[] RequiredFiles = { "bin/launch.ps1", "bin/larp.exe", "options.ini" };
     private static readonly string[] TrainerFiles = {
         TrainerBridge, TrainerPlugin, TrainerData + "/settings.ini", TrainerData + "/locales/zh-CN.ini",
@@ -202,6 +206,11 @@ internal static class StandaloneRuntime
 #else
     internal static readonly bool HasBundledTrainer = false;
 #endif
+#if BUNDLED_OUR_RADIO
+    internal static readonly bool HasBundledRadio = true;
+#else
+    internal static readonly bool HasBundledRadio = false;
+#endif
 
     internal static string Prepare(string root)
     {
@@ -209,6 +218,19 @@ internal static class StandaloneRuntime
     }
 
     internal static string PrepareForLaunch(string root, bool trainer)
+    {
+        return PrepareVariant(root, trainer, false);
+    }
+
+    internal static string PrepareWithRadio(string root, bool trainer, OurRadioSettings settings)
+    {
+        if (settings == null) throw new ArgumentNullException("settings");
+        if (settings.Enabled && !HasBundledRadio)
+            throw new InvalidOperationException("此启动器没有内置 Our Radio。");
+        return PrepareVariant(root, trainer, settings.Enabled);
+    }
+
+    private static string PrepareVariant(string root, bool trainer, bool radio)
     {
         if (trainer && !HasBundledTrainer)
             throw new InvalidOperationException("此启动器没有内置 Kerosene 修改器。");
@@ -223,8 +245,8 @@ internal static class StandaloneRuntime
                 throw new InvalidDataException("启动器缺少内置运行文件。");
             // Older packages have only the ZIP resource and still use its digest as their cache key.
             string hash = packagedHash ?? HashBundle(bundle);
-            // The mod loader scans a fixed runtime folder. Keep the two variants installed separately.
-            string key = trainer ? hash + "-kerosene" : hash;
+            // The mod loader scans fixed folders. Only enabled modules belong in this variant.
+            string key = hash + (trainer ? "-kerosene" : "") + (radio ? "-radio" : "");
             string installed = Under(root, key);
             using (var gate = new Mutex(false, @"Local\LarpLauncher.Runtime." + key))
             {
@@ -232,10 +254,10 @@ internal static class StandaloneRuntime
                 catch (AbandonedMutexException) { /* The previous extractor stopped. */ }
                 try
                 {
-                    if (Ready(installed, key, trainer)) return installed;
+                    if (Ready(installed, key, trainer, radio)) return installed;
                     if (packagedHash != null && !String.Equals(HashBundle(bundle), hash, StringComparison.Ordinal))
                         throw new InvalidDataException("内置运行包的 SHA-256 校验失败。");
-                    return Install(root, installed, key, bundle, trainer);
+                    return Install(root, installed, key, bundle, trainer, radio);
                 }
                 finally { gate.ReleaseMutex(); }
             }
@@ -267,17 +289,17 @@ internal static class StandaloneRuntime
         }
     }
 
-    private static string Install(string root, string installed, string key, Stream bundle, bool trainer)
+    private static string Install(string root, string installed, string key, Stream bundle, bool trainer, bool radio)
     {
         string temp = Under(root, ".extract-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(temp);
         try
         {
-            Extract(temp, bundle, trainer);
-            foreach (string relative in RequiredPaths(trainer))
+            Extract(temp, bundle, trainer, radio);
+            foreach (string relative in RequiredPaths(trainer, radio))
             {
                 string path = Under(temp, relative);
-                if (!File.Exists(path) || EmptyTrainerModule(relative, path))
+                if (!File.Exists(path) || EmptyModFile(relative, path))
                     throw new InvalidDataException("启动器运行包缺少文件或文件为空：" + relative);
             }
             File.WriteAllText(Under(temp, Marker), key, Encoding.ASCII);
@@ -301,7 +323,7 @@ internal static class StandaloneRuntime
         }
     }
 
-    private static bool Ready(string folder, string key, bool trainer)
+    private static bool Ready(string folder, string key, bool trainer, bool radio)
     {
         if (!Directory.Exists(folder)) return false;
         RejectReparsePoint(folder);
@@ -314,12 +336,13 @@ internal static class StandaloneRuntime
         if (trainer)
             foreach (string directory in TrainerDirectories)
                 if (!DirectoryIsReady(folder, directory)) return false;
-        foreach (string relative in RequiredPaths(trainer))
+        if (radio && (!DirectoryIsReady(folder, "mods") || !DirectoryIsReady(folder, "bin/mods"))) return false;
+        foreach (string relative in RequiredPaths(trainer, radio))
         {
             string path = Under(folder, relative);
             if (!File.Exists(path)) return false;
             RejectReparsePoint(path);
-            if (EmptyTrainerModule(relative, path)) return false;
+            if (EmptyModFile(relative, path)) return false;
         }
         return true;
     }
@@ -332,19 +355,26 @@ internal static class StandaloneRuntime
         return true;
     }
 
-    private static IEnumerable<string> RequiredPaths(bool trainer)
+    private static IEnumerable<string> RequiredPaths(bool trainer, bool radio)
     {
         foreach (string relative in RequiredFiles) yield return relative;
         if (trainer)
             foreach (string relative in TrainerFiles) yield return relative;
+        if (radio)
+        {
+            if (!trainer) yield return TrainerBridge;
+            yield return RadioPlugin;
+            yield return RadioLibrary;
+        }
     }
 
-    private static bool EmptyTrainerModule(string relative, string path)
+    private static bool EmptyModFile(string relative, string path)
     {
-        return (relative == TrainerBridge || relative == TrainerPlugin) && new FileInfo(path).Length == 0;
+        return (relative == TrainerBridge || relative == TrainerPlugin || relative == RadioPlugin
+            || relative == RadioLibrary) && new FileInfo(path).Length == 0;
     }
 
-    private static void Extract(string folder, Stream bundle, bool trainer)
+    private static void Extract(string folder, Stream bundle, bool trainer, bool radio)
     {
         var entries = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         using (var zip = new ZipArchive(bundle, ZipArchiveMode.Read, true))
@@ -359,7 +389,8 @@ internal static class StandaloneRuntime
                 foreach (string part in relative.Split('/'))
                     ValidateSegment(part);
                 if (directory && (relative.Equals("optional", StringComparison.OrdinalIgnoreCase)
-                    || relative.Equals(OptionalTrainerRoot, StringComparison.OrdinalIgnoreCase)))
+                    || relative.Equals(OptionalTrainerRoot, StringComparison.OrdinalIgnoreCase)
+                    || relative.Equals(OptionalRadioRoot, StringComparison.OrdinalIgnoreCase)))
                     continue;
                 if (relative.Equals(OptionalTrainerRoot, StringComparison.OrdinalIgnoreCase)
                     || relative.StartsWith(OptionalTrainerPrefix, StringComparison.OrdinalIgnoreCase))
@@ -368,10 +399,23 @@ internal static class StandaloneRuntime
                         ? relative.Substring(OptionalTrainerPrefix.Length) : "";
                     if (!IsTrainerEntry(trainerPath, directory))
                         throw new InvalidDataException("Kerosene 运行包包含无效路径。");
-                    if (!trainer || directory) continue;
+                    if (directory || (!trainer && !(radio && trainerPath.Equals(TrainerBridge, StringComparison.OrdinalIgnoreCase)))) continue;
                     relative = trainerPath;
                     if (!entries.Add(relative))
                         throw new InvalidDataException("Kerosene 运行包包含重复路径。");
+                }
+                else if (relative.Equals(OptionalRadioRoot, StringComparison.OrdinalIgnoreCase)
+                    || relative.StartsWith(OptionalRadioPrefix, StringComparison.OrdinalIgnoreCase))
+                {
+                    string radioPath = relative.Length >= OptionalRadioPrefix.Length
+                        ? relative.Substring(OptionalRadioPrefix.Length) : "";
+                    bool allowed = directory
+                        ? (radioPath.Equals("bin", StringComparison.OrdinalIgnoreCase) || radioPath.Equals("bin/mods", StringComparison.OrdinalIgnoreCase))
+                        : (radioPath.Equals(RadioPlugin, StringComparison.OrdinalIgnoreCase) || radioPath.Equals(RadioLibrary, StringComparison.OrdinalIgnoreCase));
+                    if (!allowed) throw new InvalidDataException("Our Radio 运行包包含无效路径。");
+                    if (directory || !radio) continue;
+                    relative = radioPath;
+                    if (!entries.Add(relative)) throw new InvalidDataException("Our Radio 运行包包含重复路径。");
                 }
                 string target = Under(folder, relative);
                 if (directory)

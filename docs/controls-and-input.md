@@ -146,11 +146,15 @@ $env:SDL_GAMECONTROLLERCONFIG = "0500b7e67e0500000920000000006803,Nintendo Switc
 
 ## 4. Native `mods\` Loader & Trainers (WorldSmith / Z-ROX / Kerosene)
 
-The **portable trainer edition** bundles Kerosene 0.10.1-alpha for the 1.0.2.1 story-mode build. On the launch page, tick **启用内置修改器（F4）** and start Series S or Series X. In game, **F4** opens and closes the Simplified Chinese menu. The compact theme starts with the menu title. Arrow keys navigate, Enter selects, and Backspace goes back. Clearing the checkbox selects the standard runtime on the next launch. Both modes use the selected save and settings directory. [Kerosene release](https://github.com/ACDevkit/Kerosene/releases/tag/v0.10.1-alpha)
+The **portable trainer edition** bundles Kerosene 0.10.1-alpha for the 1.0.2.1 story-mode build. Enable the trainer on **模组管理** and start Series S or Series X. In game, **F4** opens and closes the Simplified Chinese menu. The compact theme starts with the menu title. Arrow keys navigate, Enter selects, and Backspace goes back. Clearing the checkbox turns off the trainer the next time you launch. The launcher uses the selected save and settings directory. [Kerosene release](https://github.com/ACDevkit/Kerosene/releases/tag/v0.10.1-alpha)
 
 The bundled Kerosene settings menu omits Show Logo Banner, Snow (the banner decoration) and Unload Kerosene. You can turn off the bundled trainer in the launcher before starting another session. [Menu patch](../tools/portable-launcher/kerosene/menu-options.patch)
 
 Kerosene is by ACDevkit and its contributors, with ViceHook by 0x000NULL and contributors. KLVS and Z-ROX are credited for the research identified in Kerosene's notices. The trainer edition includes the upstream licences, third-party credits and data attributions under `licenses/kerosene/`.
+
+The **模组管理** page can import individual LARP-compatible `.asi` or `.dll` modules into the user's LARP mods directory. Imported modules start disabled. Enable, disable, or remove them in the list before starting the next game session.
+
+The portable launcher can bundle **Our Radio v0.2.0** by Salutatorian. Enable **个人电台** independently of Kerosene from **模组管理**. On **电台设置**, save a station name and choose your own music folder or use `CustomRadio` under the current data profile. Use **重新读取** to restore the saved values on that page. At the next launch, the radio scans that folder and its subfolders for MP3, FLAC, WAV, OGG, and M4A files. With the personal station tuned and the radio wheel open, use **Page Up** for the previous track, **Page Down** for the next track, and **− / +** for volume. The upstream module is an input to the local package build and stays outside Git. [Our Radio release](https://github.com/Salutatorian/our-radio/releases/tag/v0.2.0)
 
 Enhanced `larp.exe` loads `.dll` and `.asi` mods natively at startup — no `xinput1_4.dll` proxy needed:
 

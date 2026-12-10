@@ -55,7 +55,7 @@ internal static class TrainerFixture
 '@)
         $compilerArgs += '/define:BUNDLED_KEROSENE', $runner
     }
-    & $csc @compilerArgs $storage
+    & $csc @compilerArgs $storage (Join-Path $launcher 'OurRadioSettings.cs')
     if ($LASTEXITCODE -ne 0) { throw "Fixture compilation failed ($Name)" }
     $assembly = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes($assemblyPath))
     $assembly.GetType('StandaloneRuntime', $true)

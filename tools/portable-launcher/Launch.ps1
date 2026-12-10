@@ -119,7 +119,16 @@ $process.StartInfo = $start
 $errorLog = "$log.err"
 $output = $null
 $errors = $null
+$radioLease = $null
 try {
+    $radioBinder = Join-Path $bin 'RadioLibrary.ps1'
+    if ([IO.File]::Exists($radioBinder)) {
+        . $radioBinder
+        $music = if ($env:OUR_RADIO_MUSIC_DIR) { $env:OUR_RADIO_MUSIC_DIR } else { Join-Path $here 'CustomRadio' }
+        $station = if ($env:OUR_RADIO_STATION_NAME) { $env:OUR_RADIO_STATION_NAME } else { 'My Station' }
+        $null = [IO.Directory]::CreateDirectory($music)
+        $radioLease = Open-OurRadioLibrary -ModuleDirectory (Join-Path $bin 'mods') -MusicDirectory $music -StationName $station
+    }
     $output = [IO.File]::Open($log, 'Create', 'Write', 'Read')
     $errors = [IO.File]::Open($errorLog, 'Create', 'Write', 'Read')
     if (!$process.Start()) { throw 'Could not start larp.exe' }
@@ -135,6 +144,7 @@ try {
     $errorReader = [IO.File]::OpenRead($errorLog)
     try { $errorReader.CopyTo($output) } finally { $errorReader.Dispose() }
 } finally {
+    if ($radioLease) { $radioLease.Dispose() }
     if ($errors) { $errors.Dispose() }
     if ($output) { $output.Dispose() }
     $process.Dispose()
