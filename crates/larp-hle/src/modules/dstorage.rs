@@ -495,7 +495,7 @@ struct Lane {
     /// Submitted, by sequence number: reads not started (with when they
     /// were submitted, and their destination: [`Command::Read`]), status
     /// entries not written, reads running, and failures not yet reported.
-    reads: VecDeque<(u64, Request, Stamp, Option<Destination>)>,
+    reads: VecDeque<(u64, QueuedRequest, Stamp, Option<Destination>)>,
     statuses: VecDeque<(u64, Status)>,
     /// Reads running, each with its destination range if it names an
     /// address ([`Request::address_destination`]).
@@ -504,16 +504,16 @@ struct Lane {
     closed: bool,
 }
 
-// SAFETY: requests point into title memory and our own objects, which stay
-// valid until the title has seen them complete; status arrays count their
-// references atomically.
+// SAFETY: requests point into title memory and our own objects; file sources
+// and status arrays count their references atomically, and title buffers stay
+// valid until the title has seen them complete.
 unsafe impl Send for Lane {}
 
 /// A read a worker runs.
 struct Job {
     lane: u64,
     seq: u64,
-    request: Request,
+    request: QueuedRequest,
     /// Its destination ([`Command::Read`]), taken when it has run.
     into: Option<Destination>,
     staging: u64,
@@ -617,6 +617,9 @@ fn work(scheduler: &'static Scheduler) {
             larp_gpu::mips::landed(into, result.is_ok());
         }
         stats::finished(&job.request, *result.as_ref().unwrap_or(&Served::Failed));
+        // Release the file handle before taking the scheduler lock and before
+        // `Lanes::finish` publishes status completion.
+        job.request.release_file();
         lanes = scheduler.lock();
         lanes.finish(&job, result.map(drop));
         if std::mem::take(&mut lanes.starved) {
@@ -778,6 +781,7 @@ fn close_lane(id: u64) {
         return;
     };
     let mut dropped = Vec::new();
+    let mut dropped_requests = Vec::new();
     let mut lanes = scheduler.lock();
     let Lanes { lanes: queues, destinations, .. } = &mut *lanes;
     let Some(lane) = queues.get_mut(&id) else {
@@ -787,6 +791,7 @@ fn close_lane(id: u64) {
     for command in lane.unsubmitted.drain(..) {
         if let Command::Read(r, into) = command {
             destinations.remove(r.address_destination());
+            dropped_requests.push(r);
             if let Some(into) = into {
                 dropped.push(into);
             }
@@ -794,6 +799,7 @@ fn close_lane(id: u64) {
     }
     for (_, r, _, into) in lane.reads.drain(..) {
         destinations.remove(r.address_destination());
+        dropped_requests.push(r);
         if let Some(into) = into {
             dropped.push(into);
         }
@@ -808,6 +814,7 @@ fn close_lane(id: u64) {
     lanes.lanes.remove(&id);
     scheduler.finished.notify_all();
     drop(lanes);
+    drop(dropped_requests);
     for into in dropped {
         larp_gpu::mips::landed(into, false);
     }
@@ -841,6 +848,52 @@ impl Request {
     /// (not with `PAGE_DESTINATION`).
     fn address_destination(&self) -> Option<(usize, usize)> {
         (self.options & PAGE_DESTINATION == 0).then_some((self.destination as usize, self.destination_size as usize))
+    }
+
+    /// Our file object for a file-backed request (`None` for memory sources,
+    /// unsupported options that never dereference `source`, or null).
+    fn file_source(&self) -> Option<*mut Instance<File>> {
+        (self.options & !(ZLIB | BCPACK) == 0 && !self.source.is_null())
+            .then(|| self.source.cast_mut().cast())
+    }
+}
+
+/// A queued read request, holding a reference on its file source (if any) so
+/// releasing an `IDStorageFile` after enqueueing cannot free it while the
+/// request is still queued or running.
+struct QueuedRequest {
+    request: Request,
+}
+
+impl QueuedRequest {
+    fn new(request: Request) -> Self {
+        if let Some(file) = request.file_source() {
+            add_ref_instance(file);
+        }
+        Self { request }
+    }
+
+    /// Releases the held file reference early (outside the scheduler lock and
+    /// before status completion is published).
+    fn release_file(&mut self) {
+        if let Some(file) = self.request.file_source() {
+            self.request.source = std::ptr::null();
+            release(file);
+        }
+    }
+}
+
+impl Drop for QueuedRequest {
+    fn drop(&mut self) {
+        self.release_file();
+    }
+}
+
+impl std::ops::Deref for QueuedRequest {
+    type Target = Request;
+
+    fn deref(&self) -> &Request {
+        &self.request
     }
 }
 
@@ -876,7 +929,7 @@ enum Command {
     /// in a mip handle's transient buffer holds the buffer's memory until
     /// the request has run (`larp_gpu::mips::landed`) or is dropped
     /// unrun (a queue closed).
-    Read(Request, Option<Destination>),
+    Read(QueuedRequest, Option<Destination>),
     Status(Status),
 }
 
@@ -910,7 +963,7 @@ extern "system" fn enqueue_request(this: QueueRef, request: *const Request) {
     let into = request
         .address_destination()
         .map(|(at, len)| larp_gpu::mips::destination(at, len));
-    queue(this, Command::Read(request, into));
+    queue(this, Command::Read(QueuedRequest::new(request), into));
 }
 
 extern "system" fn enqueue_status(this: QueueRef, array: Array, index: u32) {
@@ -1147,8 +1200,8 @@ fn file_id(request: &Request) -> Option<&store::FileId> {
     if request.options & MEMORY_SOURCE != 0 {
         return None;
     }
-    // SAFETY: a file object we created; the title keeps it open until the
-    // request completes.
+    // SAFETY: a file object we created; `QueuedRequest` holds a reference on
+    // it until the request finishes.
     unsafe { &*request.source.cast::<Instance<File>>() }
         .state
         .id
@@ -1281,7 +1334,8 @@ fn read_from(request: &Request, out: &mut [u8]) -> Result<(), HRESULT> {
         out.copy_from_slice(unsafe { std::slice::from_raw_parts(request.source.cast(), out.len()) });
         return Ok(());
     }
-    // SAFETY: a file object we created; the title keeps it open.
+    // SAFETY: a file object we created; `QueuedRequest` holds a reference on
+    // it until the request finishes.
     let state = &unsafe { &*request.source.cast::<Instance<File>>() }.state;
     let reader = state.reader();
     let file = reader.as_ref().unwrap_or(&state.file);
@@ -1416,7 +1470,7 @@ mod queue_tests {
                 name: std::ptr::null(),
             };
             let mut lane = Lane::new(priority, 8);
-            lane.unsubmitted.push(Command::Read(request, None));
+            lane.unsubmitted.push(Command::Read(QueuedRequest::new(request), None));
             lanes.lanes.insert(id, lane);
             lanes.submit(id);
         }
@@ -1590,6 +1644,86 @@ mod queue_tests {
     fn queue_test_guard() -> MutexGuard<'static, ()> {
         static ONE: Mutex<()> = Mutex::new(());
         ONE.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    #[test]
+    fn queued_file_reference_is_released_on_completion_and_cancellation() {
+        let _one = queue_test_guard();
+        let path = std::env::temp_dir().join(format!("larp-dstorage-queue-ref-{}", std::process::id()));
+        let input = [0x36; 24];
+        std::fs::write(&path, input).unwrap();
+        let file = Instance::create(
+            Object::new("dstorage file", &FILE_VTABLE),
+            File::new(std::fs::File::open(&path).unwrap(), Some(true), None),
+        )
+        .cast::<Instance<File>>();
+        // The test keeps its own file reference until all queue checks finish.
+        let refs = || unsafe { &*file }.refs.load(Ordering::Acquire);
+        let mut output = [0; 12];
+        let request = Request {
+            options: 0,
+            destination: output.as_mut_ptr().cast(),
+            _page_offset: 0,
+            destination_size: output.len() as u32,
+            source: file.cast(),
+            offset: 12,
+            source_size: output.len() as u32,
+            intermediate_size: 0,
+            tag: 0,
+            name: std::ptr::null(),
+        };
+        let q = queue_for_test();
+        enqueue_request(q, &request);
+        assert_eq!(refs(), 2, "enqueue holds the file");
+
+        let mut status = std::ptr::null_mut();
+        assert_eq!(create_status_array(std::ptr::null(), 1, std::ptr::null(), std::ptr::null(), &mut status), S_OK);
+        let status = status.cast::<Instance<StatusArray>>();
+        enqueue_status(q, status, 0);
+        submit(q);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !is_complete(status, 0) {
+            assert!(std::time::Instant::now() < deadline, "file request did not complete");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert_eq!(status_result(status, 0), S_OK);
+        assert_eq!(output, input[12..]);
+        assert_eq!(refs(), 1, "completion releases the queue's reference");
+        release(status);
+
+        enqueue_request(q, &request);
+        assert_eq!(refs(), 2);
+        close(q);
+        assert_eq!(refs(), 1, "closing a queue releases pending requests");
+        enqueue_request(q, &request);
+        assert_eq!(refs(), 1, "a closed queue retains no reference");
+        release(q);
+        assert_eq!(release(file), 0);
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn only_file_backed_supported_requests_retain_a_source() {
+        // This fixture is never submitted. It exercises source classification
+        // without treating title memory as an IDStorageFile.
+        let request = Request {
+            options: 0,
+            destination: std::ptr::null_mut(),
+            _page_offset: 0,
+            destination_size: 0,
+            source: std::ptr::dangling::<c_void>(),
+            offset: 0,
+            source_size: 0,
+            intermediate_size: 0,
+            tag: 0,
+            name: std::ptr::null(),
+        };
+        assert!(request.file_source().is_some());
+        assert!(Request { options: ZLIB | BCPACK, ..request }.file_source().is_some());
+        for options in [MEMORY_SOURCE, PAGE_DESTINATION, 1 << 23] {
+            assert!(Request { options, ..request }.file_source().is_none());
+        }
+        assert!(Request { source: std::ptr::null(), ..request }.file_source().is_none());
     }
 
     #[test]
