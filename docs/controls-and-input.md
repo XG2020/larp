@@ -60,17 +60,19 @@ Use **F10 → Controls → Controls profile** to select a preset. **Modern PC** 
 
 Selecting either preset replaces its bindings and keeps settings such as sensitivity. Editing a key switches to **Custom**.
 
+The four movement bindings accept comma-separated alternatives in `controls.ini`. With `move_up = W, Num8, Mouse4`, each key moves forward or accelerates with keyboard driving enabled. Mouse3, Mouse4 and Mouse5 assigned to movement stop sending their implicit stick-click or shoulder buttons. The F10 binding list shows the configured alternatives in order.
+
 At startup, files that explicitly select Modern PC and still use the old standard ground bindings switch to the corrected layout. Custom bindings keep the Xbox buttons they already send. Preset files acquire missing compatible flight and puzzle bindings, and keys explicitly set to `none` stay unbound.
 
 The legacy `controls.ini` names still select fixed Xbox buttons. `sprint` sends **A**, `jump` sends **X**, `reload` sends **B**, and `crouch` sends **L3**. Custom files keep their existing `map` and `view` keys. `map` sends **Menu**, and `view` (also `back` or `select`) sends **View**. `camera` is a separate binding for **D-pad Down + X**. `interact` is an extra key for **D-pad Right** alongside the regular `dpad_right` binding.
 
 ### Vehicle controls
-- **Keyboard driving** (`keyboard_driving = 1` in `controls.ini`, or `LARP_KEYBOARD_DRIVING=1`): in the driver's seat of a car, bike, or boat, `W` / `S` are gas / brake and `Shift` / `Ctrl` lean. In normal driving, the left mouse button sends `RB` while the radial wheel is closed. In Cinematic Camera, the left and right mouse buttons send `RT` and `LT`, respectively.
+- **Keyboard driving** (`keyboard_driving = 1` in `controls.ini`, or `LARP_KEYBOARD_DRIVING=1`) uses `W` / `S` for gas / brake in the driver's seat of a car, bike, or boat. `Shift` / `Ctrl` lean with the gameplay camera. Cinematic and other non-gameplay vehicle cameras use their configured pad buttons. In normal driving, the left mouse button sends `RB` while the radial wheel is closed. In Cinematic Camera, the left and right mouse buttons send `RT` and `LT`, respectively.
 - A `Ctrl` key bound to `B` goes back or closes the phone while its panel is visible. `Backspace` also sends `B` in the default presets.
 - **Handbrake and Auto Drive** (`handbrake`, Space by default): with keyboard driving enabled, the configured key sends `A` for the handbrake in normal driving. In Cinematic Camera the same key sends `B` to toggle Auto Drive.
 - **No vehicle camera auto-center** (`vehicle_auto_center = 0`, or `LARP_VEHICLE_AUTO_CENTER=0`): in a vehicle the camera stays where you left it.
 
-- **Horn / radio / headlights** (`horn = G`, `radio_wheel = Q`, `headlights = H` in the Classic PC profile): while driving with `keyboard_driving` on, hold to sound the horn (`LS`), send D-pad Left (radio on foot, indicator / vehicle menu at the wheel), or toggle headlights (`B`). The key's on-foot action is replaced at the wheel.
+- **Horn / radio / headlights** (`horn = G`, `radio_wheel = Q`, `headlights = H` in the Classic PC profile) send `LS`, D-pad Left, or `B` respectively with keyboard driving enabled. While the configured weapon wheel key is held, these keys use their on-foot bindings. `Tab` + `Q` switches the wheel panel in the Classic PC profile.
 
 - **Pilot-seat flight keys** work in the pilot's seat of planes and helicopters. Both presets use **W/S** for throttle or climb and descend, **A/D** for yaw, **Num8/Num5** for pitch down/up, **Num4/Num6** for roll, **Space** for fire and **G** for landing gear. **Num+ / Num-** also control throttle. Enable NumLock for the numpad keys. A key used for flight also takes precedence over the usual trigger and I/J/K/L camera input while piloting. You can rebind these actions in F10 or with the `flight_*` entries in `controls.ini`. Set `flight_mouse = 1` (or `LARP_FLIGHT_MOUSE=1`) to fly pitch and roll with the mouse from the pilot's seat.
 

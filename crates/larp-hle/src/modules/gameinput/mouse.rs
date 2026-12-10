@@ -458,10 +458,10 @@ struct Bindings {
     focus_vks: Vec<u8>,
     left_trigger_vk: u8,
     right_trigger_vk: u8,
-    move_up: u8,
-    move_down: u8,
-    move_left: u8,
-    move_right: u8,
+    move_up: Vec<u8>,
+    move_down: Vec<u8>,
+    move_left: Vec<u8>,
+    move_right: Vec<u8>,
     /// Driving shortcut (default Space): A for handbrake, B for Cinematic Auto Drive.
     handbrake_vk: u8,
     /// Modifier held under `LARP_MOUSE_CAMERA=direct` to steer the analog Right Stick
@@ -783,7 +783,12 @@ fn configured_vks<'a>(
         if value.eq_ignore_ascii_case("none") || value.eq_ignore_ascii_case("unbound") {
             return Some(Vec::new());
         }
-        let keys: Vec<u8> = value.split(',').filter_map(parse_vk).collect();
+        let mut keys = Vec::new();
+        for vk in value.split(',').filter_map(parse_vk) {
+            if !keys.contains(&vk) {
+                keys.push(vk);
+            }
+        }
         (!keys.is_empty()).then_some(keys)
     })
 }
@@ -856,10 +861,10 @@ fn build_bindings(custom: &HashMap<String, String>) -> Bindings {
         focus_vks: key_for(&["focus"], 0x14),
         left_trigger_vk: single_key(&["lt", "aim_key"], b'Z'),
         right_trigger_vk: single_key(&["rt", "shoot_key"], b'X'),
-        move_up: single_key(&["moveup", "move_up"], b'W'),
-        move_down: single_key(&["movedown", "move_down"], b'S'),
-        move_left: single_key(&["moveleft", "move_left"], b'A'),
-        move_right: single_key(&["moveright", "move_right"], b'D'),
+        move_up: key_for(&["moveup", "move_up"], b'W'),
+        move_down: key_for(&["movedown", "move_down"], b'S'),
+        move_left: key_for(&["moveleft", "move_left"], b'A'),
+        move_right: key_for(&["moveright", "move_right"], b'D'),
         handbrake_vk: single_key(&["handbrake"], 0x20),
         right_stick_mouse_vk: single_key(&["rightstickmouse", "right_stick_mouse"], 0x12),
         walk_vks: walk_keys(custom),
@@ -1295,9 +1300,7 @@ fn binding_menu_vks(meta: &ControlMeta, entries: &HashMap<String, String>) -> Ve
         _ => aliases().or_else(canonical),
     };
     let mut keys = keys.unwrap_or_else(|| meta.default_text.split(',').filter_map(parse_vk).collect());
-    if meta.key.starts_with("move_")
-        || matches!(meta.key, "aim_key" | "shoot_key" | "handbrake" | "right_stick_mouse")
-    {
+    if matches!(meta.key, "aim_key" | "shoot_key" | "handbrake" | "right_stick_mouse") {
         keys.truncate(1);
     }
     keys
@@ -1772,13 +1775,13 @@ fn bound_keys_of(cfg: &Bindings) -> Vec<(larp_core::pad::PadControl, Vec<u8>)> {
         }
         first
     };
-    let one = |vk: u8| if vk != 0 { vec![vk] } else { Vec::new() };
     let mouse_claimed = |vk: u8| {
         cfg.buttons.iter().any(|&(k, _)| k == vk)
             || cfg.focus_vks.contains(&vk)
             || cfg.walk_vks.contains(&vk)
             || cfg.left_drag_vks.contains(&vk)
             || cfg.right_drag_vks.contains(&vk)
+            || is_move_vk(cfg, vk)
     };
     let then_mouse = |first: Vec<u8>, vk: u8| -> Vec<u8> {
         if mouse_claimed(vk) {
@@ -1805,10 +1808,10 @@ fn bound_keys_of(cfg: &Bindings) -> Vec<(larp_core::pad::PadControl, Vec<u8>)> {
         // The mouse buttons are the triggers first (`mnk_pad`): aim and shoot.
         (C::LeftTrigger, then(vec![VK_RBUTTON], &[cfg.left_trigger_vk])),
         (C::RightTrigger, then(vec![VK_LBUTTON], &[cfg.right_trigger_vk])),
-        (C::LeftStickUp, one(cfg.move_up)),
-        (C::LeftStickDown, one(cfg.move_down)),
-        (C::LeftStickLeft, one(cfg.move_left)),
-        (C::LeftStickRight, one(cfg.move_right)),
+        (C::LeftStickUp, cfg.move_up.clone()),
+        (C::LeftStickDown, cfg.move_down.clone()),
+        (C::LeftStickLeft, cfg.move_left.clone()),
+        (C::LeftStickRight, cfg.move_right.clone()),
     ]
 }
 
@@ -2335,6 +2338,16 @@ fn any_bound_vk_held(keys: &[KeyState], mb: u32, vks: &[u8]) -> bool {
     vks.iter().any(|&vk| bound_vk_held(keys, mb, vk))
 }
 
+fn held_f32(keys: &[KeyState], mb: u32, vks: &[u8]) -> f32 {
+    if any_bound_vk_held(keys, mb, vks) { 1.0 } else { 0.0 }
+}
+
+fn is_move_vk(cfg: &Bindings, vk: u8) -> bool {
+    [&cfg.move_up, &cfg.move_down, &cfg.move_left, &cfg.move_right]
+        .iter()
+        .any(|keys| keys.contains(&vk))
+}
+
 /// Whether `vk` names a mouse button (Mouse1..Mouse5), not a keyboard key.
 fn is_mouse_vk(vk: u8) -> bool {
     matches!(vk, 0x01 | 0x02 | 0x04 | 0x05 | 0x06)
@@ -2378,28 +2391,34 @@ fn eval_buttons(
     cinematic: bool,
     direct_active: bool,
 ) -> u32 {
-    // Horn / radio / headlights keys act only at the wheel; their on-foot action stays on foot.
-    let in_vehicle = driving;
-    // At the wheel Shift / Ctrl lean, and the configurable handbrake key (default
-    // Space) acts as Xbox A handbrake in ordinary driving or Xbox B for
-    // Auto Drive in Cinematic Camera.
-    let lean_key = |vk: u8| matches!(vk, 0x10 | 0x11 | 0xA0..=0xA3);
+    // The gameplay camera uses Shift / Ctrl for lean. Other vehicle cameras
+    // keep their configured pad bindings, including B for back and Auto Drive.
+    let lean_active = driving && !cinematic;
     let handbrake_active = driving && cfg.handbrake_vk != 0;
+    let takes_driving_action = |vk: u8| {
+        (lean_active && matches!(vk, 0x10 | 0x11 | 0xA0..=0xA3))
+            || (handbrake_active && vk == cfg.handbrake_vk)
+    };
+    let has_vehicle_binding = |vk: u8| {
+        cfg.horn_vks.contains(&vk) || cfg.radio_vks.contains(&vk) || cfg.headlights_vks.contains(&vk)
+    };
+    // Only a key that can open the wheel on its own gives Q its panel-switch action.
+    let vehicle_actions = driving
+        && !cfg.buttons.iter().any(|&(vk, bit)| {
+            bit == LEFT_SHOULDER
+                && !takes_driving_action(vk)
+                && !has_vehicle_binding(vk)
+                && bound_vk_held(keys, mb, vk)
+        });
+    let vehicle_binding = |vk: u8| vehicle_actions && has_vehicle_binding(vk);
     let mut buttons = cfg
         .buttons
         .iter()
         .filter(|&&(vk, _)| {
-            !(driving && lean_key(vk))
-                && !(handbrake_active && vk == cfg.handbrake_vk)
-                // Horn / radio keys do that, not their on-foot action, at the wheel.
-                && !(in_vehicle
-                    && (cfg.horn_vks.contains(&vk)
-                        || cfg.radio_vks.contains(&vk)
-                        || cfg.headlights_vks.contains(&vk)))
-                && bound_vk_held(keys, mb, vk)
+            !takes_driving_action(vk) && !vehicle_binding(vk) && bound_vk_held(keys, mb, vk)
         })
         .fold(0u32, |all, &(_, bit)| all | bit);
-    if in_vehicle {
+    if vehicle_actions {
         if any_bound_vk_held(keys, mb, &cfg.horn_vks) {
             buttons |= LEFT_STICK;
         }
@@ -2429,10 +2448,8 @@ fn eval_buttons(
             || cfg.walk_vks.contains(&vk)
             || cfg.left_drag_vks.contains(&vk)
             || cfg.right_drag_vks.contains(&vk)
-            || (in_vehicle
-                && (cfg.horn_vks.contains(&vk)
-                    || cfg.radio_vks.contains(&vk)
-                    || cfg.headlights_vks.contains(&vk)))
+            || is_move_vk(cfg, vk)
+            || vehicle_binding(vk)
     };
     if mb & MB_MIDDLE != 0 && !mouse_claimed(0x04) {
         buttons |= RIGHT_STICK;
@@ -2464,21 +2481,22 @@ fn apply_driving_overrides(
             0.0
         }
     };
-    // Move up / down are gas / brake, Shift / Ctrl lean, and the handbrake key
-    // sends A (in `eval_buttons`). In normal driving, LMB fires RB without RMB
+    let gas = held_f32(keys, mb, &cfg.move_up);
+    let brake = held_f32(keys, mb, &cfg.move_down);
+    // In normal driving, LMB fires RB without RMB
     // strobing the LB wheel; in Cinematic Camera, RMB / LMB stay LT / RT so
     // `SPEED 1 / 2 / 3 [RMB] [LMB]` prompts work directly alongside W / S.
     if cinematic {
-        *left_trigger = (*left_trigger).max(on(cfg.move_down));
-        *right_trigger = (*right_trigger).max(on(cfg.move_up));
+        *left_trigger = (*left_trigger).max(brake);
+        *right_trigger = (*right_trigger).max(gas);
     } else {
-        *left_trigger = on(cfg.left_trigger_vk).max(on(cfg.move_down));
-        *right_trigger = on(cfg.right_trigger_vk).max(on(cfg.move_up));
+        *left_trigger = on(cfg.left_trigger_vk).max(brake);
+        *right_trigger = on(cfg.right_trigger_vk).max(gas);
         if !radial_wheel_active && (mb & MB_LEFT) != 0 {
             *buttons |= RIGHT_SHOULDER;
         }
+        *left_y = on(0x10) - on(0x11);
     }
-    *left_y = on(0x10) - on(0x11);
 }
 
 /// The game's stick dead zone, cleared radially for the puzzle drag (as the
@@ -2577,12 +2595,12 @@ fn apply_flight_overrides(
     left_y: &mut f32,
 ) {
     let f = &cfg.flight;
-    let held = |vks: &[u8]| -> f32 { if any_bound_vk_held(keys, mb, vks) { 1.0 } else { 0.0 } };
+    let held = |vks: &[u8]| held_f32(keys, mb, vks);
     let free = |vks: &[u8]| -> f32 {
         if vks.iter().any(|&vk| !f.claims(vk) && bound_vk_held(keys, mb, vk)) { 1.0 } else { 0.0 }
     };
-    *left_x = (held(&f.roll_right) - held(&f.roll_left) + free(&[cfg.move_right]) - free(&[cfg.move_left])).clamp(-1.0, 1.0);
-    *left_y = (held(&f.pitch_down) - held(&f.pitch_up) + free(&[cfg.move_up]) - free(&[cfg.move_down])).clamp(-1.0, 1.0);
+    *left_x = (held(&f.roll_right) - held(&f.roll_left) + free(&cfg.move_right) - free(&cfg.move_left)).clamp(-1.0, 1.0);
+    *left_y = (held(&f.pitch_down) - held(&f.pitch_up) + free(&cfg.move_up) - free(&cfg.move_down)).clamp(-1.0, 1.0);
     *right_trigger = right_trigger.max(held(&f.throttle_up));
     *left_trigger = left_trigger.max(held(&f.throttle_down));
     // The game's aircraft controls:
@@ -2668,14 +2686,6 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
         None
     };
     let keys = remaining_keys.as_deref().unwrap_or(keys);
-    let on = |vk: u8| -> f32 {
-        if key_held(keys, vk) {
-            1.0
-        } else {
-            0.0
-        }
-    };
-
     // Right-Stick mouse hold (default Alt) for carjacking / lockpicking / fishing
     // under `LARP_MOUSE_CAMERA=direct`: temporarily pauses direct camera look and
     // steers the 360-degree analog right stick directly with the mouse.
@@ -2715,8 +2725,8 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
         trigger_for_seat(keys, mb, cfg.left_trigger_vk, VK_RBUTTON, MB_RIGHT, flying, &cfg.flight);
     let mut right_trigger =
         trigger_for_seat(keys, mb, cfg.right_trigger_vk, VK_LBUTTON, MB_LEFT, flying, &cfg.flight);
-    let mut left_y = on(cfg.move_up) - on(cfg.move_down);
-    let mut left_x = on(cfg.move_right) - on(cfg.move_left);
+    let mut left_y = held_f32(keys, mb, &cfg.move_up) - held_f32(keys, mb, &cfg.move_down);
+    let mut left_x = held_f32(keys, mb, &cfg.move_right) - held_f32(keys, mb, &cfg.move_left);
     if driving {
         apply_driving_overrides(
             &cfg,
@@ -3151,10 +3161,10 @@ mod tests {
             focus_vks: vec![0x14],
             left_trigger_vk: b'Z',
             right_trigger_vk: b'X',
-            move_up: b'W',
-            move_down: b'S',
-            move_left: b'A',
-            move_right: b'D',
+            move_up: vec![b'W'],
+            move_down: vec![b'S'],
+            move_left: vec![b'A'],
+            move_right: vec![b'D'],
             handbrake_vk: 0x20,
             right_stick_mouse_vk: 0x12,
             walk_vks: Vec::new(),
@@ -3355,6 +3365,57 @@ mod tests {
     }
 
     #[test]
+    fn driving_wheel_shortcut_uses_its_binding_and_keeps_radio_on_its_own() {
+        let cfg = build_bindings(&preset_map(Profile::Classic));
+        let q = ks(b'Q');
+        let tab = ks(0x09);
+        assert_eq!(eval_buttons(&cfg, &[q], 0, true, false, false), LEFT);
+        assert_eq!(eval_buttons(&cfg, &[tab, q], 0, true, false, false), LEFT_SHOULDER | RIGHT_SHOULDER);
+        assert_eq!(eval_buttons(&cfg, &[tab, ks(b'H')], 0, true, false, false), LEFT_SHOULDER);
+
+        let remapped = build_bindings(&parse_ini_text("radio_wheel = Q\nweapon_wheel = Mouse4, Space\n"));
+        assert_eq!(eval_buttons(&remapped, &[tab, q], 0, true, false, false), LEFT);
+        assert_eq!(eval_buttons(&remapped, &[q], MB_X1, true, false, false), LEFT_SHOULDER | RIGHT_SHOULDER);
+        assert_eq!(eval_buttons(&remapped, &[ks(0x20), q], 0, true, false, false), A | LEFT);
+    }
+
+    #[test]
+    fn driving_action_overrides_an_overlapping_wheel_binding_until_a_panel_is_opened() {
+        let cfg = build_bindings(&parse_ini_text(
+            "weapon_wheel = Tab, Q, G, H\nradio_wheel = Q\nhorn = G\nheadlights = H\n",
+        ));
+        for (key, button) in [(b'Q', LEFT), (b'G', LEFT_STICK), (b'H', B)] {
+            assert_eq!(eval_buttons(&cfg, &[ks(key)], 0, true, false, false), button);
+        }
+
+        let q = ks(b'Q');
+        let tab = ks(0x09);
+        assert_eq!(eval_buttons(&cfg, &[tab], 0, true, false, false), LEFT_SHOULDER);
+        assert_eq!(eval_buttons(&cfg, &[tab, q], 0, true, false, false), LEFT_SHOULDER | RIGHT_SHOULDER);
+        assert_eq!(eval_buttons(&cfg, &[q], 0, false, false, false), LEFT_SHOULDER | RIGHT_SHOULDER);
+    }
+
+    #[test]
+    fn vehicle_modifiers_lean_in_gameplay_and_keep_their_bindings_in_other_cameras() {
+        for profile in [Profile::Modern, Profile::Classic] {
+            let cfg = build_bindings(&preset_map(profile));
+            for (vk, button, lean) in [(0xA2, B, -1.0), (0xA3, B, -1.0), (0xA0, LEFT_STICK, 1.0)] {
+                let keys = [ks(vk)];
+                let pad = |cinematic| {
+                    let mut buttons = eval_buttons(&cfg, &keys, 0, true, cinematic, false);
+                    let (mut brake, mut gas, mut left_y) = (0.0, 0.0, 0.25);
+                    apply_driving_overrides(
+                        &cfg, &keys, 0, false, cinematic, &mut buttons, &mut brake, &mut gas, &mut left_y,
+                    );
+                    (buttons, left_y)
+                };
+                assert_eq!(pad(false), (0, lean));
+                assert_eq!(pad(true), (button, 0.25));
+            }
+        }
+    }
+
+    #[test]
     fn bound_ctrl_cancels_visible_phone_without_also_leaning_or_braking() {
         let mut cfg = build_bindings(&preset_map(Profile::Modern));
         cfg.handbrake_vk = 0x11;
@@ -3536,7 +3597,10 @@ mod tests {
         ] {
             assert_eq!(eval_buttons(&cfg, &[ks(vk)], 0, false, false, false), pressed, "VK {vk:#04x}");
         }
-        assert_eq!((cfg.move_up, cfg.move_down, cfg.move_left, cfg.move_right), (b'W', b'S', b'A', b'D'));
+        assert_eq!(cfg.move_up, [b'W']);
+        assert_eq!(cfg.move_down, [b'S']);
+        assert_eq!(cfg.move_left, [b'A']);
+        assert_eq!(cfg.move_right, [b'D']);
         assert_eq!((cfg.left_trigger_vk, cfg.right_trigger_vk), (b'Z', b'X'));
         assert_eq!(eval_buttons(&cfg, &[ks(0x20)], 0, true, false, false), A);
         assert_eq!(eval_buttons(&cfg, &[ks(0x20)], 0, true, true, false), B);
@@ -3555,10 +3619,65 @@ mod tests {
         assert_eq!(read("sprint"), vec![0x10]);
         assert_eq!(read("jump"), vec![b'R']);
         assert!(read("crouch").is_empty());
-        assert_eq!(read("move_up"), vec![cfg.move_up]);
+        assert_eq!(read("move_up"), [b'I', b'T']);
+        assert_eq!(read("move_up"), cfg.move_up);
         assert_eq!(read("flight_pitch_down"), cfg.flight.pitch_down);
         assert_eq!(eval_buttons(&cfg, &[ks(0xA0)], 0, false, false, false), A);
         assert_eq!(eval_buttons(&cfg, &[ks(b'J')], 0, false, false, false), 0);
+    }
+
+    #[test]
+    fn movement_alternatives_are_ordered_and_shared_by_input_and_key_prompts() {
+        use larp_core::pad::PadControl as C;
+        let entries = parse_ini_text(
+            "move_up = W, Num8, Mouse4, W\nmove_down = S, Num5\nmove_left = A, Num4\nmove_right = D, Num6\n\
+             flight_pitch_up = Num5\n",
+        );
+        let cfg = build_bindings(&entries);
+        let prompts = bound_keys_of(&cfg);
+        for (name, control, expected) in [
+            ("move_up", C::LeftStickUp, &[b'W', 0x68, 0x05][..]),
+            ("move_down", C::LeftStickDown, &[b'S', 0x65]),
+            ("move_left", C::LeftStickLeft, &[b'A', 0x64]),
+            ("move_right", C::LeftStickRight, &[b'D', 0x66]),
+        ] {
+            let meta = CONTROLS.iter().find(|m| m.key == name).unwrap();
+            assert_eq!(binding_menu_vks(meta, &entries), expected);
+            assert_eq!(keys_of(&prompts, control), expected);
+        }
+        assert_eq!(held_f32(&[ks(0x68), ks(b'W')], 0, &cfg.move_up), 1.0);
+        assert_eq!(held_f32(&[], 0, &cfg.move_up), 0.0);
+        let (mut buttons, mut brake, mut gas, mut left_y) = (0, 0.0, 0.0, 0.0);
+        apply_driving_overrides(
+            &cfg, &[ks(0x65)], MB_X1, false, false, &mut buttons, &mut brake, &mut gas, &mut left_y,
+        );
+        assert_eq!((buttons, brake, gas, left_y), (0, 1.0, 1.0, 0.0));
+        assert_eq!(fly(&cfg, &[ks(0x66)], MB_X1), (0, 0.0, 0.0, 1.0, 1.0));
+        assert_eq!(fly(&cfg, &[ks(0x65)], 0), (0, 0.0, 0.0, 0.0, -1.0));
+
+        let entries = parse_ini_text("move_up = none\n");
+        let unbound = build_bindings(&entries);
+        assert!(unbound.move_up.is_empty());
+        assert!(keys_of(&bound_keys_of(&unbound), C::LeftStickUp).is_empty());
+        assert!(!any_bound_vk_held(&[ks(b'W')], 0, &unbound.move_up));
+    }
+
+    #[test]
+    fn movement_mouse_buttons_skip_implicit_shoulders_and_right_stick() {
+        use larp_core::pad::PadControl as C;
+        let entries = parse_ini_text("move_up = W, Mouse4\nmove_left = A, Mouse3\nmove_right = D, Mouse5\n");
+        let cfg = build_bindings(&entries);
+        let mb = MB_MIDDLE | MB_X1 | MB_X2;
+        assert_eq!(eval_buttons(&cfg, &[], mb, false, false, false), 0);
+        assert_eq!(eval_buttons(&cfg, &[], mb, true, false, false), 0);
+        let prompts = bound_keys_of(&cfg);
+        assert_eq!(keys_of(&prompts, C::LeftShoulder), [0x09]);
+        assert_eq!(keys_of(&prompts, C::RightShoulder), [b'Q']);
+        assert_eq!(keys_of(&prompts, C::RightStick), [b'C']);
+
+        let explicit = build_bindings(&parse_ini_text("move_up = W, Mouse4\nweapon_wheel = Mouse4\n"));
+        assert_eq!(eval_buttons(&explicit, &[], MB_X1, false, false, false), LEFT_SHOULDER);
+        assert_eq!(keys_of(&bound_keys_of(&explicit), C::LeftShoulder), [0x05]);
     }
 
     #[test]

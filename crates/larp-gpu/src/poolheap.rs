@@ -57,16 +57,18 @@
 //! was stored first) leaves nothing behind.
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::Mutex;
+use std::ffi::OsStr;
+use std::sync::{Mutex, OnceLock};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use windows::Win32::Graphics::Direct3D12::{
     D3D12_FEATURE_D3D12_OPTIONS, D3D12_FEATURE_DATA_D3D12_OPTIONS, D3D12_HEAP_DESC, D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS,
     D3D12_HEAP_FLAG_ALLOW_ONLY_NON_RT_DS_TEXTURES, D3D12_HEAP_FLAG_ALLOW_ONLY_RT_DS_TEXTURES, D3D12_HEAP_FLAG_NONE,
     D3D12_HEAP_FLAGS, D3D12_HEAP_PROPERTIES, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_DESC, D3D12_RESOURCE_DIMENSION_BUFFER,
-    D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_HEAP_TIER_2, ID3D12Heap,
-    ID3D12Resource,
+    D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_HEAP_TIER_2,
+    D3D12_RESIDENCY_PRIORITY_HIGH, ID3D12Device, ID3D12Device1, ID3D12Heap, ID3D12Pageable, ID3D12Resource,
 };
+use windows::core::Interface;
 
 const PAGE: usize = 64 << 10;
 
@@ -225,11 +227,49 @@ fn same(a: &D3D12_RESOURCE_DESC, b: &D3D12_RESOURCE_DESC) -> bool {
         == (b.Dimension, b.Width, b.Height, b.DepthOrArraySize, b.MipLevels, b.Format, b.SampleDesc.Count, b.SampleDesc.Quality, b.Flags)
 }
 
+fn high_residency_requested(value: Option<&OsStr>) -> bool {
+    value.is_some_and(|value| value == "1")
+}
+
+fn supports_high_residency(native_windows: bool, discrete_nvidia: bool, budget: Option<u64>) -> bool {
+    native_windows && discrete_nvidia
+        && budget.is_some_and(|budget| (1..crate::cardmem::SHARE_UNDER).contains(&budget))
+}
+
+/// Decide once, outside the pool lock, using the effective DXGI budget.
+/// An explicit alias sharing override alone cannot enable high priority.
+fn high_residency_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        if !high_residency_requested(std::env::var_os("LARP_RESIDENCY_ALIAS_POOL").as_deref()) {
+            tracing::info!("alias pool: high residency priority off (LARP_RESIDENCY_ALIAS_POOL)");
+            return false;
+        }
+        let native_windows = cfg!(windows) && !crate::host::on_wine();
+        let discrete_nvidia = native_windows && crate::host::host().is_some_and(crate::host::Host::is_discrete_nvidia);
+        let budget = if discrete_nvidia { crate::cardmem::figures().map(|figures| figures.budget) } else { None };
+        let enabled = supports_high_residency(native_windows, discrete_nvidia, budget);
+        tracing::info!(enabled, native_windows, discrete_nvidia, budget_mib = ?budget.map(|bytes| bytes >> 20),
+            "alias pool: high residency priority requested (LARP_RESIDENCY_ALIAS_POOL)");
+        enabled
+    })
+}
+
+fn set_high_residency(device: &ID3D12Device, heap: &ID3D12Heap) -> windows::core::Result<()> {
+    let device: ID3D12Device1 = device.cast()?;
+    let heap: ID3D12Pageable = heap.cast()?;
+    let objects = [Some(heap)];
+    let priorities = [D3D12_RESIDENCY_PRIORITY_HIGH];
+    // SAFETY: the arrays contain one live owning heap and its priority.
+    unsafe { device.SetResidencyPriority(1, objects.as_ptr(), priorities.as_ptr()) }
+}
+
 fn place(address: usize, desc: &D3D12_RESOURCE_DESC) -> Option<(ID3D12Heap, u64)> {
     let range = crate::regions::pool_range_of(address)?;
     if !crate::cardmem::share_pool() {
         return None;
     }
+    let high_residency = high_residency_enabled();
     let placement = crate::regions::pool_placements();
     let mut g = state();
     let s = g.as_mut()?;
@@ -243,7 +283,7 @@ fn place(address: usize, desc: &D3D12_RESOURCE_DESC) -> Option<(ID3D12Heap, u64)
         if s.refused.contains(&(range.0, range.1, placement)) {
             return None;
         }
-        match lay_out(&s.members, range, placement) {
+        match lay_out(&s.members, range, placement, high_residency) {
             Ok(layout) => s.layouts.push(layout),
             Err(Why::Busy) => {
                 COUNT[BUSY].fetch_add(1, Relaxed);
@@ -287,7 +327,7 @@ fn kind(desc: &D3D12_RESOURCE_DESC) -> usize {
 
 /// The layout of reservation `range`, the pool's `placement`th, for
 /// `members` (module comment).
-fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: u64) -> Result<Layout, Why> {
+fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: u64, high_residency: bool) -> Result<Layout, Why> {
     let host = crate::host::host().ok_or(Why::NoHeap)?;
     let pages = crate::regions::pool_pages(range.0, range.1).ok_or(Why::Busy)?;
     // (The pages come in address order.)
@@ -404,6 +444,12 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
             );
             return Err(Why::NoHeap);
         };
+        if high_residency {
+            match set_high_residency(&host.device, &heap) {
+                Ok(()) => tracing::info!(heap = n, bytes = desc.SizeInBytes, "alias pool: high residency priority applied"),
+                Err(error) => tracing::warn!(heap = n, error = %error, "alias pool: high residency priority unavailable, using the default"),
+            }
+        }
         crate::hostmem::heap(crate::hostmem::Pool::AliasPool, &heap);
         crate::host::name(&heap, || format!("the alias pool {:#x}+{:#x}, heap {n}", range.0, range.1 - range.0));
         held += desc.SizeInBytes;
@@ -438,7 +484,6 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
 fn castable_info(host: &crate::host::Host, desc: &D3D12_RESOURCE_DESC, casts: &[u32]) -> Option<(u64, u64)> {
     use windows::Win32::Graphics::Direct3D12::{D3D12_MIP_REGION, D3D12_RESOURCE_DESC1, ID3D12Device12};
     use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT;
-    use windows::core::Interface;
     if casts.is_empty() {
         return None;
     }
@@ -487,4 +532,68 @@ pub(crate) fn report() {
         c[BUSY],
         c[NO_HEAP],
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn alias_pool_residency_requires_explicit_opt_in() {
+        assert!(high_residency_requested(Some(OsStr::new("1"))));
+        assert!(!high_residency_requested(None));
+        for value in ["", "0", "2", "on", "invalid"] {
+            assert!(!high_residency_requested(Some(OsStr::new(value))));
+        }
+    }
+
+    #[test]
+    fn alias_pool_residency_requires_native_nvidia_and_a_known_low_budget() {
+        let cap = crate::cardmem::SHARE_UNDER;
+        assert!(supports_high_residency(true, true, Some(cap - 1)));
+        assert!(!supports_high_residency(false, true, Some(cap - 1)));
+        assert!(!supports_high_residency(true, false, Some(cap - 1)));
+        for budget in [None, Some(0), Some(cap), Some(cap + 1)] {
+            assert!(!supports_high_residency(true, true, budget));
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a native Windows NVIDIA device and the D3D12 Debug Layer"]
+    fn alias_pool_heap_accepts_high_residency_with_debug_layer() {
+        use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
+        use windows::Win32::Graphics::Direct3D12::{D3D12CreateDevice, D3D12GetDebugInterface, ID3D12Debug, ID3D12InfoQueue};
+        use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, IDXGIFactory4};
+
+        assert!(!crate::host::on_wine(), "native Windows required");
+        // SAFETY: all D3D12 handles and input buffers are created here and remain live for each call.
+        unsafe {
+            let mut debug: Option<ID3D12Debug> = None;
+            D3D12GetDebugInterface(&mut debug).expect("D3D12 Debug Layer from Graphics Tools");
+            debug.expect("D3D12 Debug Layer").EnableDebugLayer();
+
+            let factory = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0)).expect("DXGI factory");
+            let adapter = (0..)
+                .map_while(|index| factory.EnumAdapters1(index).ok())
+                .find(|adapter| adapter.GetDesc1().is_ok_and(|desc| desc.VendorId == 0x10de && desc.DedicatedVideoMemory > 0))
+                .expect("a discrete NVIDIA adapter");
+            let mut device: Option<ID3D12Device> = None;
+            D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_12_0, &mut device).expect("D3D12 device creation");
+            let device = device.expect("D3D12 device");
+            let info: ID3D12InfoQueue = device.cast().expect("D3D12 Debug Layer message queue");
+            info.ClearStoredMessages();
+
+            let desc = D3D12_HEAP_DESC {
+                SizeInBytes: PAGE as u64,
+                Properties: D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() },
+                Alignment: PAGE as u64,
+                Flags: D3D12_HEAP_FLAG_ALLOW_ONLY_RT_DS_TEXTURES,
+            };
+            let mut heap: Option<ID3D12Heap> = None;
+            device.CreateHeap(&desc, &mut heap).expect("render target heap");
+            set_high_residency(&device, heap.as_ref().expect("render target heap")).expect("high residency priority");
+            assert_eq!(info.GetNumStoredMessages(), 0, "D3D12 Debug Layer messages");
+            device.GetDeviceRemovedReason().expect("device remains available");
+        }
+    }
 }

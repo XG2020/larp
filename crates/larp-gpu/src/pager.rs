@@ -90,6 +90,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
 
 /// The pager's page and a small page's slot.
 pub const PAGE: usize = 64 << 10;
@@ -129,6 +130,8 @@ static TITLE: OnceLock<Title> = OnceLock::new();
 /// The pool budget the launch asked for, in bytes; 0 for the title's own
 /// ([`install`], [`lower_budget`]).
 static ASKED: AtomicU64 = AtomicU64::new(0);
+/// A manual override actually applied to the title's pool, in bytes.
+static MANUAL_BUDGET: AtomicU64 = AtomicU64::new(0);
 /// Whether a storage read the layer serves, not finished, writes `[at, at +
 /// len)` (`larp_hle` dstorage `destination_in_flight`).
 static IN_FLIGHT: OnceLock<fn(usize, usize) -> bool> = OnceLock::new();
@@ -211,18 +214,22 @@ fn auto_stream_budget(asked: u64, process_budget: u64, physical: u64) -> u64 {
 /// refused where the use equals the budget). Only lower: one at or above
 /// the title's leaves the title's.
 fn lower_budget() {
-    let asked = ASKED.load(Relaxed) & !0xFFFF;
-    let source = if asked != 0 { "--stream-budget" } else { "auto for this card's memory" };
+    let manual = ASKED.load(Relaxed) & !0xFFFF;
+    let source = if manual != 0 { "--stream-budget" } else { "auto for this card's memory" };
     let physical = crate::host::host().map_or(0, |h| h.adapter_memory());
     let process = crate::cardmem::figures().map_or(0, |f| f.budget);
-    let asked = auto_stream_budget(asked, process, physical);
+    let asked = auto_stream_budget(manual, process, physical);
     if asked == 0 {
+        MANUAL_BUDGET.store(0, Relaxed);
         return;
     }
     let t = title();
     // SAFETY: the title's pool budget, eight bytes in its mapped image.
     let own = unsafe { (t.budget as *const u64).read_volatile() };
     if own == 0 || asked >= own {
+        if manual != own {
+            MANUAL_BUDGET.store(0, Relaxed);
+        }
         tracing::warn!(
             asked_mb = asked >> 20,
             title_mb = own >> 20,
@@ -245,6 +252,7 @@ fn lower_budget() {
     }
     // SAFETY: the title's pool budget, as above.
     unsafe { (t.budget as *mut u64).write_volatile(asked) };
+    MANUAL_BUDGET.store(manual, Relaxed);
     let mb = |i: usize| categories.iter().map(|c| format!("{:.1}", c[i] as f64 / 1048576.0)).collect::<Vec<_>>().join(", ");
     tracing::info!(
         "streamed memory: the title's pool budget lowered from {} MB to {} MB ({}), its category budgets from {} MB to {} MB",
@@ -1009,16 +1017,64 @@ fn add(i: usize, n: u64) {
     FRAME[i].fetch_add(n, Relaxed);
 }
 
+const STARVED_PERIOD: Duration = Duration::from_secs(60);
+const STARVED_REFUSALS: u64 = 10_000;
+
+struct BudgetRefusals {
+    elapsed: Duration,
+    refused: u64,
+    warned: bool,
+}
+
+impl BudgetRefusals {
+    const fn new() -> Self {
+        Self { elapsed: Duration::ZERO, refused: 0, warned: false }
+    }
+
+    /// Accumulates the frame reports into minute-long periods. Arena-space
+    /// failures and undone maps are measured separately from budget refusals.
+    fn report(&mut self, elapsed: Duration, counts: &[u64; COUNTS]) -> Option<(Duration, u64)> {
+        if self.warned {
+            return None;
+        }
+        self.elapsed = self.elapsed.saturating_add(elapsed);
+        self.refused = self.refused.saturating_add(counts[REFUSED_BUDGET]);
+        if self.elapsed < STARVED_PERIOD {
+            return None;
+        }
+        let elapsed = std::mem::take(&mut self.elapsed);
+        let refused = std::mem::take(&mut self.refused);
+        self.warned = refused >= STARVED_REFUSALS;
+        self.warned.then_some((elapsed, refused))
+    }
+}
+
+static BUDGET_REFUSALS: Mutex<BudgetRefusals> = Mutex::new(BudgetRefusals::new());
+
 /// The allocator's frame line, in every build, beside the line of changes
 /// of title memory's mapping (`crate::host`).
-pub(crate) fn line(frames: f64) {
+pub(crate) fn line(frames: f64, elapsed: Duration) {
     if ARENA[1].load(Relaxed) == 0 {
         return;
     }
-    let c: [f64; COUNTS] = std::array::from_fn(|i| FRAME[i].swap(0, Relaxed) as f64 / frames);
+    let counts = FRAME.each_ref().map(|c| c.swap(0, Relaxed));
+    let manual = MANUAL_BUDGET.load(Relaxed);
+    if manual != 0 && tracing::enabled!(tracing::Level::WARN) {
+        let warning = BUDGET_REFUSALS.lock().unwrap_or_else(|e| e.into_inner()).report(elapsed, &counts);
+        if let Some((elapsed, refused)) = warning {
+            tracing::warn!(
+                "streamed memory: the title's budget of {} MB was set at launch and refused {refused} streamed loads \
+                 in the last {} s. Models and textures may stay lower-detail or missing. Set stream_budget = default \
+                 or omit --stream-budget to let the runtime choose",
+                manual >> 20,
+                elapsed.as_secs(),
+            );
+        }
+    }
     // The registry walk and allocator lock below are only for the debug
     // line. Do not stop a title present or streaming worker for a hidden line.
     if !tracing::enabled!(tracing::Level::DEBUG) { return; }
+    let c = counts.map(|count| count as f64 / frames);
     let (counted, resting) = state().as_ref().map_or((0, 0), |s| (s.counted, s.resting.len()));
     let t = title();
     // SAFETY: the title's counters, eight bytes each in its image; read
@@ -1076,6 +1132,32 @@ pub(crate) fn line(frames: f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sustained_budget_refusals_warn_once() {
+        let mut window = BudgetRefusals::new();
+        let second = Duration::from_secs(1);
+        let mut counts = [0; COUNTS];
+        counts[REFUSED_BUDGET] = STARVED_REFUSALS / 60;
+        for _ in 0..59 {
+            assert_eq!(window.report(second, &counts), None);
+        }
+        counts[REFUSED_BUDGET] = STARVED_REFUSALS - counts[REFUSED_BUDGET] * 59;
+        assert_eq!(window.report(second, &counts), Some((STARVED_PERIOD, STARVED_REFUSALS)));
+        counts[REFUSED_BUDGET] = STARVED_REFUSALS;
+        assert_eq!(window.report(STARVED_PERIOD, &counts), None);
+    }
+
+    #[test]
+    fn separate_low_budget_periods_and_arena_refusals_do_not_warn() {
+        let mut window = BudgetRefusals::new();
+        let mut counts = [0; COUNTS];
+        counts[REFUSED_BUDGET] = STARVED_REFUSALS - 1;
+        counts[REFUSED_ROOM] = STARVED_REFUSALS;
+        counts[REFUSED_MAPS] = STARVED_REFUSALS;
+        assert_eq!(window.report(STARVED_PERIOD, &counts), None);
+        assert_eq!(window.report(STARVED_PERIOD, &counts), None);
+    }
 
     #[test]
     fn auto_stream_budget_only_lowers_small_cards_without_an_asked_budget() {

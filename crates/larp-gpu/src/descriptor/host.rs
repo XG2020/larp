@@ -2402,6 +2402,18 @@ impl Shifts {
         let held = (0..larp_shader::emit::SLOT_STRIDES_COUNT).map(|_| std::sync::atomic::AtomicU8::new(0)).collect();
         Self { card, held }
     }
+
+    #[cfg(all(test, feature = "diagnostics"))]
+    pub(super) fn retirement_test_table() -> (std::sync::Arc<Self>, impl Fn(usize) -> u32) {
+        // The staged heap is process-global. Its test mapping must live as long as the heap.
+        let card = Box::leak(Box::new([0u32; 3])).as_mut_ptr();
+        let held = (0..3).map(|_| std::sync::atomic::AtomicU8::new(0)).collect();
+        (std::sync::Arc::new(Self { card, held }), move |index| {
+            assert!(index < 3);
+            // SAFETY: the isolated test reads its own mapped slot after the write.
+            unsafe { card.add(index).read_volatile() }
+        })
+    }
 }
 
 /// Host slot `index` of the heap whose table is `shifts` (none: no table)
@@ -3643,8 +3655,20 @@ pub(crate) mod texture_check {
 /// cannot make: unordered access (to a buffer or a 2D texture) or a shader
 /// view. Writes to it are dropped, reads give zeros.
 pub(super) fn null_for(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) {
+    write_null(view, at, |r| crate::resource::buffer_bytes(*r as crate::object::This).is_some());
+}
+
+/// The title object may already have been freed when its staging slot retires.
+/// Consult the host resource still owned by the slot if its view needs the dimension.
+pub(super) fn null_for_retired(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE, resource: &ID3D12Resource) {
+    write_null(view, at, |_| {
+        // SAFETY: the staging slot retains this host reference through the descriptor write.
+        unsafe { resource.GetDesc().Dimension == D3D12_RESOURCE_DIMENSION_BUFFER }
+    });
+}
+
+fn write_null(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE, is_buffer: impl Fn(&usize) -> bool) {
     let Some(host) = host() else { return };
-    let is_buffer = |r: &usize| crate::resource::buffer_bytes(*r as crate::object::This).is_some();
     // Unordered views: whether a buffer, and the title's view dimension.
     let (buffer, dimension) = match view {
         View::Unordered(r, _, desc) => (

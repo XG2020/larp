@@ -58,6 +58,7 @@ internal sealed class Launcher : NavyWindow
     private TextBox customDataFolder;
     private CheckBox intro;
     private ComboBox shaderHeapDropdown;
+    private Control shaderHeapGuide;
     private ComboBox frameRateDropdown;
     private TextBox streamBudgetField;
     private string optionsDirectory;
@@ -186,10 +187,22 @@ internal sealed class Launcher : NavyWindow
         content.Controls.Add(folder, 0, 0);
 
         var heap = Card(32, 24);
-        var heapRow = Grid(2);
+        var heapRow = Grid(3);
         heapRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        heapRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 78));
         heapRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 164));
         heapRow.Controls.Add(LabelText("NVIDIA 着色器堆", 10, FontStyle.Bold), 0, 0);
+        var heapHelp = new LinkLabel {
+            Name = "ShaderHeapHelpLink", Text = "选档说明", AccessibleName = "NVIDIA 着色器堆选档说明",
+            Dock = DockStyle.Fill, Margin = Padding.Empty, TextAlign = ContentAlignment.MiddleCenter,
+            LinkColor = Highlight, ActiveLinkColor = Ink, LinkBehavior = LinkBehavior.HoverUnderline,
+            TabStop = true
+        };
+        heapHelp.LinkClicked += delegate {
+            SelectPage(2);
+            pages[2].ScrollControlIntoView(shaderHeapGuide);
+        };
+        heapRow.Controls.Add(heapHelp, 1, 0);
         shaderHeapDropdown = new StyledComboBox() {
             Name = "ShaderHeap", AccessibleName = "NVIDIA 着色器堆",
             Dock = DockStyle.Fill, DropDownStyle = ComboBoxStyle.DropDownList, Margin = Padding.Empty
@@ -198,10 +211,19 @@ internal sealed class Launcher : NavyWindow
         foreach (int size in ShaderHeapSizes)
             if (size != 0) shaderHeapDropdown.Items.Add(size + " MiB");
         shaderHeapDropdown.SelectedIndex = Math.Max(0, Array.IndexOf(ShaderHeapSizes, preferences.ShaderHeapMiB));
-        heapRow.Controls.Add(shaderHeapDropdown, 1, 0);
+        heapRow.Controls.Add(shaderHeapDropdown, 2, 0);
         heap.Controls.Add(heapRow, 0, 0);
-        var heapHint = LabelText("选择 1024 或 2048 MiB 后，启动时仅在需要改动驱动设置时请求管理员授权。", 9);
+        var heapHint = LabelText("", 9);
+        heapHint.Name = "ShaderHeapHint";
         heapHint.ForeColor = Muted;
+        Action showHeapHint = delegate {
+            int size = ShaderHeapSizes[Math.Max(0, shaderHeapDropdown.SelectedIndex)];
+            heapHint.Text = LaunchOptionHelp.ShaderHeapHint(size);
+            shaderHeapDropdown.AccessibleDescription = heapHint.Text;
+            tips.SetToolTip(shaderHeapDropdown, heapHint.Text);
+        };
+        shaderHeapDropdown.SelectedIndexChanged += delegate { showHeapHint(); };
+        showHeapHint();
         heap.Controls.Add(heapHint, 0, 1);
         content.Controls.Add(heap, 0, 2);
 
@@ -288,11 +310,11 @@ internal sealed class Launcher : NavyWindow
 
         var budget = Grid(1, 20, 27);
         budget.Margin = new Padding(10, 0, 0, 0);
-        budget.Controls.Add(LabelText("纹理流送预算（MB，default 使用游戏默认）", 9), 0, 0);
+        budget.Controls.Add(LabelText("纹理流送预算（MB 或 default）", 9), 0, 0);
         streamBudgetField = PathField();
         streamBudgetField.AccessibleName = "纹理流送预算";
         streamBudgetField.Margin = Padding.Empty;
-        tips.SetToolTip(streamBudgetField, "输入 default 使用游戏默认预算，或输入 1 至 9999999 MB。");
+        tips.SetToolTip(streamBudgetField, "填 default 由运行时和游戏设置决定，或填 1 至 9999999 MB。");
         budget.Controls.Add(streamBudgetField, 0, 1);
         limits.Controls.Add(budget, 1, 0);
         performance.Controls.Add(limits, 0, 1);
@@ -354,6 +376,29 @@ internal sealed class Launcher : NavyWindow
         keys.Controls.Add(Shortcut("Alt + Enter", "无边框全屏", 88), 2, 0);
         AddHelpBlock(content, keys, 62);
 
+        shaderHeapGuide = AddHelpCard(content, "NVIDIA 着色器堆", LaunchOptionHelp.ShaderHeapGuide, 66, 150);
+        shaderHeapGuide.Name = "ShaderHeapGuide";
+
+        AddHelpCard(content, "启动", new[,] {
+            { "游戏目录", "点「浏览…」选择包含游戏程序的目录。" },
+            { "主机模式", "优先考虑帧率可先选 Series S。需要更高画质时可试 Series X。" }
+        });
+        AddHelpCard(content, "设置", new[,] {
+            { "帧率上限", "在「启动性能」选择 30、40 或 60 FPS。用 F9 查看基础帧率，选择能稳定达到的档位。" },
+            { "纹理流送预算", "填 default 取消启动器的固定预算。手动预算过低时，贴图和模型可能无法完整加载。" },
+            { "数据目录与日志", "点「保存设置」应用数据目录，运行日志可从左侧「打开日志」查看。" },
+            { "高级启动设置", "在「设置」打开「高级启动设置…」。在窗口中选中某一项，便可看到它的说明。" },
+            { "游戏内画面", "DLSS、FSR 和帧生成在游戏内按 F10 调整。排查帧时间时可以先关闭帧生成。" }
+        });
+        AddHelpCard(content, "高级启动 · 显示", LaunchOptionHelp.Rows(
+            "LARP_DISPLAY_MODE", "LARP_RESOLUTION", "LARP_HDR", "LARP_STRETCH", "LARP_DARK_TITLE"), 66, 150);
+        AddHelpCard(content, "高级启动 · 输入", LaunchOptionHelp.Rows(
+            "LARP_CONTROLS", "LARP_PROMPTS", "LARP_DS_TRIGGERS", "LARP_KEYBOARD_DRIVING"), 66, 150);
+        AddHelpCard(content, "高级启动 · 性能与加载", LaunchOptionHelp.Rows(
+            "LARP_PERF_OVERLAY", "LARP_NO_ADVISOR", "LARP_PRELOAD_THREADS", "LARP_DSTORAGE_WORKERS", "LARP_PIPELINE_WAIT_MS"), 66, 150);
+        AddHelpCard(content, "高级启动 · NVIDIA 兼容性", LaunchOptionHelp.Rows(
+            "LARP_RESIDENCY_ALIAS_POOL", "LARP_MFG_UNLOCKER", "LARP_CVV"), 66, 150);
+
         AddHelpCard(content, "游戏内快捷键", new[,] {
             { "F4 / Alt + F4", "F4 的用途由当前安装的修改器或自定义键位决定。Alt + F4 关闭游戏窗口。" },
             { "Backspace", "外置 MFG Unlocker 成功加载后，打开插件菜单。" },
@@ -365,24 +410,6 @@ internal sealed class Launcher : NavyWindow
             { "手柄组合键", "按 View + Menu（PS 为 Create／Share + Options）或 LB + RB + View 开关设置菜单。" },
             { "F10 设置菜单", "方向键导航，Enter 确认，Esc 返回，Q／E 切换标签。新版菜单用 Space 重置当前项，F 请求重置本页。" },
             { "诊断版 F7 / F8", "F7 用于抓帧，需设置 LARP_CAPTURE。启用 LARP_RECORD 后，F8 开始或停止连续渲染记录。" }
-        });
-
-        AddHelpCard(content, "启动", new[,] {
-            { "游戏目录", "点「浏览…」选择包含游戏程序的目录。" },
-            { "NVIDIA 着色器堆", "选择「沿用驱动设置」、1024 MiB 或 2048 MiB。需要改动驱动值时会请求授权，确认生效后才启动。" },
-            { "主机模式", "优先考虑帧率可先选 Series S。需要更高画质时可试 Series X。" }
-        });
-        AddHelpCard(content, "设置", new[,] {
-            { "帧率上限", "在「启动性能」选择 30、40 或 60 FPS。用 F9 查看基础帧率，选择能稳定达到的档位。" },
-            { "纹理流送预算", "显存吃紧时可逐步调低。数值覆盖 F10 的预算，填 default 会取消启动器的固定预算。" },
-            { "数据目录与日志", "点「保存设置」应用数据目录，运行日志可从左侧「打开日志」查看。" }
-        });
-        AddHelpCard(content, "高级启动设置", new[,] {
-            { "显示", "在「设置」打开「高级启动设置…」，可选显示模式和输出分辨率。使用 HDR10 前先启用 Windows HDR。" },
-            { "输入", "「输入方式」支持自动切换、键鼠和手柄。「按键提示样式」可显示键盘实际绑定。" },
-            { "预编译线程", "自动检测时按系统内存限制并发。" },
-            { "启动性能面板", "便携高级启动可选详细或关闭。直接运行原生程序时，LARP_PERF_OVERLAY=mini 可在启动时显示迷你面板。" },
-            { "游戏内画面", "DLSS、FSR 和帧生成在游戏内 F10 调整。排查帧时间时可先关闭帧生成。" }
         });
 
         var project = new LinkLabel {
@@ -419,10 +446,11 @@ internal sealed class Launcher : NavyWindow
         content.Controls.Add(block, 0, row);
     }
 
-    private static void AddHelpCard(TableLayoutPanel content, string title, string[,] entries)
+    private static Control AddHelpCard(TableLayoutPanel content, string title, string[,] entries,
+        int rowHeight = HelpRowHeight, int labelWidth = 132)
     {
         var card = HelpSurface(2);
-        card.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 132));
+        card.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, labelWidth));
         card.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         card.RowStyles.Add(new RowStyle(SizeType.Absolute, HelpHeadingHeight));
         var heading = LabelText(title, 12, FontStyle.Bold);
@@ -437,15 +465,16 @@ internal sealed class Launcher : NavyWindow
             card.Controls.Add(divider, 0, row++);
             card.SetColumnSpan(divider, 2);
 
-            card.RowStyles.Add(new RowStyle(SizeType.Absolute, HelpRowHeight));
+            card.RowStyles.Add(new RowStyle(SizeType.Absolute, rowHeight));
             card.Controls.Add(LabelText(entries[index, 0], 9.5F, FontStyle.Bold), 0, row);
             var body = LabelText(entries[index, 1], 9.5F);
             body.ForeColor = Muted;
             card.Controls.Add(body, 1, row++);
         }
 
-        int height = card.Padding.Vertical + HelpHeadingHeight + entries.GetLength(0) * (HelpRowHeight + 1);
+        int height = card.Padding.Vertical + HelpHeadingHeight + entries.GetLength(0) * (rowHeight + 1);
         AddHelpBlock(content, card, height);
+        return card;
     }
 
     private static Control Shortcut(string key, string explanation, int keyWidth)

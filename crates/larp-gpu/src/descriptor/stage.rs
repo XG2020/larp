@@ -452,8 +452,11 @@ impl Drop for Ended {
         if let Some(heap) = heap()
             && !slots.is_empty()
         {
-            for &slot in &slots {
-                heap.framed[slot as usize].store(std::ptr::null_mut(), Relaxed);
+            for f in &framed {
+                // Per-frame views describe placed memory inline. Their title object is never needed.
+                super::host::null_for(&f.view, cpu(heap, f.slot));
+                super::host::write_shift(heap.shifts.as_deref(), f.index, 0);
+                heap.framed[f.slot as usize].store(std::ptr::null_mut(), Relaxed);
             }
             heap.free.lock().unwrap_or_else(|e| e.into_inner()).extend(slots);
         }
@@ -793,6 +796,19 @@ pub(crate) struct Kept {
     texture: Option<super::host::TextureUse>,
     /// Kept by address: the frame of its last use plus one.
     used: AtomicU64,
+}
+
+impl Drop for Kept {
+    fn drop(&mut self) {
+        if let Some(resource) = &self.staged.resource
+            && let Some(heap) = heap()
+        {
+            // Staged::drop publishes the slot to other threads and retires the resource.
+            // Replace the descriptor while we still own both.
+            super::host::null_for_retired(&self.view, cpu(heap, self.staged.slot), resource);
+            super::host::write_shift(heap.shifts.as_deref(), self.staged.index, 0);
+        }
+    }
 }
 
 /// The kept views of table entries, by the entry's index, in pages made at
@@ -2552,4 +2568,127 @@ pub(crate) fn line(frames: f64) {
         per(N::EndedSets.into()),
     );
     ways::line(frames);
+}
+
+#[cfg(all(test, feature = "diagnostics"))]
+mod tests {
+    use super::super::host::{Shifts, write_shift};
+    use super::*;
+    use windows::core::Interface;
+
+    // The system runtime can run the test on its own. Older Windows installs can
+    // select the packaged SDK by placing D3D12 beside the standalone test executable.
+    fn select_test_agility_sdk() {
+        let Some(version) = std::env::var_os("LARP_TEST_AGILITY_VERSION") else { return };
+        let version = version.to_str().and_then(|s| s.parse::<u32>().ok()).expect("numeric Agility SDK version");
+        let mut sdk: Option<ID3D12SDKConfiguration> = None;
+        // SAFETY: valid output storage and a null-terminated app-relative SDK directory.
+        unsafe {
+            D3D12GetInterface(&CLSID_D3D12SDKConfiguration, &mut sdk).expect("D3D12 SDK configuration");
+            sdk.unwrap().SetSDKVersion(version, windows::core::PCSTR(c".\\D3D12\\".as_ptr().cast()))
+                .expect("select the app-local Agility SDK before host device creation");
+        }
+    }
+
+    fn assert_no_descriptor_errors(queue: &ID3D12InfoQueue) {
+        // SAFETY: each message is copied to a buffer of its reported size and pointer alignment.
+        unsafe {
+            for i in 0..queue.GetNumStoredMessages() {
+                let mut size = 0;
+                queue.GetMessage(i, None, &mut size).unwrap();
+                assert!(size >= std::mem::size_of::<D3D12_MESSAGE>());
+                let mut storage = vec![0usize; size.div_ceil(std::mem::size_of::<usize>())];
+                let message = storage.as_mut_ptr().cast::<D3D12_MESSAGE>();
+                queue.GetMessage(i, Some(message), &mut size).unwrap();
+                let message = &*message;
+                assert!(
+                    message.Severity != D3D12_MESSAGE_SEVERITY_ERROR
+                        && message.Severity != D3D12_MESSAGE_SEVERITY_CORRUPTION,
+                    "D3D12 debug-layer error {:?}",
+                    message.ID,
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a D3D12 device and its own process for the staging heap"]
+    fn retired_slots_clear_the_descriptor_after_the_last_list() {
+        select_test_agility_sdk();
+        larp_core::logging::init();
+        let host = crate::host::host().expect("D3D12 host");
+        let device = &host.device;
+        let debug_queue = std::env::var_os("LARP_D3D12_DEBUG").map(|_| {
+            let queue = device.cast::<ID3D12InfoQueue>().expect("D3D12 Debug Layer message queue");
+            // SAFETY: the test owns this device and only checks its own operations.
+            unsafe { queue.ClearStoredMessages() };
+            queue
+        });
+
+        let desc = D3D12_DESCRIPTOR_HEAP_DESC {
+            Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+            NumDescriptors: 3,
+            Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
+            ..Default::default()
+        };
+        // SAFETY: a valid shader-visible descriptor heap with one reserved slot and two staging slots.
+        let heap_obj: ID3D12DescriptorHeap = unsafe { device.CreateDescriptorHeap(&desc) }.unwrap();
+        // SAFETY: plain queries on live D3D12 objects.
+        let base = unsafe { heap_obj.GetCPUDescriptorHandleForHeapStart() };
+        let step = unsafe { device.GetDescriptorHandleIncrementSize(desc.Type) };
+        let (shifts, shift_at) = Shifts::retirement_test_table();
+        use_region(&heap_obj, base.ptr, step, 1, 2, Some(shifts));
+        let heap = heap().unwrap();
+        assert!(region_in(&heap_obj));
+
+        let buffer = host.upload_buffer(crate::hostmem::Pool::Bind, 256).unwrap().0;
+        let object = buffer.as_raw() as usize;
+        let raw = D3D12_SHADER_RESOURCE_VIEW_DESC {
+            Format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R32_TYPELESS,
+            ViewDimension: D3D12_SRV_DIMENSION_BUFFER,
+            Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+            Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+                Buffer: D3D12_BUFFER_SRV { NumElements: 64, Flags: D3D12_BUFFER_SRV_FLAG_RAW, ..Default::default() },
+            },
+        };
+        let mut live = Live::default();
+        live.begin();
+        for slot in 0..2 {
+            crate::byteviews::srv(device, &buffer, &raw, 4, cpu(heap, slot));
+            write_shift(heap.shifts.as_deref(), heap.base + slot, 4 + 4 * slot);
+        }
+        let kept = Arc::new(Kept {
+            staged: Staged { slot: 0, index: heap.base, resource: Some(buffer.clone()), why: 0 },
+            view: View::Shader(0, None),
+            key: 0,
+            range: None,
+            stamp: 0,
+            met: AtomicBool::new(false),
+            resolved: None,
+            texture: None,
+            used: AtomicU64::new(0),
+        });
+        retire(Ended::Kept(kept));
+
+        let mut placed = [0; 14];
+        placed[0] = BUFFER;
+        let set = FrameSet::new();
+        set.add(heap, Framed {
+            view: View::Placed(false, placed, [0; 16]), slot: 1, index: heap.base + 1,
+            range: (0, 256), stamp: 0, resolved: None, why: 0,
+        }, Some(buffer));
+        drop(set);
+        let shown = || [0, 1].map(|slot| crate::shows::shown_object(cpu(heap, slot).ptr));
+        assert!(heap.free.lock().unwrap().is_empty());
+        assert_eq!(shown(), [Some(object); 2]);
+        assert_eq!([shift_at(1), shift_at(2)], [4, 8]);
+
+        live.end();
+        assert_eq!(*heap.free.lock().unwrap(), [0, 1]);
+        assert_eq!(shown(), [None; 2], "a freed slot still shows a resource");
+        assert_eq!([shift_at(1), shift_at(2)], [0; 2], "a freed slot still holds a raw view shift");
+        if let Some(queue) = debug_queue {
+            assert_no_descriptor_errors(&queue);
+        }
+    }
 }

@@ -24,6 +24,45 @@
 
 本批回移的着色器缓存影响为 `NONE`。
 
+## 1.1.16 RC3 回移测试
+
+- 适配车内 Tab+Q 轮盘切页、电影镜头 Ctrl，以及移动方向的多键绑定。车内手机可见时沿用原有 Ctrl 返回处理。绑定用于移动的鼠标键会跳过该键的隐式手柄动作。 [RC 键位实测](https://github.com/larpcity/larp/issues/3449#issuecomment-7562582124) · [移动绑定 #2045](https://github.com/larpcity/larp/pull/2045)
+- 每分钟内存日志增加进程提交量、系统提交量和上限。手动流送预算生效后，连续统计窗口内大量预算拒绝会告警一次。 [提交量日志](https://github.com/larpcity/larp/commit/e1f99ec) · [流送告警 #4414](https://github.com/larpcity/larp/pull/4414)
+- 回移原生 4K Ultra 启动的别名池预留边界和页数回归测试。 [#4585 上游实测](https://github.com/larpcity/larp/issues/4585#issuecomment-7559425108)
+- 高级启动的「低显存驻留（实验）」默认关闭。打开后，原生 Windows NVIDIA 且有效预算低于 10 GiB 时，现有共享渲染堆尝试使用 HIGH 驻留优先级。使用同一存档副本、路线、画质和帧生成设置记录两次长程的基础帧时间、GPU 等待、显存和系统提交量。 [上游对照](https://github.com/larpcity/larp/issues/4650) · [Windows 4060 对照](https://github.com/larpcity/larp/issues/3789#issuecomment-7530269070)
+
+这批改动的着色器缓存影响为 `NONE`。
+
+## 2026-12-10 第二批回移测试
+
+核查时，Windows NVIDIA 正式版为 v1.3.0，测试标签和发布分支均指向 RC3 的 `e142346`，开发主线核对到 `e080d50`。本机验证基于含已选 RC3 回移的 1.1.16 工作树，在临时源码副本进行。以下候选中的 #1557 和 #1321 也在上游 RC3 的历史中。 [主线快照](https://github.com/larpcity/larp/commit/e080d50b869ae5405a2dba860360c7026f6f4dfd) · [Windows RC3](https://github.com/larpcity/larp/releases/tag/v1.3.1-rc.3)
+
+### 第二批独立包已回移
+
+| 候选 | 回移价值及验证范围 |
+| --- | --- |
+| **#5264 保住上一个完整存档** `aa24b01` | 较新存档的清单恰好在条目边界被截短时，仍可能看似完整并取代上一份好档。新写入的版本附加 4 字节条目数，保留原清单格式，旧版可读取完整新档。已有旧档继续按旧规则读取。本机适配了测试插入位置，31 个截断位置、旧档、空档和中断保存回归均通过。 [#5264 复现与兼容验证](https://github.com/larpcity/larp/pull/5264#pullrequestreview-6272673211) |
+| **#1557 减少重复绘图状态调用** `54bf91a` | 跳过重复的视口、裁剪区等 D3D12 设置，命令列表重设时重新发出所需状态。完整补丁可直接应用，本机 4 项回归通过。上游 RTX 4070 SUPER 的 4K 样本少发 21.8% 的相关调用，约 25 FPS 的基础帧率持平。适合先在高绘制量路段测 CPU 准备时间。 [#1557](https://github.com/larpcity/larp/pull/1557) |
+| **#5145 清理退役描述符** `3fe1d51` | 持久槽和逐帧槽归还前都要清除旧资源和地址偏移。生产改动可复用，硬件测试需适配旧版对象。在本机 RTX 4070 Laptop、Agility SDK 1.620.2 和 D3D12 Debug Layer 下，记录器检查及空闲槽顺序断言通过。上游 RTX 5060 Laptop 还验证了分别移除两处清理后测试均会失败。 [#5145 硬件复核](https://github.com/larpcity/larp/pull/5145#pullrequestreview-6270652296) |
+| **#4014 保留 DirectStorage 实时优先级** `f9d8aee` | 本分支把实时请求和高优先级请求归到了一档。按旧调度器适配为四档后，本机的优先级映射和加权出队顺序两项测试通过。它解决读取顺序问题，流送内存预算拒绝应另外测量。 [#4014](https://github.com/larpcity/larp/pull/4014) |
+| **#4659 降低热启动内存峰值** `b7a5de9` | 以 64 KiB 分块核对缓存的可执行映像。本机 Windows 对同一份 120,181,760 字节的缓存映像做 8 对交替独立进程测试，比较过程的峰值工作集中位数从 232.52 降至 117.98 MiB，比对耗时中位数为 27.93 和 29.00 ms。完整补丁可应用，3 项读文件回归通过。 [#4659](https://github.com/larpcity/larp/pull/4659) |
+本批集成后通过 552 项工作区测试，覆盖旧存档兼容、31 个清单截断位置、DirectStorage 四档调度、绘图状态恢复、映像比对和 Windows PSO 缓存隔离。RTX 4070 Laptop 的独立 D3D12 Debug Layer 测试验证了最后一个命令列表结束前后的描述符和偏移值。单文件启动器已核对 243 个着色器及元数据文件、共享 `profile` 和 17 项高级启动设置。版本号为 1.1.16，使用单独的「第二批修复」文件名。
+
+### 其余已核查候选
+
+**#5065 存档可写空间，配 #5133 中断回归**。查询磁盘余量失败时报告零可写容量。#5133 增加存档更新中断及硬链接回退测试。两项完整补丁可应用，此前在临时副本的 3 项针对性测试通过。 [#5065](https://github.com/larpcity/larp/pull/5065) · [#5133](https://github.com/larpcity/larp/pull/5133)
+
+另有两项适合按症状选取。**#1321** `c060b23` 在现有长管线等待日志补上帧号、管线键和淡入变体关系，方便确认同一路段反复卡住时是否遇到同一条管线。**#4912** `1cb795d` 修复 XMA 音频解码跨段时丢失精度，独立验证覆盖 20 组样本，适合排查声音接缝处的爆音。 [#1321](https://github.com/larpcity/larp/pull/1321) · [#4912 连续性验证](https://github.com/larpcity/larp/pull/4912#issuecomment-7562207890)
+
+做帧时间对照时可顺带适配 **#5283** `35b8afa`。旧代码会把带空格的 `0 ` 或 `off` 当成开启 GPU 时间戳，使原本打算关闭计时的测试多出开销。常规启动未设置这个变量时，两版都关闭计时。 [#5283](https://github.com/larpcity/larp/pull/5283)
+
+### 针对实玩长帧的单项实验
+
+- **优先观察 #2694**，开放，核查头为 `54983363`。将纹理精细度切换时的资源分配移出提交线程。Windows 8 GB 笔记本、2800 MB、1440p 的一对实玩中，p99 从 72.1 降至 65.8 ms，出现百毫秒长帧的采样窗口从 11/49 降至 2/44。该测试用 Series X、DLSS 性能档并关闭帧生成。本机应先测纹理分配是否占用了慢帧，再固定现用 Series S、DLSS 平衡、2× 补帧和 2800 MB 复跑，并核对显存峰值与贴图。 [#2694 对照](https://github.com/larpcity/larp/pull/2694#issuecomment-7564562912)
+- **#3740**，开放，核查头为 `80b85a3f`。进场后减少后台管线编译线程。较早补丁的一对 Windows 8 GB 测试中，p99 从 74.7 降至 68.4 ms，进程峰值内存同时增加约 779 MB。现有头已调整线程唤醒及退出清理，旧分支回移时需再测。 [测试反馈](https://github.com/larpcity/larp/pull/3740#issuecomment-7518757265) · [内存及版本说明](https://github.com/larpcity/larp/pull/3740#issuecomment-7521270186) · [当前头](https://github.com/larpcity/larp/pull/3740#issuecomment-7560154260)
+- **#4910**，开放。若诊断显示资源突发变化导致不得不重新遍历整张描述符表，可试扩大变更记录容量。额外保留上限约 9.7 MiB，改动后的实玩前后对照仍缺。 [#4910 评审](https://github.com/larpcity/larp/pull/4910#pullrequestreview-6271784704)
+- **降低优先级**。#4178 的快照缓存要配 #4726 释放失效快照。RTX 4080 的两对交替实玩均值为 32.9 和 32.5 FPS，长帧表现也不一致。#4477 改 Fence 等待的 RTX 4090 单对实玩平均只多约 0.38 FPS，p99 从 37.77 升至 45.12 ms，其中一轮末尾包含过场。 [#4178 实玩](https://github.com/larpcity/larp/pull/4178#issuecomment-7542978195) · [#4726](https://github.com/larpcity/larp/pull/4726) · [#4477 实玩](https://github.com/larpcity/larp/pull/4477#issuecomment-7548627008)
+
 ## 低内存候选待验证
 
 - 限制 DirectStorage 默认线程数。当前默认自动按可用逻辑处理器启动。在本机 32 GiB 上，`a9a94f5` 的内存限制会把默认线程数从 32 降至 12。可从高级启动设置对照两档。各一轮实测输入解锁为 69.7 和 72.1 秒，进场后镜头和绘制量不同，帧时间仍需同路线对照。 [#1549](https://github.com/larpcity/larp/pull/1549)
@@ -43,8 +82,8 @@
 
 - **提前发送复制 Fence**。基于 v1.1.12 的 RTX 5090 对照中，接近帧率上限时 p99 从 **24.95 ms 增至 27.41 ms**。这个负结果与当前底包直接相关。 [#1161 对照记录](https://github.com/larpcity/larp/pull/1161#issuecomment-7464851388)
 - **描述符增量清理和缩短提交锁范围**。`e33e369` 的提交部分依赖更新的资源回收与提交结构。已有合成测试，缺少这项独立改动的游戏内对照。 [#3986](https://github.com/larpcity/larp/pull/3986)
-- **流送预算警告、按程序路径查询 NVIDIA 配置、避免重复编译冷缓存着色器**。分别需要适配旧版的统计周期、启动器的查询接口和 PSO 工作者队列。 [#4414](https://github.com/larpcity/larp/pull/4414) · [#4313](https://github.com/larpcity/larp/pull/4313) · [#4434](https://github.com/larpcity/larp/pull/4434)
-- **按 DXGI 有效预算调整驻留优先级**。该方案仍处于草案阶段，基于当前分支尚未引入的分层 WDDM 驻留优先级。 [#4211](https://github.com/larpcity/larp/pull/4211) · [#1450](https://github.com/larpcity/larp/pull/1450)
+- **按程序路径查询 NVIDIA 配置、避免重复编译冷缓存着色器**。分别需要适配启动器的查询接口和 PSO 工作者队列。 [#4313](https://github.com/larpcity/larp/pull/4313) · [#4434](https://github.com/larpcity/larp/pull/4434)
+- **按 DXGI 有效预算调整分层驻留优先级**。#4211 草案已经关闭，未合入上游。当前测试包独立提供共享渲染堆的驻留开关。 [#4211](https://github.com/larpcity/larp/pull/4211) · [#1450](https://github.com/larpcity/larp/pull/1450)
 - **方块阴影和黑色物体闪烁**。两项修复都涉及着色器翻译，适合在独立分支按相同场景和驱动做画面对照，再按仓库规则标注缓存影响。 [#432](https://github.com/larpcity/larp/pull/432) · [#2811](https://github.com/larpcity/larp/pull/2811)
 
 ## 低显存验证记录

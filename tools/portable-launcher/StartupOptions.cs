@@ -30,6 +30,24 @@ internal static class StartupOptionsDialog
         }
     }
 
+    private sealed class OptionOverrides
+    {
+        private readonly string path;
+        internal readonly Dictionary<string, string> Values;
+        internal readonly Dictionary<string, string> Edits = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        internal OptionOverrides(string directory, string file)
+        {
+            path = Path.Combine(directory, file);
+            Values = StartupOptionValues.ReadOverrides(path);
+        }
+
+        internal void Save()
+        {
+            StartupOptionValues.SaveOverrides(path, Edits);
+        }
+    }
+
     private sealed class StartupOptionsForm : NavyWindow
     {
         private static readonly Color Canvas = Color.FromArgb(242, 246, 251);
@@ -40,22 +58,21 @@ internal static class StartupOptionsDialog
         private static readonly Color Pale = Color.FromArgb(231, 239, 252);
         private static readonly Choice[] Switches = { new Choice("1", "开启"), new Choice("0", "关闭") };
         private const string DirectStorageKey = "LARP_DSTORAGE_WORKERS";
+        private const string ResidencyKey = "LARP_RESIDENCY_ALIAS_POOL";
 
-        private readonly string path;
-        private readonly string directStoragePath;
-        private readonly Dictionary<string, string> values;
-        private readonly Dictionary<string, string> directStorageValues;
+        private readonly OptionOverrides startupOverrides;
+        private readonly OptionOverrides directStorageOverrides;
+        private readonly OptionOverrides residencyOverrides;
         private readonly StartupOptionValues inherited;
         private readonly Dictionary<ComboBox, Choice> fields = new Dictionary<ComboBox, Choice>();
-        private readonly Dictionary<string, string> edits = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        private readonly Dictionary<string, string> directStorageEdits = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        private readonly Label guideTitle = TextLabel("");
+        private readonly Label guideText = TextLabel("");
 
         internal StartupOptionsForm(string stateDirectory, string gameDirectory) : base(true, false)
         {
-            path = Path.Combine(stateDirectory, "startup-options.ini");
-            directStoragePath = Path.Combine(stateDirectory, "directstorage-options.ini");
-            values = StartupOptionValues.ReadOverrides(path);
-            directStorageValues = StartupOptionValues.ReadOverrides(directStoragePath);
+            startupOverrides = new OptionOverrides(stateDirectory, "startup-options.ini");
+            directStorageOverrides = new OptionOverrides(stateDirectory, "directstorage-options.ini");
+            residencyOverrides = new OptionOverrides(stateDirectory, "residency-options.ini");
             inherited = new StartupOptionValues(stateDirectory, gameDirectory);
 
             Text = "高级启动设置";
@@ -64,13 +81,14 @@ internal static class StartupOptionsDialog
             AutoScaleDimensions = new SizeF(96F, 96F);
             AutoScaleMode = AutoScaleMode.Dpi;
             StartPosition = FormStartPosition.CenterParent;
-            SetContentSize(new Size(630, 510), new Size(490, 355));
+            SetContentSize(new Size(630, 540), new Size(490, 388));
             ForeColor = Ink;
 
-            var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3, BackColor = Canvas };
+            var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4, BackColor = Canvas };
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 76));
             layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 102));
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 62));
             Controls.Add(layout);
 
@@ -83,7 +101,7 @@ internal static class StartupOptionsDialog
             var title = TextLabel("启动选项");
             title.Font = new Font(Font.FontFamily, 17F, FontStyle.Bold);
             header.Controls.Add(title, 0, 0);
-            var hint = TextLabel("显示下次启动使用的值。修改的选项在下次启动时生效。");
+            var hint = TextLabel("指向或选中一项即可看说明。保存后，下次启动生效。");
             hint.ForeColor = Muted;
             header.Controls.Add(hint, 0, 1);
             layout.Controls.Add(header, 0, 0);
@@ -99,49 +117,78 @@ internal static class StartupOptionsDialog
             BuildOptions(options);
             scroll.Controls.Add(options);
             layout.Controls.Add(scroll, 0, 1);
-            layout.Controls.Add(BuildActions(), 0, 2);
+            layout.Controls.Add(BuildGuide(), 0, 2);
+            layout.Controls.Add(BuildActions(), 0, 3);
+            ShowGuide(LaunchOptionHelp.For("LARP_DISPLAY_MODE"));
             BuildChrome();
         }
 
         private void BuildOptions(TableLayoutPanel options)
         {
             AddHeading(options, "显示");
-            AddField(options, "LARP_DISPLAY_MODE", "显示模式",
+            AddField(options, "LARP_DISPLAY_MODE",
                 new Choice("windowed", "窗口"), new Choice("borderless", "无边框全屏"));
-            AddField(options, "LARP_RESOLUTION", "输出分辨率",
+            AddField(options, "LARP_RESOLUTION",
                 new Choice("1280x720", "1280 × 720"), new Choice("1664x936", "1664 × 936"),
                 new Choice("1920x1080", "1920 × 1080"), new Choice("2560x1440", "2560 × 1440"),
                 new Choice("3840x2160", "3840 × 2160"));
-            AddField(options, "LARP_HDR", "HDR10", Switches);
-            AddField(options, "LARP_STRETCH", "拉伸画面", Switches);
-            AddField(options, "LARP_DARK_TITLE", "窗口标题栏主题",
+            AddField(options, "LARP_HDR", Switches);
+            AddField(options, "LARP_STRETCH", Switches);
+            AddField(options, "LARP_DARK_TITLE",
                 new Choice("auto", "系统主题"), new Choice("0", "窗口原主题"), new Choice("1", "深色"));
 
             AddHeading(options, "输入");
-            AddField(options, "LARP_CONTROLS", "输入方式",
+            AddField(options, "LARP_CONTROLS",
                 new Choice("auto", "自动切换"), new Choice("mnk", "键盘和鼠标"), new Choice("pad", "手柄"));
-            AddField(options, "LARP_PROMPTS", "按键提示样式",
+            AddField(options, "LARP_PROMPTS",
                 new Choice("auto", "自动识别"), new Choice("xbox", "Xbox"),
                 new Choice("playstation", "PlayStation"), new Choice("keys", "键盘（显示实际绑定）"));
-            AddField(options, "LARP_DS_TRIGGERS", "DualSense 自适应扳机", Switches);
-            AddField(options, "LARP_KEYBOARD_DRIVING", "键盘驾驶", Switches);
+            AddField(options, "LARP_DS_TRIGGERS", Switches);
+            AddField(options, "LARP_KEYBOARD_DRIVING", Switches);
 
             AddHeading(options, "性能与加载");
-            AddField(options, "LARP_PERF_OVERLAY", "启动时显示性能面板", Switches);
-            AddField(options, "LARP_NO_ADVISOR", "启动时显示配置提醒",
+            AddField(options, "LARP_PERF_OVERLAY", Switches);
+            AddField(options, "LARP_NO_ADVISOR",
                 new Choice("0", "开启"), new Choice("1", "关闭"));
-            AddField(options, "LARP_PRELOAD_THREADS", "着色器与管线预编译线程数", ThreadChoices(32,
+            AddField(options, "LARP_PRELOAD_THREADS", ThreadChoices(32,
                 new Choice("low", "低"), new Choice("medium", "中"),
                 new Choice("high", "高"), new Choice("max", "最大")));
-            AddField(options, DirectStorageKey, "DirectStorage 线程数",
+            AddField(options, DirectStorageKey,
                 ThreadChoices(64, new Choice("auto", "自动（按可用逻辑处理器）")));
-            AddField(options, "LARP_PIPELINE_WAIT_MS", "管线等待时间上限",
-                new Choice("0", "不设单帧上限"), new Choice("4", "4 毫秒"), new Choice("8", "8 毫秒"),
+            AddField(options, "LARP_PIPELINE_WAIT_MS",
+                new Choice("0", "默认等待方式"), new Choice("4", "4 毫秒"), new Choice("8", "8 毫秒"),
                 new Choice("16", "16 毫秒"), new Choice("32", "32 毫秒"));
 
             AddHeading(options, "NVIDIA 兼容性");
-            AddField(options, "LARP_MFG_UNLOCKER", "多帧生成解锁器（MFG）", Switches);
-            AddField(options, "LARP_CVV", "CPU 可见显存（CVV）", Switches);
+            AddField(options, ResidencyKey, Switches);
+            AddField(options, "LARP_MFG_UNLOCKER", Switches);
+            AddField(options, "LARP_CVV", Switches);
+        }
+
+        private Control BuildGuide()
+        {
+            var guide = new TableLayoutPanel {
+                Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, BackColor = Pale,
+                Margin = new Padding(21, 4, 21, 0), Padding = new Padding(10, 4, 10, 5)
+            };
+            guide.RowStyles.Add(new RowStyle(SizeType.Absolute, 25));
+            guide.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+            guideTitle.Name = "StartupOptionGuideTitle";
+            guideTitle.Font = new Font(Font.FontFamily, 10F, FontStyle.Bold);
+            guideTitle.ForeColor = Navy;
+            guideText.Name = "StartupOptionGuideText";
+            guideText.ForeColor = Muted;
+            guideText.TextAlign = ContentAlignment.TopLeft;
+            guideText.AutoEllipsis = false;
+            guide.Controls.Add(guideTitle, 0, 0);
+            guide.Controls.Add(guideText, 0, 1);
+            return guide;
+        }
+
+        private void ShowGuide(LaunchOptionHelp.Entry help)
+        {
+            guideTitle.Text = help.Title;
+            guideText.Text = help.Description;
         }
 
         private static Choice[] ThreadChoices(int maximum, params Choice[] presets)
@@ -169,22 +216,27 @@ internal static class StartupOptionsDialog
             options.SetColumnSpan(heading, 2);
         }
 
-        private void AddField(TableLayoutPanel options, string key, string text, params Choice[] choices)
+        private void AddField(TableLayoutPanel options, string key, params Choice[] choices)
         {
             int row = options.RowCount++;
             options.RowStyles.Add(new RowStyle(SizeType.Absolute, 36));
+            LaunchOptionHelp.Entry help = LaunchOptionHelp.For(key);
             bool fileControlsDriving = key == "LARP_KEYBOARD_DRIVING" && inherited.SavedKeyboardDriving != null;
-            var label = TextLabel(fileControlsDriving ? text + "（控制配置）" : text);
+            var label = TextLabel(fileControlsDriving ? help.Title + "（控制配置）" : help.Title);
             label.Padding = new Padding(10, 0, 0, 0);
             options.Controls.Add(label, 0, row);
 
             var field = new StyledComboBox {
-                Name = key, AccessibleName = text, Enabled = !fileControlsDriving,
-                AccessibleDescription = fileControlsDriving ? "由控制配置决定，可在游戏的 F10 控制页修改" : "选择下次启动时使用的值",
+                Name = key, AccessibleName = help.Title, Enabled = !fileControlsDriving,
+                AccessibleDescription = help.Description,
                 Anchor = AnchorStyles.Left | AnchorStyles.Right,
                 Margin = new Padding(5, 0, 6, 0), MaxDropDownItems = 11,
                 TabIndex = fields.Count
             };
+            EventHandler explain = delegate { ShowGuide(help); };
+            field.Enter += explain;
+            field.MouseEnter += explain;
+            label.MouseEnter += explain;
             string effective = inherited.Inherited(key);
             Choice defaultChoice = Array.Find(choices, choice => choice.Value == effective);
             if (defaultChoice == null)
@@ -199,8 +251,8 @@ internal static class StartupOptionsDialog
             field.Items.AddRange(choices);
             string saved;
             Choice selected = defaultChoice;
-            var savedValues = key == DirectStorageKey ? directStorageValues : values;
-            if (!fileControlsDriving && savedValues.TryGetValue(key, out saved))
+            var overrides = OverridesFor(key);
+            if (!fileControlsDriving && overrides.Values.TryGetValue(key, out saved))
             {
                 selected = Array.Find(choices, choice => choice.Value.Equals(saved, StringComparison.OrdinalIgnoreCase));
                 if (selected == null)
@@ -210,20 +262,24 @@ internal static class StartupOptionsDialog
                 }
             }
             field.SelectedItem = selected;
-            var pending = EditsFor(key);
             field.SelectedIndexChanged += delegate
             {
                 var choice = (Choice)field.SelectedItem;
-                if (ReferenceEquals(choice, selected)) pending.Remove(key);
-                else if (choice != null) pending[key] = choice.Value;
+                if (ReferenceEquals(choice, selected)) overrides.Edits.Remove(key);
+                else if (choice != null) overrides.Edits[key] = choice.Value;
             };
             options.Controls.Add(field, 1, row);
             fields.Add(field, defaultChoice);
         }
 
-        private Dictionary<string, string> EditsFor(string key)
+        private OptionOverrides OverridesFor(string key)
         {
-            return key == DirectStorageKey ? directStorageEdits : edits;
+            switch (key)
+            {
+                case DirectStorageKey: return directStorageOverrides;
+                case ResidencyKey: return residencyOverrides;
+                default: return startupOverrides;
+            }
         }
 
         private Control BuildActions()
@@ -243,7 +299,7 @@ internal static class StartupOptionsDialog
                 foreach (var field in fields)
                 {
                     field.Key.SelectedItem = field.Value;
-                    EditsFor(field.Key.Name)[field.Key.Name] = "";
+                    OverridesFor(field.Key.Name).Edits[field.Key.Name] = "";
                 }
             };
             bar.Controls.Add(reset, 0, 0);
@@ -265,8 +321,9 @@ internal static class StartupOptionsDialog
         {
             try
             {
-                StartupOptionValues.SaveOverrides(path, edits);
-                StartupOptionValues.SaveOverrides(directStoragePath, directStorageEdits);
+                startupOverrides.Save();
+                directStorageOverrides.Save();
+                residencyOverrides.Save();
                 DialogResult = DialogResult.OK;
             }
             catch (IOException error) { ShowSaveError(error); }

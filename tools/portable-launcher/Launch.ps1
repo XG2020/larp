@@ -62,8 +62,8 @@ function Set-LauncherOptions([string]$path, [hashtable]$validOptions) {
     }
 }
 
-# Keep the original file's keys compatible with older launchers sharing this
-# profile. DirectStorage has its own file and allowlist.
+# Keep each older option file's allowlist compatible with launchers that
+# share this profile.
 Set-LauncherOptions (Join-Path $here 'startup-options.ini') @{
     LARP_DISPLAY_MODE = '^(windowed|borderless)$'
     LARP_RESOLUTION = '^(1280x720|1664x936|1920x1080|2560x1440|3840x2160)$'
@@ -83,6 +83,9 @@ Set-LauncherOptions (Join-Path $here 'startup-options.ini') @{
 }
 Set-LauncherOptions (Join-Path $here 'directstorage-options.ini') @{
     LARP_DSTORAGE_WORKERS = '^(auto|[1-9]|[1-5][0-9]|6[0-4])$'
+}
+Set-LauncherOptions (Join-Path $here 'residency-options.ini') @{
+    LARP_RESIDENCY_ALIAS_POOL = '^[01]$'
 }
 
 $logs = Join-Path $here 'logs'
