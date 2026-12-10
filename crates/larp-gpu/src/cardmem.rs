@@ -257,7 +257,10 @@ pub(crate) fn share_pool() -> bool {
     static ASKED: std::sync::LazyLock<Option<bool>> =
         std::sync::LazyLock::new(|| match std::env::var("LARP_ALIAS_SHARE").as_deref() {
             Ok("1") => Some(true),
-            Ok("0") => Some(false),
+            Ok("0") => {
+                tracing::info!("alias pool: sharing disabled by LARP_ALIAS_SHARE=0; using independent host allocations");
+                Some(false)
+            }
             _ => None,
         });
     // By the first figures there are, and then for the run: the budget

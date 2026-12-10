@@ -4875,8 +4875,11 @@ bool BlockMetadata_TLSF::CreateAllocationRequest(
     else
         sizeForNextList += smallSizeStep;
 
-    UINT32 nextListIndex = 0;
-    UINT32 prevListIndex = 0;
+    // larp: FindFreeBlock leaves the index untouched when no qualifying bucket exists.
+    // Start past the last bucket so the fallback cannot walk only undersized blocks
+    // (the same TLSF fix as VulkanMemoryAllocator commit 59734bb).
+    UINT32 nextListIndex = m_ListsCount;
+    UINT32 prevListIndex = m_ListsCount;
     Block* nextListBlock = NULL;
     Block* prevListBlock = NULL;
 

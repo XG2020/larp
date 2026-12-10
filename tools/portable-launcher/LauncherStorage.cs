@@ -169,6 +169,7 @@ internal static class LauncherFiles
 internal static class StandaloneRuntime
 {
     private const string ResourceName = "LarpRuntime.zip";
+    private const string HashResourceName = "LarpRuntime.sha256";
     private const string Marker = ".ready";
     private static readonly string[] RequiredFiles = { "bin/launch.ps1", "bin/larp.exe", "options.ini" };
 
@@ -177,14 +178,14 @@ internal static class StandaloneRuntime
         root = Path.GetFullPath(root);
         Directory.CreateDirectory(root);
         RejectReparsePoint(root);
-        using (Stream bundle = Assembly.GetExecutingAssembly().GetManifestResourceStream(ResourceName))
+        Assembly assembly = Assembly.GetExecutingAssembly();
+        string packagedHash = ReadPackagedHash(assembly);
+        using (Stream bundle = assembly.GetManifestResourceStream(ResourceName))
         {
             if (bundle == null)
                 throw new InvalidDataException("启动器缺少内置运行文件。");
-            string hash;
-            using (SHA256 sha = SHA256.Create())
-                hash = BitConverter.ToString(sha.ComputeHash(bundle)).Replace("-", "").ToLowerInvariant();
-            bundle.Position = 0;
+            // Older packages have only the ZIP resource and still use its digest as their cache key.
+            string hash = packagedHash ?? HashBundle(bundle);
             string installed = Under(root, hash);
             using (var gate = new Mutex(false, @"Local\LarpLauncher.Runtime." + hash))
             {
@@ -193,10 +194,37 @@ internal static class StandaloneRuntime
                 try
                 {
                     if (Ready(installed, hash)) return installed;
+                    if (packagedHash != null && !String.Equals(HashBundle(bundle), hash, StringComparison.Ordinal))
+                        throw new InvalidDataException("内置运行包的 SHA-256 校验失败。");
                     return Install(root, installed, hash, bundle);
                 }
                 finally { gate.ReleaseMutex(); }
             }
+        }
+    }
+
+    private static string ReadPackagedHash(Assembly assembly)
+    {
+        Stream resource = assembly.GetManifestResourceStream(HashResourceName);
+        if (resource == null) return null;
+        using (var reader = new StreamReader(resource, Encoding.ASCII, false))
+        {
+            if (resource.Length != 64)
+                throw new InvalidDataException("内置运行包的 SHA-256 格式无效。");
+            string hash = reader.ReadToEnd();
+            if (!Regex.IsMatch(hash, @"\A[0-9a-f]{64}\z", RegexOptions.CultureInvariant))
+                throw new InvalidDataException("内置运行包的 SHA-256 格式无效。");
+            return hash;
+        }
+    }
+
+    private static string HashBundle(Stream bundle)
+    {
+        using (SHA256 sha = SHA256.Create())
+        {
+            string hash = BitConverter.ToString(sha.ComputeHash(bundle)).Replace("-", "").ToLowerInvariant();
+            bundle.Position = 0;
+            return hash;
         }
     }
 

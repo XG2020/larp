@@ -342,6 +342,8 @@
         "setting.decoration_resolution_shift.label": "Skala tekstur deko.",
         "setting.deepsurface_quality.about": "Jakość głębokich powierzchni (odkształcany śnieg, błoto, piasek).",
         "setting.deepsurface_quality.label": "Głębokie powierzchnie",
+        "setting.depth_of_field.about": "Steruje rozmyciem głębi ostrości na obsługiwanej ścieżce renderowania w wersji gry 1.0.2.1.",
+        "setting.depth_of_field.label": "Głębia ostrości",
         "setting.desired_fps.about": "Liczba klatek utrzymywana poza limitem; brak znalezionego czytelnika.",
         "setting.desired_fps.label": "Docelowe FPS",
         "setting.directional_screen_space_shadow_quality.about": "Jakość cieni słońca w przestrzeni ekranu.",

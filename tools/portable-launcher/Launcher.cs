@@ -397,7 +397,7 @@ internal sealed class Launcher : NavyWindow
         AddHelpCard(content, "高级启动 · 性能与加载", LaunchOptionHelp.Rows(
             "LARP_PERF_OVERLAY", "LARP_NO_ADVISOR", "LARP_PRELOAD_THREADS", "LARP_DSTORAGE_WORKERS", "LARP_PIPELINE_WAIT_MS"), 66, 150);
         AddHelpCard(content, "高级启动 · NVIDIA 兼容性", LaunchOptionHelp.Rows(
-            "LARP_RESIDENCY_ALIAS_POOL", "LARP_MFG_UNLOCKER", "LARP_CVV"), 66, 150);
+            "LARP_RESIDENCY_ALIAS_POOL", "LARP_ALIAS_SHARE", "LARP_MFG_UNLOCKER", "LARP_CVV"), 66, 150);
 
         AddHelpCard(content, "游戏内快捷键", new[,] {
             { "F4 / Alt + F4", "F4 的用途由当前安装的修改器或自定义键位决定。Alt + F4 关闭游戏窗口。" },

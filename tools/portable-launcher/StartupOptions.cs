@@ -59,10 +59,12 @@ internal static class StartupOptionsDialog
         private static readonly Choice[] Switches = { new Choice("1", "开启"), new Choice("0", "关闭") };
         private const string DirectStorageKey = "LARP_DSTORAGE_WORKERS";
         private const string ResidencyKey = "LARP_RESIDENCY_ALIAS_POOL";
+        private const string AliasSharingKey = "LARP_ALIAS_SHARE";
 
         private readonly OptionOverrides startupOverrides;
         private readonly OptionOverrides directStorageOverrides;
         private readonly OptionOverrides residencyOverrides;
+        private readonly OptionOverrides aliasSharingOverrides;
         private readonly StartupOptionValues inherited;
         private readonly Dictionary<ComboBox, Choice> fields = new Dictionary<ComboBox, Choice>();
         private readonly Label guideTitle = TextLabel("");
@@ -73,6 +75,7 @@ internal static class StartupOptionsDialog
             startupOverrides = new OptionOverrides(stateDirectory, "startup-options.ini");
             directStorageOverrides = new OptionOverrides(stateDirectory, "directstorage-options.ini");
             residencyOverrides = new OptionOverrides(stateDirectory, "residency-options.ini");
+            aliasSharingOverrides = new OptionOverrides(stateDirectory, "alias-sharing-options.ini");
             inherited = new StartupOptionValues(stateDirectory, gameDirectory);
 
             Text = "高级启动设置";
@@ -161,6 +164,8 @@ internal static class StartupOptionsDialog
 
             AddHeading(options, "NVIDIA 兼容性");
             AddField(options, ResidencyKey, Switches);
+            AddField(options, AliasSharingKey,
+                new Choice("", "自动"), new Choice("0", "独立分配"));
             AddField(options, "LARP_MFG_UNLOCKER", Switches);
             AddField(options, "LARP_CVV", Switches);
         }
@@ -278,6 +283,7 @@ internal static class StartupOptionsDialog
             {
                 case DirectStorageKey: return directStorageOverrides;
                 case ResidencyKey: return residencyOverrides;
+                case AliasSharingKey: return aliasSharingOverrides;
                 default: return startupOverrides;
             }
         }
@@ -324,6 +330,7 @@ internal static class StartupOptionsDialog
                 startupOverrides.Save();
                 directStorageOverrides.Save();
                 residencyOverrides.Save();
+                aliasSharingOverrides.Save();
                 DialogResult = DialogResult.OK;
             }
             catch (IOException error) { ShowSaveError(error); }

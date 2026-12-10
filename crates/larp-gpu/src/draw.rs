@@ -6612,6 +6612,23 @@ impl State {
         if kind != DISPATCH && self.masked_out() {
             return true;
         }
+        // The in-place pixel blend can be omitted before any indirect buffer is refreshed.
+        if crate::dof::is_off()
+            && matches!(kind, DRAW | INDEXED)
+            && crate::pipeline::is_dof_composite(self.pipeline as This)
+        {
+            static REPORTED: std::sync::Once = std::sync::Once::new();
+            if max != 0 {
+                REPORTED.call_once(|| {
+                    tracing::info!(
+                        shader = crate::dof::INDIRECT_BLEND_HASH,
+                        kind,
+                        "depth of field: skipped indirect composite"
+                    );
+                });
+            }
+            return true;
+        }
         #[cfg(feature = "diagnostics")]
         let why = |what: &str| crate::pipeline::note_why(format!("indirect kind {kind}: {what}"));
         #[cfg(not(feature = "diagnostics"))]

@@ -24,6 +24,9 @@
 //! other, and a placed resource is one range of its heap. So the layer
 //! packs them itself under the restriction, which came to 387 MiB for
 //! those 530 resources and 476 for the 644.
+//! On native Windows NVIDIA, a page in common permits only the fraction
+//! of each host copy backed by the same title bytes. Sharing a whole
+//! target for a partly shared page produced coloured waterline edges.
 //!
 //! **The members** are the title's objects at addresses in the pool
 //! ([`member`], at `crate::resource` `create_at_address`; [`gone`] at their
@@ -325,23 +328,84 @@ fn kind(desc: &D3D12_RESOURCE_DESC) -> usize {
     }
 }
 
+struct LayoutMember {
+    address: usize,
+    end: usize,
+    desc: D3D12_RESOURCE_DESC,
+    size: u64,
+    alignment: u64,
+    heap: usize,
+}
+
+fn member_pages(pages: &[(usize, [usize; 2])], start: usize, end: usize) -> &[(usize, [usize; 2])] {
+    if start >= end {
+        return &[];
+    }
+    let first = pages.partition_point(|p| p.0 < (start & !(PAGE - 1)));
+    let past = pages[first..].partition_point(|p| p.0 < end);
+    &pages[first..first + past]
+}
+
+/// How many bytes of one host allocation may lie over another. The host
+/// can pad or expand each resource differently, so both fractions must fit.
+fn overlap_limits(ones: &[LayoutMember], pages: &[(usize, [usize; 2])], limit_bytes: bool) -> Vec<Vec<u64>> {
+    let mut by_page: HashMap<[usize; 2], Vec<(usize, usize, usize)>> = HashMap::new();
+    for (i, one) in ones.iter().enumerate() {
+        for &(base, physical) in member_pages(pages, one.address, one.end) {
+            by_page.entry(physical).or_default().push((i, one.address.saturating_sub(base), (one.end - base).min(PAGE)));
+        }
+    }
+    let mut limits = vec![vec![0u64; ones.len()]; ones.len()];
+    for spans in by_page.values_mut() {
+        // A physical page can be mapped at several virtual addresses in
+        // the same member. Count each physical byte only once per member.
+        spans.sort_unstable();
+        spans.dedup_by(|next, prev| {
+            if next.0 == prev.0 && next.1 <= prev.2 {
+                prev.2 = prev.2.max(next.2);
+                true
+            } else {
+                false
+            }
+        });
+        for (index, &(i, start, end)) in spans.iter().enumerate() {
+            for &(j, other_start, other_end) in &spans[index + 1..] {
+                if i != j {
+                    if limit_bytes {
+                        limits[i][j] += end.min(other_end).saturating_sub(start.max(other_start)) as u64;
+                    } else {
+                        limits[i][j] = u64::MAX;
+                    }
+                }
+            }
+        }
+    }
+    let scaled = |count: u64, m: &LayoutMember| (u128::from(count) * u128::from(m.size) / (m.end - m.address) as u128) as u64;
+    for i in 0..ones.len() {
+        for j in i + 1..ones.len() {
+            let bytes = limits[i][j];
+            if limit_bytes && bytes > 0 {
+                limits[i][j] = scaled(bytes, &ones[i]).min(scaled(bytes, &ones[j]));
+            }
+            limits[j][i] = limits[i][j];
+        }
+    }
+    limits
+}
+
+fn first_fit(ends: &[u64], alignment: u64, size: u64, placed: &[(u64, u64, usize)], limits: &[u64]) -> Option<u64> {
+    ends.iter().filter_map(|end| end.checked_next_multiple_of(alignment)).find(|&offset| {
+        offset.checked_add(size).is_some_and(|end| {
+            placed.iter().all(|&(from, to, j)| end.min(to).saturating_sub(offset.max(from)) <= limits[j])
+        })
+    })
+}
+
 /// The layout of reservation `range`, the pool's `placement`th, for
 /// `members` (module comment).
 fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: u64, high_residency: bool) -> Result<Layout, Why> {
     let host = crate::host::host().ok_or(Why::NoHeap)?;
     let pages = crate::regions::pool_pages(range.0, range.1).ok_or(Why::Busy)?;
-    // (The pages come in address order.)
-    let under = |from: usize, to: usize| {
-        let first = pages.partition_point(|p| p.0 < from & !(PAGE - 1));
-        pages[first..].iter().take_while(move |p| p.0 < to).map(|p| p.1)
-    };
-    struct One {
-        address: usize,
-        desc: D3D12_RESOURCE_DESC,
-        size: u64,
-        alignment: u64,
-        heap: usize,
-    }
     let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS::default();
     // SAFETY: a plain query into a structure of the size given.
     let one_heap = unsafe {
@@ -353,16 +417,10 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
     }
     .is_ok()
         && options.ResourceHeapTier.0 >= D3D12_RESOURCE_HEAP_TIER_2.0;
-    let mut ones: Vec<One> = Vec::new();
-    let mut by_page: HashMap<[usize; 2], Vec<usize>> = HashMap::new();
+    let mut ones = Vec::new();
     for (&address, m) in members.range(range.0..range.1) {
         // One the title gave no pages has no memory of the pool's.
-        let mut any = false;
-        for page in under(address, m.end) {
-            by_page.entry(page).or_default().push(ones.len());
-            any = true;
-        }
-        if !any {
+        if member_pages(&pages, address, m.end).is_empty() {
             continue;
         }
         let (size, alignment) = if m.desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER {
@@ -371,7 +429,6 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
             // SAFETY: a plain query on a live device.
             let info = unsafe { host.device.GetResourceAllocationInfo(0, &[m.desc]) };
             if info.SizeInBytes == u64::MAX || info.Alignment == 0 {
-                by_page.values_mut().for_each(|v| v.retain(|&i| i != ones.len()));
                 continue;
             }
             // What it takes made castable, where the host says: no less
@@ -382,16 +439,10 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
                 info.Alignment.max(castable.map_or(0, |c| c.1)).max(PAGE as u64),
             )
         };
-        ones.push(One { address, desc: m.desc, size, alignment, heap: if one_heap { 0 } else { kind(&m.desc) } });
+        ones.push(LayoutMember { address, end: m.end, desc: m.desc, size, alignment, heap: if one_heap { 0 } else { kind(&m.desc) } });
     }
-    let mut shares: Vec<Vec<bool>> = vec![vec![false; ones.len()]; ones.len()];
-    for there in by_page.values() {
-        for &i in there {
-            for &j in there {
-                shares[i][j] = i != j;
-            }
-        }
-    }
+    let limit_bytes = cfg!(windows) && !crate::host::on_wine() && host.is_discrete_nvidia();
+    let limits = overlap_limits(&ones, &pages, limit_bytes);
     // Largest first, each at the lowest offset (0, or the end of one
     // placed) where everything placed that it would overlap shares a page
     // with it.
@@ -404,11 +455,7 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
     for &i in &order {
         let one = &ones[i];
         let there = &mut placed[one.heap];
-        let at = ends[one.heap]
-            .iter()
-            .map(|&end| end.next_multiple_of(one.alignment))
-            .find(|&at| there.iter().all(|&(from, to, j)| to <= at || from >= at + one.size || shares[i][j]))
-            .unwrap_or(0);
+        let at = first_fit(&ends[one.heap], one.alignment, one.size, there, &limits[i]).ok_or(Why::NoHeap)?;
         offsets[i] = at;
         there.push((at, at + one.size, i));
         let end = at + one.size;
@@ -460,7 +507,8 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
     LAST[0].store(ones.len() as u64, Relaxed);
     LAST[1].store(own, Relaxed);
     LAST[2].store(held, Relaxed);
-    tracing::debug!(
+    tracing::info!(
+        shared_byte_limit = limit_bytes,
         "alias pool: {:#x}+{:#x} laid out on the host: {} members of {} with pages under them, {} MB with memory of its \
          own each, {} MB in {} heap(s), members overlapping only where the title has them share a page",
         range.0,
@@ -537,6 +585,46 @@ pub(crate) fn report() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn footprint(address: usize, end: usize, host_pages: u64) -> LayoutMember {
+        LayoutMember { address, end, desc: Default::default(), size: host_pages * PAGE as u64, alignment: PAGE as u64, heap: 0 }
+    }
+
+    #[test]
+    fn partly_shared_pages_bound_placement_in_both_host_footprints() {
+        let p = PAGE as u64;
+        let pages = [(0, [1, 7]), (PAGE, [1, 7]), (2 * PAGE, [1, 7]), (3 * PAGE, [2, 7])];
+        let ones = [
+            footprint(PAGE / 4, 3 * PAGE / 4, 4),
+            footprint(PAGE + 3 * PAGE / 4, 2 * PAGE, 1),
+            footprint(2 * PAGE + PAGE / 2, 3 * PAGE, 2),
+            footprint(3 * PAGE, 4 * PAGE, 4),
+        ];
+        let limits = overlap_limits(&ones, &pages, true);
+        assert_eq!(limits[0], [0, 0, p, 0]);
+        assert_eq!(limits[2][0], p);
+        let placed = [(0, 4 * p, 0)];
+        let ends = [0, 2 * p, 3 * p, 4 * p];
+        assert_eq!(first_fit(&ends, p, 2 * p, &placed, &limits[2]), Some(3 * p));
+        assert_eq!(first_fit(&ends, p, p, &placed, &limits[1]), Some(4 * p));
+
+        let page_only = overlap_limits(&ones, &pages, false);
+        assert_eq!(first_fit(&ends, p, p, &placed, &page_only[1]), Some(0));
+        assert_eq!(page_only[0][3], 0);
+    }
+
+    #[test]
+    fn repeated_mappings_count_each_shared_byte_once_and_fully_shared_members_can_still_alias() {
+        let p = PAGE as u64;
+        let pages = [(0, [0, 9]), (PAGE, [0, 9]), (2 * PAGE, [0, 9]), (4 * PAGE, [0, 9])];
+        let ones = [footprint(0, 2 * PAGE, 2), footprint(2 * PAGE, 3 * PAGE, 4), footprint(4 * PAGE, 5 * PAGE, 1)];
+        let limits = overlap_limits(&ones, &pages, true);
+        assert_eq!(limits[0][1], p);
+        assert_eq!(first_fit(&[0, 2 * p], p, 4 * p, &[(0, 2 * p, 0)], &limits[1]), Some(2 * p));
+        assert_eq!(first_fit(&[0, 4 * p], p, p, &[(0, 4 * p, 1)], &limits[2]), Some(0));
+        assert!(member_pages(&pages, 3 * PAGE, 4 * PAGE).is_empty());
+        assert!(member_pages(&pages, 1, 1).is_empty());
+    }
 
     #[test]
     fn alias_pool_residency_requires_explicit_opt_in() {

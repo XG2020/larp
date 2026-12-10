@@ -14,7 +14,7 @@ $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).ProviderPa
 $baseVersion = 'v1.1.12'
 $baseCommit = '0890fd3009923a129944a3ae8eff21adc47c72c7'
 $officialHash = '26EAB6AF6213767B671CA43051541E0BAD38EE9A826B1352A8AA4A9D1E2B02BD'
-$version = '1.1.16'
+$version = '1.1.17'
 if (!$NativePath) { $NativePath = Join-Path $repo 'target/release/larp.exe' }
 if (!$CompiledShaderDir) { $CompiledShaderDir = Join-Path $repo 'target/shader-replace' }
 if (!$OutputPath) { $OutputPath = Join-Path $repo "target/dist/LarpLauncher-v$version.exe" }
@@ -119,6 +119,7 @@ $outputDir = Split-Path -Parent $output
 $staging = Join-Path $outputDir ('.larp-pack-' + [Guid]::NewGuid().ToString('N'))
 $null = [IO.Directory]::CreateDirectory($staging)
 $bundlePath = Join-Path $staging 'LarpRuntime.zip'
+$hashPath = Join-Path $staging 'LarpRuntime.sha256'
 $stagedExe = Join-Path $staging ([IO.Path]::GetFileName($output))
 $titleSource = Join-Path $staging 'LauncherTitle.cs'
 $entryTime = [DateTimeOffset]::new(2000, 1, 1, 0, 0, 0, [TimeSpan]::Zero)
@@ -155,10 +156,13 @@ try {
         } finally { $bundle.Dispose() }
     } finally { $official.Dispose() }
 
+    $bundleHash = (Get-FileHash -LiteralPath $bundlePath -Algorithm SHA256).Hash.ToLowerInvariant()
+    [IO.File]::WriteAllText($hashPath, $bundleHash, [Text.Encoding]::ASCII)
     $compilerArgs = @(
         '/nologo', '/langversion:5', '/codepage:65001', '/target:winexe', '/platform:x64', '/optimize+', '/utf8output',
         '/reference:System.Windows.Forms.dll', '/reference:System.Drawing.dll', '/reference:System.IO.Compression.dll',
-        '/reference:System.IO.Compression.FileSystem.dll', "/resource:$bundlePath,LarpRuntime.zip", "/out:$stagedExe"
+        '/reference:System.IO.Compression.FileSystem.dll', "/resource:$bundlePath,LarpRuntime.zip",
+        "/resource:$hashPath,LarpRuntime.sha256", "/out:$stagedExe"
     )
     if ($launcherIco) { $compilerArgs += "/win32icon:$launcherIco" }
     if ($LauncherTitle) {
@@ -187,11 +191,13 @@ internal static partial class LauncherBranding
         Bytes = (Get-Item -LiteralPath $output).Length
         SHA256 = (Get-FileHash -LiteralPath $output -Algorithm SHA256).Hash
         NativeSHA256 = $nativeHash
+        BundleSHA256 = $bundleHash
         ShaderAndMetadataFiles = $shaders.Count
         RuntimeDlls = $dlls.Count
     } | ConvertTo-Json -Compress
 } finally {
     if ([IO.File]::Exists($bundlePath)) { [IO.File]::Delete($bundlePath) }
+    if ([IO.File]::Exists($hashPath)) { [IO.File]::Delete($hashPath) }
     if ([IO.File]::Exists($stagedExe)) { [IO.File]::Delete($stagedExe) }
     if ([IO.File]::Exists($titleSource)) { [IO.File]::Delete($titleSource) }
     [IO.Directory]::Delete($staging)

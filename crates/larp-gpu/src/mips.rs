@@ -790,10 +790,35 @@ pub fn read_into(handle: u64, offset: u64, len: u64) -> *mut u8 {
     })
 }
 
+/// An older outstanding change can replace the currently shown levels
+/// before this change is applied, so only classify a sole change here.
+fn definite_issued_no_op(outstanding: usize, shown_first: Option<u32>, first: u32, new: (u32, u32)) -> bool {
+    outstanding == 1 && new.0 == new.1 && shown_first == Some(first)
+}
+
 /// Every read of the handle's open change has been asked for
 /// ([`read_into`]): the change is complete when they have all landed, at
 /// once if there is none.
 pub fn issued(handle: u64) {
+    // When a validated change has no pending storage reads (e.g. a mip-level
+    // drop that only copies kept levels on the GPU), speculatively pre-create
+    // its host texture in existing heap space off the submit thread before
+    // `advance` queues `Op::Copy`.
+    // `try_precreate` does not cache transient allocation failures, so the
+    // submit/drain path can still retry authoritatively if VRAM is tight.
+    let precreate = with_mips(|m| {
+        let r = mip_record(m, handle).ok()?;
+        let c = r.changes.iter().rev().find(|c| !c.issued)?;
+        let shown_first = r.shown.as_ref().map(|(first, ..)| *first);
+        if c.open == 0 && !c.found && !definite_issued_no_op(r.changes.len(), shown_first, c.first, c.new) {
+            c.hosted.as_ref().filter(|h| h.made().is_none()).cloned()
+        } else {
+            None
+        }
+    });
+    if let Some(hosted) = precreate {
+        hosted.try_precreate();
+    }
     with_mips(|m| {
         if let Err(kind) = mip_record(m, handle).map(|_| ()) {
             return premise(kind, || format!("issued({handle:#x})"));
@@ -1080,6 +1105,12 @@ pub fn landed(into: Destination, ok: bool) {
             return;
         }
         Work::Change { id, shape, hosted, new, cpu, image, origin } => {
+            // Reuse any existing heap space on the IO completion thread,
+            // outside `MIPS` and `Host::submit`. When refused, the submit
+            // thread can still create the texture through the normal path.
+            if hosted.made().is_none() {
+                hosted.try_precreate();
+            }
             let image = shifted_image(image);
             let d = detile(&shape, &hosted, new, b.offset, bytes, cpu, image.as_ref(), DETILED_BYTES, kept_check());
             (id, d, shape, new, origin)
@@ -1758,6 +1789,27 @@ fn kept_cap() -> Option<u64> {
 fn parse_kept_cap(value: Option<&str>) -> Option<u64> {
     let mb: u64 = value?.trim().parse().ok()?;
     Some(mb.min(1 << 20) << 20)
+}
+
+#[cfg(test)]
+mod precreate_order_tests {
+    use super::definite_issued_no_op;
+
+    #[test]
+    fn a_sole_same_level_change_with_no_new_levels_is_skipped() {
+        assert!(definite_issued_no_op(1, Some(4), 4, (4, 4)));
+        assert!(!definite_issued_no_op(1, None, 4, (4, 4)));
+        assert!(!definite_issued_no_op(1, Some(3), 4, (4, 4)));
+        assert!(!definite_issued_no_op(1, Some(4), 4, (4, 5)));
+    }
+
+    #[test]
+    fn an_older_pending_change_can_make_a_same_level_request_real() {
+        // The handle shows level 4, but an earlier request for level 3 is
+        // still outstanding. The return to level 4 must stay eligible.
+        assert!(!definite_issued_no_op(2, Some(4), 4, (4, 4)));
+        assert!(!definite_issued_no_op(1, Some(3), 4, (4, 4)));
+    }
 }
 
 #[cfg(test)]

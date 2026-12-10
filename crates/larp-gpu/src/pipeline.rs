@@ -543,6 +543,8 @@ struct Pipeline {
     quad: OnceLock<Arc<make::Pending>>,
     /// One of the ray-tracing structure builder's ([`of_builder`]): never made nor run.
     builder: bool,
+    /// Whether the pixel program blends depth of field into scene colour.
+    dof_composite: bool,
 }
 const _: () = assert!(offset_of!(Pipeline, packet) == 0x10);
 
@@ -646,6 +648,10 @@ fn skipped_shader(shaders: &[Arc<Shader>]) -> Option<&str> {
         .map(|shader| shader.hash.as_str())
 }
 
+pub(crate) fn is_dof_composite(this: This) -> bool {
+    !this.is_null() && pipeline(this).dof_composite
+}
+
 pub(crate) fn is_skipped(this: This) -> bool {
     !this.is_null() && skipped_shader(&pipeline(this).shaders).is_some()
 }
@@ -733,6 +739,7 @@ fn hand_out(
     tracing::trace!(?shaders, "pipeline: created");
     let host = make::Pending::new(shaders.clone(), graphics);
     let builder = of_builder(&shaders);
+    let dof_composite = shaders.iter().any(|s| crate::dof::is_indirect_blend(s.stage, &s.hash));
     // The structure builder's are never made; every other is queued for
     // the workers now, and listed for the next start.
     let host = if builder || shaders.is_empty() {
@@ -751,6 +758,7 @@ fn hand_out(
         host,
         quad,
         builder,
+        dof_composite,
         shaders,
         bound: std::sync::atomic::AtomicBool::new(false),
     });

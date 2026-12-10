@@ -87,6 +87,9 @@ Set-LauncherOptions (Join-Path $here 'directstorage-options.ini') @{
 Set-LauncherOptions (Join-Path $here 'residency-options.ini') @{
     LARP_RESIDENCY_ALIAS_POOL = '^[01]$'
 }
+Set-LauncherOptions (Join-Path $here 'alias-sharing-options.ini') @{
+    LARP_ALIAS_SHARE = '^0$'
+}
 
 $logs = Join-Path $here 'logs'
 foreach ($folder in $env:LARP_CACHE_DIR, $env:LARP_DATA_DIR, $logs) {

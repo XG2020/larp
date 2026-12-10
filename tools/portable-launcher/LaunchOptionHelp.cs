@@ -57,6 +57,8 @@ internal static class LaunchOptionHelp
             "某个效果第一次出现时，游戏可能要等它编译。平时选「默认等待方式」。遇到这类卡顿可先试 8 毫秒，个别效果可能短暂少画一帧。") },
         { "LARP_RESIDENCY_ALIAS_POOL", new Entry("低显存驻留（实验）",
             "让 Windows 上的 NVIDIA 独显优先保留画面缓冲，适用于显存预算低于 10 GiB 的设备。平时关闭，久玩后持续掉帧再开关对照。") },
+        { "LARP_ALIAS_SHARE", new Entry("渲染缓冲共享（实验）",
+            "自动会按显卡的显存预算决定是否共享。遇到异常色边或闪点时，可以用「独立分配」对照，显存用量可能增加。保存后重启游戏生效。") },
         { "LARP_MFG_UNLOCKER", new Entry("多帧生成解锁器（MFG）",
             "提供更多 DLSS 补帧倍数。RTX 40 系列需运行库支持，RTX 50 系列可先用驱动自带倍率。平时关闭，需要时开启并重启，再到 F10 选倍率。") },
         { "LARP_CVV", new Entry("CPU 可见显存（CVV）",

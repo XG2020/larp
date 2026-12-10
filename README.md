@@ -1,8 +1,16 @@
 # larp (Community Enhanced Fork)
 
-## 1.1.16 便携版
+## 1.1.17 便携版
 
 本项目以 LarpCity v1.1.12 为底包，面向 Windows NVIDIA，包含现代 PC 键位、飞行控制、键盘提示、中文启动器，以及此前回移植的水面和块状阴影修复。 [LarpCity v1.1.12](https://github.com/larpcity/larp/releases/tag/v1.1.12)
+
+- 「高级启动设置 → NVIDIA 兼容性 → 渲染缓冲共享」可以选择「独立分配」，保存后重启游戏生效。本机 RTX 4070 Laptop 用随身望远镜观察傍晚岸线时，树枝上的红绿亮块在这一模式下消失。独立分配会增加显存用量。[水边问题对照](https://github.com/larpcity/larp/issues/1816)
+- F10 的「景深」可以在游戏中切换。关闭后，用户在 Series S 模式实测望远镜里的远景更清楚。默认沿用游戏景深。[景深合成开关](https://github.com/larpcity/larp/pull/4784)
+- 纹理切换精细度时可在后台预先创建显存资源。本机同一存档的两轮驾驶中，加入这项改动后，180 秒内达到 250 ms 的呈现间隔从 6 次减到 1 次。两轮驾驶的视角和负载有差异。[纹理实验与实测方法](docs/windows-nvidia-backport-plan.md)
+- 纹理显存堆放不下新资源时，分配器跳过已知过小的空闲块。本机在有 32,768 个空闲块的虚拟堆上测试，单次拒绝的耗时中位数从 49.7 微秒降到约 0.01 微秒。[分配器改动](https://github.com/larpcity/larp/pull/3700)
+- 单文件启动器重复使用已安装的运行文件时，直接读取打包时生成的 SHA-256 摘要。首次解包或修复安装时会校验完整内置包。
+
+### 1.1.16 已有改动
 
 - 关闭 F10 菜单后恢复键鼠和手柄输入，修复 Windows 窗口属性注册失败时卡在启动首帧的问题。 [#1254](https://github.com/larpcity/larp/issues/1254) · [#2155](https://github.com/larpcity/larp/issues/2155)
 - 旧存档遇到无法读取的文件时，暂缓迁移该槽位并保留源文件，其他槽位可继续使用。 [#1760](https://github.com/larpcity/larp/pull/1760)
@@ -15,9 +23,9 @@
 - 可在「高级启动设置」控制 DirectStorage 读盘与解码线程数，选自动或 1–64，下次启动生效。
 - 「启动」页可选择沿用 NVIDIA 驱动当前的着色器堆，或在启动前应用 1024、2048 MiB。「使用说明」列出了各项设置的实际入口。
 
-1.1.16 的回移对着色器缓存的影响为 `NONE`。本机分阶段结果见回移清单。
+### 构建便携启动器
 
-后续的低配置优化、稳定性修复与验证顺序已整理为独立清单。 [Windows NVIDIA 低配置与稳定性回移清单](docs/windows-nvidia-backport-plan.md)
+1.1.17 的着色器缓存影响为 `NONE`，可继续使用已有缓存。各项回移的测试条件与结果见[本机验证记录](docs/windows-nvidia-backport-plan.md)。
 
 在 Windows x64 上安装 Rust、MSVC 和包含 DXC 的 Windows SDK，从仓库根目录编译运行时并打包。
 
@@ -26,7 +34,7 @@ cargo build --locked --release -p larp
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\portable-launcher\Pack.ps1 -OfficialArchive 'C:\path\to\larp-v1.1.12-windows-nvidia-FULL.zip'
 ```
 
-打包脚本从 LarpCity v1.1.12 Windows NVIDIA FULL 包读取运行库，并将本地编译的 `larp.exe` 和替换着色器打入 `target\dist\LarpLauncher-v1.1.16.exe`。可用 `-LauncherTitle` 指定标题，使用 `-LauncherIcon` 和 `-GameWindowIcon` 分别指定启动器和游戏窗口的本地 ICO 文件。 [打包脚本](tools/portable-launcher/Pack.ps1)
+打包脚本从 LarpCity v1.1.12 Windows NVIDIA FULL 包读取运行库，并将本地编译的 `larp.exe` 和替换着色器打入 `target\dist\LarpLauncher-v1.1.17.exe`。可用 `-LauncherTitle` 指定标题，使用 `-LauncherIcon` 和 `-GameWindowIcon` 分别指定启动器和游戏窗口的本地 ICO 文件。 [打包脚本](tools/portable-launcher/Pack.ps1)
 
 启动时选择你自己的游戏目录。数据目录留空时，存档、设置和键位使用 `%LOCALAPPDATA%\LarpLauncher\profile`。
 
