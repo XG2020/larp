@@ -100,6 +100,11 @@ fn used_bytes(dir: &Path) -> u64 {
 
 /// What the host disk under `dir` has free (unlimited if unknown).
 pub(crate) fn disk_free(dir: &Path) -> u64 {
+    disk_free_known(dir).unwrap_or(u64::MAX)
+}
+
+/// The free space available to this process, when the host can report it.
+pub(crate) fn disk_free_known(dir: &Path) -> Option<u64> {
     use std::os::windows::ffi::OsStrExt;
     let wide: Vec<u16> = dir.as_os_str().encode_wide().chain([0]).collect();
     let mut free = 0;
@@ -113,10 +118,7 @@ pub(crate) fn disk_free(dir: &Path) -> u64 {
             null,
         )
     };
-    if ok != 0 {
-        return free;
-    }
-    u64::MAX
+    (ok != 0).then_some(free)
 }
 
 fn space() -> SpaceInfo {
