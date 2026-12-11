@@ -238,9 +238,25 @@ fn chosen() -> Generator {
         2 => Generator::Fsr,
         3 => Generator::Mvfg,
         4 => Generator::Ditto,
-        _ if !can(Generator::Dlss) && can(Generator::Fsr) => Generator::Fsr,
-        _ => Generator::Dlss,
+        _ => automatic_generator(crate::dlss::upscaler(), can(Generator::Dlss), can(Generator::Fsr)),
     }
+}
+
+fn automatic_generator(upscaler: u32, dlss_available: bool, fsr_available: bool) -> Generator {
+    if fsr_available && (!dlss_available || blocks_generator(upscaler, Generator::Dlss)) {
+        Generator::Fsr
+    } else {
+        Generator::Dlss
+    }
+}
+
+#[test]
+fn auto_uses_fsr_when_xess_pauses_dlss_frame_generation() {
+    use crate::dlss::{DLSS, XESS};
+    assert_eq!(automatic_generator(XESS, true, true), Generator::Fsr);
+    assert_eq!(automatic_generator(XESS, true, false), Generator::Dlss);
+    assert_eq!(automatic_generator(DLSS, false, true), Generator::Fsr);
+    assert_eq!(automatic_generator(DLSS, true, true), Generator::Dlss);
 }
 
 /// The generator that generates when frames are asked for, and the most
