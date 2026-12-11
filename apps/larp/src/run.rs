@@ -272,9 +272,9 @@ pub fn run(
     }));
     // SAFETY: imports are bound; from here on we run title code.
     let main = unsafe { Arc::new(image).spawn_main(dlls, larp_hle::modules::placement::title_thread)? };
-    let code = main
-        .join()
-        .map_err(|_| anyhow::anyhow!("title main thread panicked"))??;
+    let code = main.join().map_err(|_| anyhow::anyhow!("title main thread panicked"));
+    larp_hle::xefg::finish();
+    let code = code??;
     if larp_hle::modules::gameinput::stop_playstation_rumble() {
         std::thread::sleep(std::time::Duration::from_millis(40));
     }
@@ -681,11 +681,9 @@ mod prompt_style_tests {
 /// The start options chosen in the settings menu (its own file beside the
 /// title's settings file, `larp_hle::settings`): each variable the
 /// environment does not set is set from it, each budget the command line
-/// does not give is taken from it. Also reads NVIDIA's shader heap for the
-/// menu. Run before anything reads them (the advisor, the mods, the title).
+/// does not give is taken from it. Run before the advisor, mods and title
+/// read these settings.
 pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Option<u64>, Option<u64>) {
-    #[cfg(windows)]
-    larp_hle::settings::shader_heap_is(crate::nvprofile::query_heap_mb("larp.exe"));
     let Ok(cfg) = larp_core::Config::load() else { return (stream, card) };
     let title_dir = exe.parent().unwrap_or(Path::new("."));
     let manifest = std::fs::read_to_string(title_dir.join("MicrosoftGame.config")).unwrap_or_default();
@@ -707,7 +705,11 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
         }),
         ("ds_triggers", "LARP_DS_TRIGGERS", |v| (v == "1").then_some("1")),
         ("mfg_unlocker", "LARP_MFG_UNLOCKER", |v| (v == "1").then_some("1")),
-        ("fg_backend", "LARP_FG_BACKEND", |v| (v == "streamline").then_some("streamline")),
+        ("fg_backend", "LARP_FG_BACKEND", |v| match v {
+            "streamline" => Some("streamline"),
+            "xefg" => Some("xefg"),
+            _ => None,
+        }),
         ("perf_overlay", "LARP_PERF_OVERLAY", |v| (v == "1").then_some("1")),
         ("advisor", "LARP_NO_ADVISOR", |v| (v == "0").then_some("1")),
         ("stretch", "LARP_STRETCH", |v| (v == "1").then_some("1")),

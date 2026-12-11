@@ -183,6 +183,10 @@ pub fn load_mfg() {
     if !mfg_asked() {
         return;
     }
+    if larp_hle::xefg::requested() {
+        tracing::info!("XeFG uses the Intel runtime, skipping the DLSS MFG unlocker");
+        return;
+    }
     let explicit_dll = std::env::var_os("LARP_MFG_UNLOCKER_DLL").is_some_and(|v| !v.is_empty());
     let searched = mfg_candidates();
     let dll = searched.iter().find(|p| p.is_file()).cloned();

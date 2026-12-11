@@ -399,6 +399,20 @@ internal sealed partial class Launcher : NavyWindow
         keys.Controls.Add(Shortcut("Alt + Enter", "无边框全屏", 88), 2, 0);
         AddHelpBlock(content, keys, 62);
 
+        if (StandaloneRuntime.HasBundledXeFG)
+            AddHelpCard(content, "Intel XeFG（2×）", new[,] {
+                { "启动器", "在「设置 → 高级启动设置… → NVIDIA 兼容性」中，将「帧生成后端」选为「Intel XeFG（2×）」，点「保存」。下次启动游戏生效。" },
+                { "游戏内 F10", "将「超分辨率」选为 DLSS、FSR、DittoSR 或 XeSS-SR，再将「帧生成」设为 2×。" },
+                { "游戏内 F9", "按 F9 切到迷你或详细性能面板，查看 XeFG 输出帧率和 Intel SDK 报告的最近一次呈现帧数。" },
+                { "读数", "2 帧表示含一帧插帧，1 帧表示只呈现基础帧。短横线（-）表示暂无 SDK 报告。" },
+                { "回退与画面", "缺少画面数据或后端不可用时继续呈现基础帧。XeFG 使用 XeLL 降低延迟，HUD 随整张画面插值。" }
+            }, 66).Name = "XeFGGuide";
+        if (StandaloneRuntime.HasBundledStreamline)
+            AddHelpCard(content, "NVIDIA 帧生成后端", new[,] {
+                { "帧生成后端", "在「高级启动设置… → NVIDIA 兼容性」选择。「NGX（默认后端）」走原生呈现路径，「NVIDIA Streamline」使用 Streamline DLSS-G。" },
+                { "切换后端", "保存后重新启动游戏，再用 F10 调整「超分辨率」和「帧生成」。" }
+            }, 66).Name = "StreamlineGuide";
+
         shaderHeapGuide = AddHelpCard(content, "NVIDIA 着色器堆", LaunchOptionHelp.ShaderHeapGuide, 66, 150);
         shaderHeapGuide.Name = "ShaderHeapGuide";
 
@@ -410,9 +424,23 @@ internal sealed partial class Launcher : NavyWindow
             { "帧率上限", "在「启动性能」选择 30、40 或 60 FPS。用 F9 查看基础帧率，选择能稳定达到的档位。" },
             { "纹理流送预算", "填 default 取消启动器的固定预算。手动预算过低时，贴图和模型可能无法完整加载。" },
             { "数据目录与日志", "点「保存设置」应用数据目录，运行日志可从左侧「打开日志」查看。" },
+            { "缓存管理", "点「缓存管理…」查看或分别清理当前数据目录的着色器、管线缓存。清理后按需重新生成。" },
             { "高级启动设置", "在「设置」打开「高级启动设置…」。在窗口中选中某一项，便可看到它的说明。" },
-            { "游戏内画面", "DLSS、FSR 和帧生成在游戏内按 F10 调整。排查帧时间时可以先关闭帧生成。" }
+            { "游戏内画面", "游戏内按 F10 调整「超分辨率」和「帧生成」。排查帧时间时可以先关闭帧生成。" }
         });
+        AddHelpCard(content, "存档管理", new[,] {
+            { "导出存档备份", "在左侧「存档管理」点「导出存档备份…」。备份包含当前数据目录中所选游戏的全部存档槽位。" },
+            { "恢复备份", "点「恢复备份…」，选择启动器导出的整个备份目录。启动器会校验备份，并把原有存档保留为副本。" }
+        }, 66).Name = "SaveGuide";
+        AddHelpCard(content, "模组管理", new[,] {
+            { "导入模组", "点「导入模组…」添加适用于 LARP 的 .asi 或 .dll。新导入的模组默认停用，选中后点「启用」，下次启动时加载。" },
+            { "内置修改器", StandaloneRuntime.HasBundledTrainer
+                ? "勾选「启用内置修改器（F4）」，下次进游戏后按 F4。"
+                : "带有内置修改器的启动包会显示「启用内置修改器（F4）」。" },
+            { "个人电台", StandaloneRuntime.HasBundledRadio
+                ? "勾选「启用个人电台」，在「电台设置」选择歌曲文件夹，填写名称后点「保存电台设置」。下次启动时生效。"
+                : "个人电台设置随带有该组件的启动包提供。" }
+        }, 66).Name = "ModsGuide";
         AddHelpCard(content, "高级启动 · 显示", LaunchOptionHelp.Rows(
             "LARP_DISPLAY_MODE", "LARP_RESOLUTION", "LARP_HDR", "LARP_STRETCH", "LARP_DARK_TITLE"), 66, 150);
         AddHelpCard(content, "高级启动 · 输入", LaunchOptionHelp.Rows(

@@ -23,7 +23,7 @@ using System;
 internal static class CheckEnvironment {
     public static void Main() {
         foreach (string key in new[] {
-            "LARP_FG_BACKEND", "LARP_STREAMLINE_DIR", "LARP_STREAMLINE_VERIFY"
+            "LARP_FG_BACKEND", "LARP_STREAMLINE_DIR", "LARP_STREAMLINE_VERIFY", "LARP_XESS_PATH"
         }) {
             Console.WriteLine(key + "=" + (Environment.GetEnvironmentVariable(key) ?? "<unset>"));
         }
@@ -36,12 +36,15 @@ internal static class CheckEnvironment {
     if ($LASTEXITCODE) { throw "Could not compile the launcher fixture ($LASTEXITCODE)" }
     $shell = Join-Path $env:WINDIR 'System32/WindowsPowerShell/v1.0/powershell.exe'
     $options = Join-Path $profile 'streamline-options.ini'
+    $xefgOptions = Join-Path $profile 'xefg-options.ini'
     $log = Join-Path $profile 'logs/play.log'
     $runtime = Join-Path $bin 'streamline'
 
-    function Launch-ForTest([AllowNull()][string]$Option, [int]$ExpectedExit) {
+    function Launch-ForTest([AllowNull()][string]$Option, [int]$ExpectedExit, [AllowNull()][string]$XeFGOption) {
         if ($Option) { [IO.File]::WriteAllText($options, $Option) }
         else { [IO.File]::Delete($options) }
+        if ($XeFGOption) { [IO.File]::WriteAllText($xefgOptions, $XeFGOption) }
+        else { [IO.File]::Delete($xefgOptions) }
         if ([IO.File]::Exists($log)) { [IO.File]::Delete($log) }
         $start = [Diagnostics.ProcessStartInfo]::new()
         $start.FileName = $shell
@@ -53,6 +56,7 @@ internal static class CheckEnvironment {
         $start.EnvironmentVariables['LARP_FG_BACKEND'] = 'streamline'
         $start.EnvironmentVariables['LARP_STREAMLINE_VERIFY'] = '0'
         $start.EnvironmentVariables['LARP_STREAMLINE_DIR'] = (Join-Path $work 'unexpected')
+        $start.EnvironmentVariables['LARP_XESS_PATH'] = (Join-Path $work 'unexpected-xess')
         $process = [Diagnostics.Process]::Start($start)
         try {
             $out = $process.StandardOutput.ReadToEndAsync()
@@ -65,8 +69,9 @@ internal static class CheckEnvironment {
     }
 
     $automatic = @(Launch-ForTest $null 0)
-    if ($automatic -cnotcontains 'LARP_FG_BACKEND=<unset>' -or $automatic -cnotcontains 'LARP_STREAMLINE_DIR=<unset>') {
-        throw 'Automatic mode must ignore ambient Streamline settings.'
+    if ($automatic -cnotcontains 'LARP_FG_BACKEND=<unset>' -or $automatic -cnotcontains 'LARP_STREAMLINE_DIR=<unset>' -or
+        $automatic -cnotcontains 'LARP_XESS_PATH=<unset>') {
+        throw 'Automatic mode must ignore ambient frame-generation settings.'
     }
     $ngx = @(Launch-ForTest 'LARP_FG_BACKEND=ngx' 0)
     if ($ngx -cnotcontains 'LARP_FG_BACKEND=ngx' -or $ngx -cnotcontains 'LARP_STREAMLINE_DIR=<unset>') {
@@ -88,11 +93,36 @@ internal static class CheckEnvironment {
         $streamline -cnotcontains 'LARP_STREAMLINE_VERIFY=<unset>') {
         throw 'Streamline did not use the bundled runtime or inherited a signature bypass.'
     }
+    $intelRuntime = Join-Path $bin 'xess'
+    $null = [IO.Directory]::CreateDirectory($intelRuntime)
+    [IO.File]::WriteAllText((Join-Path $intelRuntime 'libxess_fg.dll'), 'presence fixture, never loaded')
+    $missingXeLL = @(Launch-ForTest 'LARP_FG_BACKEND=streamline' 0 'LARP_FG_BACKEND=xefg')
+    if ($missingXeLL -cnotcontains 'LARP_FG_BACKEND=xefg' -or $missingXeLL -cnotcontains 'LARP_STREAMLINE_DIR=<unset>' -or
+        $missingXeLL -cnotcontains "LARP_XESS_PATH=$intelRuntime" -or
+        !($missingXeLL -cmatch 'Intel XeFG runtime incomplete.*libxell\.dll.*Presenting without frame generation')) {
+        throw 'The selected XeFG backend must report missing XeLL and hand off the XeFG request intact.'
+    }
+    [IO.File]::WriteAllBytes((Join-Path $intelRuntime 'libxell.dll'), [byte[]]@())
+    $emptyXeLL = @(Launch-ForTest $null 0 'LARP_FG_BACKEND=xefg')
+    if ($emptyXeLL -cnotcontains 'LARP_FG_BACKEND=xefg' -or !($emptyXeLL -cmatch 'Intel XeFG runtime incomplete.*libxell\.dll')) {
+        throw 'An empty XeLL file must be treated as unavailable.'
+    }
+    [IO.File]::WriteAllText((Join-Path $intelRuntime 'libxell.dll'), 'presence fixture, never loaded')
+    $xefg = @(Launch-ForTest 'LARP_FG_BACKEND=streamline' 0 'LARP_FG_BACKEND=xefg')
+    if ($xefg -cnotcontains 'LARP_FG_BACKEND=xefg' -or $xefg -cnotcontains 'LARP_STREAMLINE_DIR=<unset>' -or
+        $xefg -cnotcontains "LARP_XESS_PATH=$intelRuntime" -or
+        !($xefg -cmatch 'frame-generation backend requested: Intel XeFG')) {
+        throw 'XeFG did not take precedence or use the bundled Intel runtime.'
+    }
     $invalid = Launch-ForTest 'LARP_FG_BACKEND=other' 1
     if (!$invalid.Contains('Invalid launcher startup option') -or [IO.File]::Exists($log)) {
         throw 'An invalid backend reached the launch process.'
     }
-    Write-Output 'Streamline launch automatic, NGX, bundled, missing-runtime, and validation tests passed.'
+    $invalidXeFG = Launch-ForTest $null 1 'LARP_FG_BACKEND=streamline'
+    if (!$invalidXeFG.Contains('Invalid launcher startup option') -or [IO.File]::Exists($log)) {
+        throw 'The XeFG option file accepted a legacy backend.'
+    }
+    Write-Output 'Frame-generation launch automatic, NGX, Streamline, XeFG, missing-runtime, and validation tests passed.'
 } finally {
     $absolute = (Resolve-Path -LiteralPath $work).ProviderPath
     $prefix = Join-Path $tempRoot 'LarpStreamlineLaunchTest-'

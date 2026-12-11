@@ -13,7 +13,7 @@ function Assert-Equal($Expected, $Actual, [string]$Check) {
 }
 
 function New-Fixture([string]$Name, [string]$Bundle, [string]$Hash,
-                     [switch]$BundledTrainer, [switch]$BundledStreamline, [switch]$BundledXeSS) {
+                     [switch]$BundledTrainer, [switch]$BundledStreamline, [switch]$BundledXeSS, [switch]$BundledXeFG) {
     $assemblyPath = Join-Path $work "$Name.dll"
     $compilerArgs = @(
         '/nologo', '/langversion:5', '/codepage:65001', '/target:library', '/platform:x64',
@@ -26,6 +26,7 @@ function New-Fixture([string]$Name, [string]$Bundle, [string]$Hash,
     }
     if ($BundledStreamline) { $compilerArgs += '/define:BUNDLED_STREAMLINE' }
     if ($BundledXeSS) { $compilerArgs += '/define:BUNDLED_XESS' }
+    if ($BundledXeFG) { $compilerArgs += '/define:BUNDLED_XEFG' }
     if ($BundledTrainer) {
         $runner = Join-Path $work 'TrainerFixture.cs'
         [IO.File]::WriteAllText($runner, @'
@@ -281,7 +282,34 @@ try {
     Assert-Equal $true ([IO.File]::Exists((Join-Path $installed $xessFiles[2]))) 'XeSS notice is present after repair'
     Assert-Rejected (New-Fixture 'XeSSMissing' $validZip $hash -BundledXeSS) (Join-Path $work 'xess-missing') -Reason '*libxess.dll*'
 
-    Write-Output 'Standalone runtime, legacy repair, trainer, Streamline and XeSS checks passed.'
+    Assert-Equal $false ($xessEdition.GetField('HasBundledXeFG', $flags).GetValue($null)) 'XeSS-SR edition leaves XeFG unavailable'
+    $xefgFiles = @('bin/xess/libxess_fg.dll', 'bin/xess/libxell.dll')
+    foreach ($relative in $xefgFiles) {
+        [IO.File]::WriteAllText((Join-Path $xessSource $relative), $relative)
+    }
+    $xefgZip = Join-Path $work 'xefg.zip'
+    [IO.Compression.ZipFile]::CreateFromDirectory($xessSource, $xefgZip)
+    $xefgHash = (Get-FileHash -LiteralPath $xefgZip).Hash.ToLowerInvariant()
+    $xefg = New-Fixture 'XeFG' $xefgZip $xefgHash -BundledXeSS -BundledXeFG
+    Assert-Equal $true ($xefg.GetField('HasBundledXeFG', $flags).GetValue($null)) 'XeFG edition advertises its payload'
+    $xefgRoot = Join-Path $work 'xefg-runtime'
+    $xefgInstalled = Join-Path $xefgRoot $xefgHash
+    Assert-Equal $xefgInstalled (Invoke-Prepare $xefg $xefgRoot) 'XeFG cold installation'
+    foreach ($relative in $xefgFiles) {
+        $filePath = Join-Path $xefgInstalled $relative
+        Assert-Equal $relative ([IO.File]::ReadAllText($filePath)) 'XeFG DLL installed at its exact path'
+        [IO.File]::WriteAllBytes($filePath, [byte[]]@())
+        Assert-Equal $xefgInstalled (Invoke-Prepare $xefg $xefgRoot) 'XeFG repairs an empty DLL'
+        Assert-Equal $relative ([IO.File]::ReadAllText($filePath)) 'Repair restored the DLL'
+    }
+    [IO.File]::Delete((Join-Path $xessSource $xefgFiles[1]))
+    $incompleteXeFG = Join-Path $work 'xefg-incomplete.zip'
+    [IO.Compression.ZipFile]::CreateFromDirectory($xessSource, $incompleteXeFG)
+    $incompleteHash = (Get-FileHash -LiteralPath $incompleteXeFG).Hash.ToLowerInvariant()
+    $incomplete = New-Fixture 'XeFGIncomplete' $incompleteXeFG $incompleteHash -BundledXeSS -BundledXeFG
+    Assert-Rejected $incomplete (Join-Path $work 'xefg-incomplete') -Reason '*libxell.dll*'
+
+    Write-Output 'Standalone runtime, legacy repair, trainer, Streamline, XeSS and XeFG checks passed.'
 } finally {
     $absolute = (Resolve-Path -LiteralPath $work).ProviderPath
     $prefix = Join-Path $tempRoot 'LarpRuntimeTest-'

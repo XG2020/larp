@@ -1263,6 +1263,9 @@ fn progress_panel(made: u64, of: u64, loading_cache: bool) -> crate::overlay::Pa
 /// Title pipelines created (with shaders): graphics and mesh, compute.
 static CREATED: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 
+/// The newest frame to claim a budget and the time spent or reserved.
+type FrameSpent = (Option<u64>, Duration);
+
 /// Waits for `p` while frame `frame` has budget left ([`WAIT_BUDGET`]).
 ///
 /// The frame's budget is one for all threads together: a thread that
@@ -1272,20 +1275,27 @@ static CREATED: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 /// with nothing counted yet and waited the whole half second, 2.5 s of
 /// waiting in every frame in which pipelines were being made (several runs:
 /// "2504 ms waiting for pipelines" in each such frame).
+/// A late request from an older frame cannot reset the newer frame's budget.
 fn run_with_frame_budget(
-    spent_lock: &Mutex<(u64, Duration)>,
+    spent_lock: &Mutex<FrameSpent>,
     budget: Duration,
     frame: u64,
     f: impl FnOnce(Duration),
 ) {
     let left = {
         let mut spent = spent_lock.lock().unwrap_or_else(|e| e.into_inner());
-        if spent.0 != frame {
-            *spent = (frame, Duration::ZERO);
+        match spent.0 {
+            Some(newest) if frame < newest => Duration::ZERO,
+            Some(newest) if frame == newest => {
+                let left = budget.saturating_sub(spent.1);
+                spent.1 += left;
+                left
+            }
+            _ => {
+                *spent = (Some(frame), budget);
+                budget
+            }
         }
-        let left = budget.saturating_sub(spent.1);
-        spent.1 += left;
-        left
     };
     if left.is_zero() {
         return;
@@ -1296,7 +1306,7 @@ fn run_with_frame_budget(
     {
         let mut spent = spent_lock.lock().unwrap_or_else(|e| e.into_inner());
         // A frame that began meanwhile has its own budget.
-        if spent.0 == frame {
+        if spent.0 == Some(frame) {
             spent.1 = spent.1.saturating_sub(left - waited);
         }
     }
@@ -1309,9 +1319,7 @@ fn run_with_frame_budget(
 
 fn wait(p: &Pending, frame: u64) {
     let _zone = larp_tracy::zone!("pipeline: wait in the frame's budget");
-    // The frame the budget belongs to, and what was waited of it (or is
-    // taken by a thread waiting now).
-    static SPENT: Mutex<(u64, Duration)> = Mutex::new((u64::MAX, Duration::ZERO));
+    static SPENT: Mutex<FrameSpent> = Mutex::new((None, Duration::ZERO));
     run_with_frame_budget(&SPENT, WAIT_BUDGET, frame, |left| {
         // (A graphics pipeline takes a driver well under the budget mostly;
         // one made here can take longer, and the frame's budget is spent then.)
@@ -1327,7 +1335,7 @@ fn wait(p: &Pending, frame: u64) {
 /// worker to finish `p`, never calling `make_here()` on the title thread.
 fn wait_budgeted(p: &Pending, frame: u64, budget: Duration) {
     let _zone = larp_tracy::zone!("pipeline: budgeted worker wait");
-    static SPENT: Mutex<(u64, Duration)> = Mutex::new((u64::MAX, Duration::ZERO));
+    static SPENT: Mutex<FrameSpent> = Mutex::new((None, Duration::ZERO));
     run_with_frame_budget(&SPENT, budget, frame, |left| {
         until_made(p, left);
     });
@@ -1773,6 +1781,48 @@ mod tests {
         assert_eq!(parse_wait_budget(Some("invalid")), None);
         assert_eq!(parse_wait_budget(Some("8")), Some(Duration::from_millis(8)));
         assert_eq!(parse_wait_budget(Some(" 12 ")), Some(Duration::from_millis(12)));
+    }
+
+    #[test]
+    fn a_thread_still_on_an_older_frame_takes_none_of_a_newer_frames_budget() {
+        let budget = Duration::from_millis(500);
+        let used = Duration::from_millis(125);
+        let spent = Mutex::new((Some(11), used));
+
+        run_with_frame_budget(&spent, budget, 10, |_| panic!("the older frame waited"));
+        assert_eq!(*spent.lock().unwrap(), (Some(11), used));
+
+        run_with_frame_budget(&spent, budget, 11, |left| assert_eq!(left, budget - used));
+        run_with_frame_budget(&spent, budget, 12, |left| assert_eq!(left, budget));
+        assert_eq!(spent.lock().unwrap().0, Some(12));
+    }
+
+    #[test]
+    fn a_frame_whose_budget_is_taken_gives_a_second_thread_nothing() {
+        let budget = Duration::from_millis(500);
+        let spent = Mutex::new((None, Duration::ZERO));
+
+        run_with_frame_budget(&spent, budget, 7, |left| {
+            assert_eq!(left, budget);
+            run_with_frame_budget(&spent, budget, 7, |_| panic!("a second wait in the same frame"));
+        });
+        assert_eq!(spent.lock().unwrap().0, Some(7));
+    }
+
+    #[test]
+    fn an_older_wait_leaves_the_newer_budget_alone_when_it_finishes() {
+        let budget = Duration::from_millis(500);
+        let spent = Mutex::new((None, Duration::ZERO));
+        let mut newer = None;
+
+        run_with_frame_budget(&spent, budget, 7, |left| {
+            assert_eq!(left, budget);
+            run_with_frame_budget(&spent, budget, 8, |left| assert_eq!(left, budget));
+            newer = Some(*spent.lock().unwrap());
+        });
+
+        assert_eq!(spent.lock().unwrap().0, Some(8));
+        assert_eq!(Some(*spent.lock().unwrap()), newer);
     }
 
     #[test]

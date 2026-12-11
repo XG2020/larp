@@ -67,6 +67,7 @@ internal static class StartupOptionsDialog
         private readonly OptionOverrides residencyOverrides;
         private readonly OptionOverrides aliasSharingOverrides;
         private readonly OptionOverrides streamlineOverrides;
+        private readonly OptionOverrides xefgOverrides;
         private readonly StartupOptionValues inherited;
         private readonly Dictionary<ComboBox, Choice> fields = new Dictionary<ComboBox, Choice>();
         private readonly Label guideTitle = TextLabel("");
@@ -79,6 +80,7 @@ internal static class StartupOptionsDialog
             residencyOverrides = new OptionOverrides(stateDirectory, "residency-options.ini");
             aliasSharingOverrides = new OptionOverrides(stateDirectory, "alias-sharing-options.ini");
             streamlineOverrides = new OptionOverrides(stateDirectory, "streamline-options.ini");
+            xefgOverrides = new OptionOverrides(stateDirectory, "xefg-options.ini");
             inherited = new StartupOptionValues(stateDirectory, gameDirectory);
 
             Text = "高级启动设置";
@@ -166,10 +168,18 @@ internal static class StartupOptionsDialog
                 new Choice("16", "16 毫秒"), new Choice("32", "32 毫秒"));
 
             AddHeading(options, "NVIDIA 兼容性");
-            if (StandaloneRuntime.HasBundledStreamline)
-                AddField(options, FrameGenerationBackendKey,
-                    new Choice("", "自动（保持现有设置）"), new Choice("ngx", "NGX（默认后端）"),
-                    new Choice("streamline", "NVIDIA Streamline"));
+            if (StandaloneRuntime.HasBundledStreamline || StandaloneRuntime.HasBundledXeFG
+                || xefgOverrides.Values.ContainsKey(FrameGenerationBackendKey))
+            {
+                var backends = new List<Choice> {
+                    new Choice("", "自动（保持现有设置）"), new Choice("ngx", "NGX（默认后端）")
+                };
+                if (StandaloneRuntime.HasBundledStreamline)
+                    backends.Add(new Choice("streamline", "NVIDIA Streamline"));
+                if (StandaloneRuntime.HasBundledXeFG)
+                    backends.Add(new Choice("xefg", "Intel XeFG（2×）"));
+                AddField(options, FrameGenerationBackendKey, backends.ToArray());
+            }
             AddField(options, ResidencyKey, Switches);
             AddField(options, AliasSharingKey,
                 new Choice("", "自动"), new Choice("0", "独立分配"));
@@ -263,8 +273,9 @@ internal static class StartupOptionsDialog
             field.Items.AddRange(choices);
             string saved;
             Choice selected = defaultChoice;
-            var overrides = OverridesFor(key);
-            if (!fileControlsDriving && overrides.Values.TryGetValue(key, out saved))
+            var savedValues = key == FrameGenerationBackendKey && xefgOverrides.Values.ContainsKey(key)
+                ? xefgOverrides.Values : OverridesFor(key).Values;
+            if (!fileControlsDriving && savedValues.TryGetValue(key, out saved))
             {
                 selected = Array.Find(choices, choice => choice.Value.Equals(saved, StringComparison.OrdinalIgnoreCase));
                 if (selected == null)
@@ -277,8 +288,8 @@ internal static class StartupOptionsDialog
             field.SelectedIndexChanged += delegate
             {
                 var choice = (Choice)field.SelectedItem;
-                if (ReferenceEquals(choice, selected)) overrides.Edits.Remove(key);
-                else if (choice != null) overrides.Edits[key] = choice.Value;
+                if (choice != null)
+                    RecordEdit(key, ReferenceEquals(choice, selected) ? null : choice.Value);
             };
             options.Controls.Add(field, 1, row);
             fields.Add(field, defaultChoice);
@@ -294,6 +305,19 @@ internal static class StartupOptionsDialog
                 case FrameGenerationBackendKey: return streamlineOverrides;
                 default: return startupOverrides;
             }
+        }
+
+        private void RecordEdit(string key, string value)
+        {
+            var edits = OverridesFor(key).Edits;
+            bool useXeFg = key == FrameGenerationBackendKey && value == "xefg";
+            // Keep the legacy option file readable by older launchers sharing this profile.
+            if (value == null || useXeFg) edits.Remove(key);
+            else edits[key] = value;
+
+            if (key != FrameGenerationBackendKey) return;
+            if (value == null) xefgOverrides.Edits.Remove(key);
+            else xefgOverrides.Edits[key] = useXeFg ? value : "";
         }
 
         private Control BuildActions()
@@ -313,7 +337,7 @@ internal static class StartupOptionsDialog
                 foreach (var field in fields)
                 {
                     field.Key.SelectedItem = field.Value;
-                    OverridesFor(field.Key.Name).Edits[field.Key.Name] = "";
+                    RecordEdit(field.Key.Name, "");
                 }
             };
             bar.Controls.Add(reset, 0, 0);
@@ -340,6 +364,7 @@ internal static class StartupOptionsDialog
                 residencyOverrides.Save();
                 aliasSharingOverrides.Save();
                 streamlineOverrides.Save();
+                xefgOverrides.Save();
                 DialogResult = DialogResult.OK;
             }
             catch (IOException error) { ShowSaveError(error); }

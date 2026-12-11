@@ -110,8 +110,77 @@ pub fn exe_names(own: Option<&str>, extra: &[String]) -> Vec<String> {
     names
 }
 
+/// An absolute DOS or UNC path asks NvAPI for the profile used at launch.
+/// The driver takes a NUL-terminated Unicode key without a Win32 device prefix.
+fn lookup_name(exe: &str) -> Result<String> {
+    use std::path::{Component, Path, Prefix};
+
+    let mut name = exe.replace('/', "\\");
+    if name.starts_with(r"\\?\") && name.split('\\').any(|part| part.ends_with(['.', ' '])) {
+        bail!("stripping the verbatim prefix would change the executable path");
+    }
+    let path = Path::new(&name);
+    match path.components().next() {
+        Some(Component::Prefix(prefix)) if path.is_absolute() => match prefix.kind() {
+            Prefix::VerbatimDisk(_) => name.replace_range(..4, ""),
+            Prefix::VerbatimUNC(_, _) => name.replace_range(..8, r"\\"),
+            Prefix::Disk(_) | Prefix::UNC(_, _) => (),
+            _ => bail!("not a DOS or UNC executable path"),
+        },
+        Some(Component::Normal(_)) if !name.contains(['\\', ':']) => {
+            if !name.to_ascii_lowercase().ends_with(".exe") {
+                name.push_str(".exe");
+            }
+        }
+        _ => bail!("use a full executable path or a bare executable name"),
+    }
+    if name.contains('\0') || name.encode_utf16().count() >= UNICODE_LEN {
+        bail!("executable name does not fit the driver's {UNICODE_LEN}-unit NUL-terminated string");
+    }
+    Ok(name)
+}
+
+pub fn own_path() -> Result<String> {
+    let path = std::env::current_exe()?;
+    lookup_name(path.to_str().context("executable path is not valid Unicode")?)
+}
+
+fn status_names(own: String, extra: &[String]) -> Result<Vec<String>> {
+    let has_canonical_name = own.rsplit('\\').next().is_some_and(|name| name.eq_ignore_ascii_case(LARP_EXE));
+    let mut names = vec![own];
+    if !has_canonical_name {
+        names.push(LARP_EXE.to_owned());
+    }
+    for exe in extra.iter().map(|name| name.trim()).filter(|name| !name.is_empty()) {
+        let name = lookup_name(exe)?;
+        if !names.iter().any(|previous| previous.eq_ignore_ascii_case(&name)) {
+            names.push(name);
+        }
+    }
+    Ok(names)
+}
+
 type Session = *mut c_void;
 type Handle = *mut c_void;
+
+struct MatchedApp {
+    profile: Handle,
+    name: String,
+}
+
+/// Compare the effective profile with the basename registered by the write command.
+fn effective_application(
+    exe: &str,
+    mut find: impl FnMut(&str) -> Result<Option<MatchedApp>>,
+) -> Result<(Option<MatchedApp>, bool)> {
+    let app = find(exe)?;
+    let basename_can_set = exe.rsplit_once('\\').is_none_or(|(_, basename)| {
+        find(basename).is_ok_and(|other| {
+            other.map(|other| other.profile) == app.as_ref().map(|app| app.profile)
+        })
+    });
+    Ok((app, basename_can_set))
+}
 
 struct Api {
     create_session: unsafe extern "C" fn(*mut Session) -> i32,
@@ -211,16 +280,29 @@ impl Drs {
         }
     }
 
-    fn profile_of(&self, exe: &str) -> Result<Option<(Handle, String)>> {
+    fn application(&self, exe: &str) -> Result<Option<MatchedApp>> {
         let name = unicode(exe);
         let mut handle: Handle = std::ptr::null_mut();
         let mut app = zeroed::<Application>();
         app.version = version::<Application>(1);
         match unsafe { (self.api.find_application)(self.session, name.as_ptr(), &mut handle, &mut *app) } {
-            OK => Ok(Some((handle, self.profile_name(handle)?))),
+            OK => Ok(Some(MatchedApp {
+                profile: handle,
+                name: from_unicode(&app.app_name),
+            })),
             EXECUTABLE_NOT_FOUND => Ok(None),
             status => bail!("NvAPI_DRS_FindApplicationByName({exe}) failed ({status})"),
         }
+    }
+
+    fn profile_of(&self, exe: &str) -> Result<Option<(Handle, String)>> {
+        self.application(exe)?
+            .map(|app| Ok((app.profile, self.profile_name(app.profile)?)))
+            .transpose()
+    }
+
+    fn application_heap(&self, app: Option<&MatchedApp>) -> Result<Option<u32>> {
+        app.map_or(Ok(None), |app| self.heap(app.profile))
     }
 
     fn profile_name(&self, handle: Handle) -> Result<String> {
@@ -311,47 +393,80 @@ impl Drop for Drs {
     }
 }
 
+/// Round the driver's byte count to the nearest whole MiB for integer callers.
+fn heap_mib(bytes: u32) -> u32 {
+    ((u64::from(bytes) + (1 << 19)) >> 20) as u32
+}
+
 fn describe(value: Option<u32>) -> String {
     match value {
-        Some(bytes) => format!("{} MiB (0x{bytes:08X})", bytes >> 20),
+        Some(bytes) if bytes % (1 << 20) == 0 => {
+            format!("{} MiB (0x{bytes:08X})", bytes >> 20)
+        }
+        Some(bytes) => {
+            let mib = f64::from(bytes) / f64::from(1u32 << 20);
+            let text = format!("{mib:.2}");
+            let text = text.trim_end_matches('0').trim_end_matches('.');
+            format!("{text} MiB (0x{bytes:08X})")
+        }
         None => "not set (the driver's 512 MiB)".to_owned(),
     }
 }
 
-pub fn status(exes: &[String]) -> Result<()> {
+pub fn status(extra: &[String]) -> Result<()> {
+    let names = status_names(own_path()?, extra)?;
     let drs = Drs::open()?;
-    for exe in exes {
-        match drs.profile_of(exe)? {
-            Some((handle, name)) => {
-                println!(
-                    "{exe}: profile \"{name}\", shader heap {}",
-                    describe(drs.heap(handle)?)
-                );
-            }
-            None => println!("{exe}: in no profile, shader heap not set (the driver's 512 MiB)"),
+    for exe in names {
+        let (app, basename_can_set) = effective_application(&exe, |key| drs.application(key))?;
+        let label = if basename_can_set {
+            exe.rsplit('\\').next().unwrap_or(&exe)
+        } else {
+            &exe
+        };
+        if let Some(app) = app {
+            let name = drs.profile_name(app.profile)?;
+            println!(
+                "{label}: profile \"{name}\", matched application \"{}\" (lookup \"{exe}\"), shader heap {}",
+                app.name,
+                describe(drs.heap(app.profile)?)
+            );
+        } else {
+            println!("{label}: in no profile, shader heap not set (the driver's 512 MiB); lookup \"{exe}\"");
+        }
+        if !basename_can_set {
+            eprintln!("{label}: the basename lookup resolves to a different profile; check the full path in NVIDIA Profile Inspector.");
         }
     }
     Ok(())
 }
 
-fn read_heap_mib(exe: &str) -> Result<Option<u32>> {
-    let drs = Drs::open()?;
-    let bytes = match drs.profile_of(exe)? {
-        Some((handle, _)) => drs.heap(handle)?,
-        None => None,
-    };
-    Ok(bytes.map(|b| b >> 20))
+/// Effective heap size and whether the basename used by --mb targets its profile.
+/// An unset value means the driver default; a failed query is unknown.
+pub fn startup_heap(exe: Result<String>) -> Option<(Option<u32>, bool)> {
+    let drs = Drs::open().ok()?;
+    let read = exe.and_then(|exe| {
+        let (app, basename_can_set) = effective_application(&exe, |key| drs.application(key))?;
+        let heap = drs.application_heap(app.as_ref())?;
+        if !basename_can_set {
+            tracing::warn!(%exe, "NVIDIA shader heap: the basename write may target a different profile");
+        }
+        Ok((heap.map(heap_mib), basename_can_set))
+    });
+    match read {
+        Ok(result) => Some(result),
+        Err(error) => {
+            tracing::warn!(%error, "NVIDIA effective shader heap could not be read");
+            None
+        }
+    }
 }
 
-/// Read-only query for the startup advisor. The outer option is absent if
-/// the driver could not be queried. The inner option is absent at the default.
-pub fn query_heap_mb(exe: &str) -> Option<Option<u32>> {
-    read_heap_mib(exe).ok()
-}
-
-/// Heap size reported to the launcher for `larp.exe`, including the default.
+/// Heap size reported to the launcher for the runtime it started, including the default.
 pub fn canonical_heap_mib() -> Result<u32> {
-    Ok(read_heap_mib(LARP_EXE)?.unwrap_or(512))
+    let exe = own_path()?;
+    let drs = Drs::open()?;
+    let app = drs.application(&exe)?;
+    Ok(drs.application_heap(app.as_ref())?.map_or(512, heap_mib))
 }
 
 pub fn install(mb: u32, exes: &[String]) -> Result<()> {
@@ -400,4 +515,100 @@ pub fn remove() -> Result<()> {
         None => println!("there is no profile \"{PROFILE}\": nothing to remove"),
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn report_fractional_heap_sizes_and_round_the_integer_result() {
+        assert_eq!(describe(None), "not set (the driver's 512 MiB)");
+        assert_eq!(describe(Some(1024 << 20)), "1024 MiB (0x40000000)");
+        assert_eq!(describe(Some(2048 << 20)), "2048 MiB (0x80000000)");
+        assert_eq!(describe(Some(0x001C_0000)), "1.75 MiB (0x001C0000)");
+        assert_eq!(describe(Some(0x001C_0001)), "1.75 MiB (0x001C0001)");
+
+        assert_eq!(heap_mib(0x0017_FFFF), 1);
+        assert_eq!(heap_mib(0x0018_0000), 2);
+        assert_eq!(heap_mib(0x001C_0000), 2);
+        assert_eq!(heap_mib(2048 << 20), 2048);
+        assert_eq!(heap_mib(u32::MAX), 4096);
+    }
+
+    #[test]
+    fn use_dos_or_unc_driver_keys_without_a_verbatim_prefix() {
+        for (input, expected) in [
+            (r"\\?\C:\Games ü\larp.exe", r"C:\Games ü\larp.exe"),
+            ("C:/Games ü/larp.exe", r"C:\Games ü\larp.exe"),
+            (r"\\?\UNC\server\share\larp.exe", r"\\server\share\larp.exe"),
+            ("//server/share/larp.exe", r"\\server\share\larp.exe"),
+            ("runner", "runner.exe"),
+        ] {
+            assert_eq!(lookup_name(input).unwrap(), expected);
+        }
+        for invalid in [
+            r"C:larp.exe",
+            r"\Games\larp.exe",
+            r"\\.\pipe\larp.exe",
+            r"\\?\GLOBALROOT\Device\larp.exe",
+            r"\\?\C:\Games.\larp.exe",
+            "larp\0.exe",
+        ] {
+            assert!(lookup_name(invalid).is_err(), "{invalid:?}");
+        }
+        let fits = format!("C:\\{}🦀.exe", "a".repeat(2038));
+        assert_eq!(lookup_name(&fits).unwrap(), fits);
+        assert!(lookup_name(&format!("{fits}x")).is_err());
+    }
+
+    #[test]
+    fn inspect_two_install_paths_while_writes_register_one_basename() {
+        let own = r"C:\Games\larp.exe";
+        let other = r"D:\Games\larp.exe";
+        let extra = [other.to_owned(), "larp".to_owned(), own.to_ascii_lowercase()];
+        assert_eq!(status_names(own.to_owned(), &extra).unwrap(), [own, other, "larp.exe"]);
+        assert_eq!(exe_names(Some(own), &extra), ["larp.exe"]);
+    }
+
+    #[test]
+    fn keep_the_effective_path_match_when_the_basename_resolves_elsewhere() {
+        let path = r"C:\Games\larp.exe";
+        let app = |id, key: &str| MatchedApp {
+            profile: std::ptr::without_provenance_mut(id),
+            name: key.to_owned(),
+        };
+        for (path_id, basename_id, can_set) in [
+            (1, 2, false),
+            (2, 1, false),
+            (1, 1, true),
+            (0, 1, false),
+            (1, 0, false),
+            (0, 0, true),
+        ] {
+            let (found, basename_can_set) = effective_application(path, |key| {
+                let id = if key == path {
+                    path_id
+                } else {
+                    assert_eq!(key, "larp.exe");
+                    basename_id
+                };
+                Ok((id != 0).then(|| app(id, key)))
+            })
+            .unwrap();
+            assert_eq!(found.as_ref().map(|app| app.name.as_str()), (path_id != 0).then_some(path));
+            assert_eq!(basename_can_set, can_set);
+        }
+        let (found, basename_can_set) = effective_application(path, |key| {
+            if key == path {
+                Ok(Some(app(1, key)))
+            } else {
+                bail!("ambiguous basename");
+            }
+        })
+        .unwrap();
+        assert_eq!(found.unwrap().name, path);
+        assert!(!basename_can_set);
+        assert!(effective_application(path, |_| bail!("effective lookup failed")).is_err());
+    }
 }

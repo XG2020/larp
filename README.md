@@ -1,13 +1,13 @@
 # larp (Community Enhanced Fork)
 
-## 1.1.18 便携版
+## 1.1.19 便携版
 
-本项目以 LarpCity v1.1.12 为底包，面向 Windows NVIDIA，包含现代 PC 键位、飞行控制、键盘提示、中文启动器，以及此前回移植的水面和块状阴影修复。 [LarpCity v1.1.12](https://github.com/larpcity/larp/releases/tag/v1.1.12)
+本项目以 LarpCity v1.1.12 为底包，面向 Windows NVIDIA，包含现代 PC 键位、飞行控制、键盘提示、中文启动器，以及此前回移植的水面和块状阴影修复。上游开发和补丁评审已迁至 Forgejo。 [上游补丁](https://git.larpcity.xyz/larpcity/larp/pulls) · [底包源码](https://git.larpcity.xyz/larpcity/larp/commit/0890fd3009923a129944a3ae8eff21adc47c72c7)
 
 - 完整版附带 Intel XeSS-SR。通过游戏 F10 的「超分辨率」选择 XeSS，使用 Intel D3D12 SDK 直接渲染。DLSS 和 XeSS 共用一个超分选项。[Intel XeSS SDK](https://github.com/intel/xess/releases/tag/v3.0.2)
-- NVIDIA Streamline 作为 DLSS 补帧后端可在「高级启动设置 → NVIDIA 兼容性」选择，下次启动生效。保留自动和 NGX 选项。[NVIDIA Streamline](https://github.com/NVIDIA-RTX/Streamline/releases/tag/v2.14.16)
+- 在「设置 → 高级启动设置… → NVIDIA 兼容性 → 帧生成后端」选择「Intel XeFG（2×）」并保存。下次启动游戏后，在 F10 选择 DLSS、FSR、DittoSR 或 XeSS-SR，再把「帧生成」设为 2×。按 **F9** 查看基础帧率、根据 Intel SDK 呈现计数计算的 XeFG 输出帧率，以及最近一次呈现帧数。`2` 表示含一帧插帧，`1` 表示基础帧，`-` 表示暂无 SDK 报告。XeFG 使用 XeLL 处理低延迟，HUD 随整帧一起插值。启动器也可选择 NVIDIA Streamline、NGX 或自动。[Intel XeSS SDK](https://github.com/intel/xess/releases/tag/v3.0.2) · [NVIDIA Streamline](https://github.com/NVIDIA-RTX/Streamline/releases/tag/v2.14.16)
 - 「存档管理」按当前数据目录显示槽位及其版本，支持导出和校验恢复。恢复时保留原存档副本。「设置 → 缓存管理」分别显示着色器和管线缓存的位置和大小，可单独清理。
-- 电台设置只在顶部显示当前歌曲文件夹，点击「选择文件夹」更换曲库，再保存设置。启动器图标和游戏窗口图标分别打包。
+- 同一个完整 EXE 内置中文 F4 修改器和个人电台。「模组管理」可分别启用两项，也可同时启用。在「电台设置」选择本地歌曲文件夹、填写电台名称，再点「保存电台设置」。启动器和游戏窗口分别使用各自的图标。
 - 回移了驾驶轮盘输入、异步完成回调、DirectStorage 请求和磁盘空间保护，以及 D3D12 子资源范围、资源发布顺序和管线描述读取修复。[回移和本机验证记录](docs/windows-nvidia-backport-plan.md)
 
 ### 1.1.17 已有改动
@@ -35,16 +35,26 @@
 
 各项回移的缓存影响、测试条件与结果见[本机验证记录](docs/windows-nvidia-backport-plan.md)。
 
-在 Windows x64 上安装 Rust、MSVC 和包含 DXC 的 Windows SDK，从仓库根目录编译运行时并打包。
+在 Windows x64 上安装 Rust、MSVC 和包含 DXC 的 Windows SDK，从仓库根目录编译运行时。将两个内置组件、两套图形 SDK 和两个图标打进同一个 EXE 时，将下面的输入路径替换为本机文件。
 
 ```powershell
 cargo build --locked --release -p larp
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\portable-launcher\Pack.ps1 -OfficialArchive 'C:\path\to\larp-v1.1.12-windows-nvidia-FULL.zip'
+$inputs = 'C:\path\to\release-inputs'
+$package = @{
+    OfficialArchive = Join-Path $inputs 'larp-v1.1.12-windows-nvidia-FULL.zip'
+    TrainerArchive = Join-Path $inputs 'Kerosene-0.10.1-alpha-larp.zip'
+    RadioPlugin = Join-Path $inputs 'our-radio.asi'
+    StreamlineSdkArchive = Join-Path $inputs 'streamline-sdk-v2.14.16.zip'
+    XeSSRuntimeDirectory = Join-Path $inputs 'intel-xess-3.0.2'
+    LauncherIcon = Join-Path $inputs 'launcher.ico'
+    GameWindowIcon = Join-Path $inputs 'window.ico'
+}
+.\tools\portable-launcher\Pack.ps1 @package
 ```
 
 打包脚本从 LarpCity v1.1.12 Windows NVIDIA FULL 包读取运行库，并将本地编译的 `larp.exe` 和替换着色器打入 `target\dist`。可用 `-LauncherTitle` 指定标题。`-LauncherIcon` 指向启动器的多尺寸 ICO，`-GameWindowIcon` 指向游戏窗口的 ICO。两者的 SHA-256 分别记入打包结果。 [打包脚本](tools/portable-launcher/Pack.ps1)
 
-构建包含两种图形 SDK 的版本时，传入 `-StreamlineSdkArchive <Streamline v2.14.16 SDK ZIP>` 和 `-XeSSRuntimeDirectory <XeSS SDK v3.0.2 运行库目录>`。后者需包含未修改的 `libxess.dll`、`LICENSE.txt`、`third-party-programs.txt`。脚本会核对发行文件摘要和签名，将正式运行库及许可说明随 EXE 分发。开发用 SDK 和第三方二进制不进入 Git。
+构建包含两种图形 SDK 的版本时，传入 `-StreamlineSdkArchive <Streamline v2.14.16 SDK ZIP>` 和 `-XeSSRuntimeDirectory <解压后的 XeSS SDK v3.0.2 目录>`。Intel 目录需包含 `LICENSE.txt` 和 `third-party-programs.txt`。`libxess.dll` 提供 XeSS-SR，同时提供 `libxess_fg.dll` 和 `libxell.dll` 时才会打包 XeFG。DLL 可放在目录根层或保留在 SDK 的 `bin` 子目录。打包脚本核对发行文件摘要与 DLL 签名，将运行库及许可说明嵌入 EXE。
 
 启动时选择你自己的游戏目录。数据目录留空时，存档、设置和键位使用 `%LOCALAPPDATA%\LarpLauncher\profile`。
 
@@ -52,9 +62,11 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\portable-launche
 
 **个人电台。** 内置 Our Radio 的启动包可在「模组管理」启用个人电台。在「电台设置」选择本地音乐文件夹、填写电台名称并保存。下次启动时应用设置。[个人电台和模组操作](docs/controls-and-input.md#4-native-mods-loader--trainers-worldsmith--z-rox--kerosene)
 
-构建修改器版时，在上面的打包命令中另加 `-TrainerArchive 'C:\path\to\Kerosene-0.10.1-alpha-larp.zip'`。打包脚本校验官方发行包，使用其中的 ViceHook 和数据文件，再用 Git 和 MSVC x64 从固定版本源码编译精简菜单。已有对应提交的本地检出时，可通过 `-TrainerSourceDirectory` 指定目录。玩家只需运行生成的 EXE。[Kerosene 0.10.1-alpha 发行包](https://github.com/ACDevkit/Kerosene/releases/tag/v0.10.1-alpha)
+`TrainerArchive` 提供 ViceHook 和修改器数据。打包脚本核对官方发行包，用 Git 和 MSVC x64 从固定版本源码编译精简菜单。已有对应提交的本地检出时，可通过 `TrainerSourceDirectory` 指定目录。`RadioPlugin` 使用 Our Radio v0.2.0 的 `our-radio.asi`，并与修改器共用 ViceHook。只开启电台时，启动器会部署电台和 ViceHook。[Kerosene 0.10.1-alpha](https://github.com/ACDevkit/Kerosene/releases/tag/v0.10.1-alpha) · [Our Radio v0.2.0](https://github.com/Salutatorian/our-radio/releases/tag/v0.2.0)
 
-## 项目说明
+## 上游项目与 ZIP 版资料
+
+下方英文资料记录上游 ZIP 版的下载、启动脚本与历史支持渠道。当前单文件便携版的构建和两项内置组件见本页上方的 1.1.19 说明。 [本分支源码](https://github.com/XG2020/larp/tree/main) · [上游开发仓库](https://git.larpcity.xyz/larpcity/larp)
 
 [![CI](https://github.com/gamingwithhomie/larp/actions/workflows/ci.yml/badge.svg)](https://github.com/gamingwithhomie/larp/actions/workflows/ci.yml)
 [![Latest Release](https://img.shields.io/github/v/release/gamingwithhomie/larp?label=latest%20stable)](https://github.com/gamingwithhomie/larp/releases/latest)
@@ -172,7 +184,7 @@ Attach the generated `Larp\logs\larp-logs-*.zip` along with your GPU, driver ver
 - **9-Language UI Localisation (`--lang` / `LARP_LANGUAGE` / `F10` Language Menu):** English, Deutsch, Français, Español, Polski, Português (Brasil), Türkçe, 简体中文, and 繁體中文.
 - **Full Mouse & Keyboard + Live `F10 → Controls` Editor (`LARP_CONTROLS=auto|mnk|pad`):** Raw Input mouse look, direct 1:1 camera, world-map mouse, full mouse-button bindings, keyboard driving toggle, and custom `controls.ini`.
 - **Native DualSense / DualSense Edge / DualShock 4 HID** (USB & Bluetooth) with rumble, lightbar (`LARP_DS_LIGHTBAR`), adaptive triggers (`LARP_DS_TRIGGERS=1`), and PlayStation / PC keycap prompts (`LARP_PROMPTS=auto|playstation|keys|xbox`).
-- **Upscalers & Frame Gen:** DLSS, FSR, DittoSR, MVFG, NVIDIA Streamline FG (`LARP_FG_BACKEND=streamline`), Reflex, HDR10 (`LARP_HDR=1`), live Exposure slider, and `LARP_MFG_UNLOCKER=1`.
+- **Upscaling and frame generation** include DLSS, FSR, DittoSR, XeSS-SR, MVFG, NVIDIA Streamline DLSS-G (`LARP_FG_BACKEND=streamline`) and Intel XeFG 2× with XeLL on Windows NVIDIA (`LARP_FG_BACKEND=xefg`). The display settings also support Reflex, HDR10 (`LARP_HDR=1`), live exposure and `LARP_MFG_UNLOCKER=1`.
 - **Built-in Tools:** `larp nv-profile` (auto NVIDIA shader heap without Profile Inspector), `larp zip-logs` (sanitized log packager), startup hardware/driver advisor, `mods\` DLL/ASI loader, and `LARP_TRAINER=1`.
 
 ---

@@ -403,6 +403,19 @@ fn wide(path: &Path) -> Vec<u16> {
 
 /// The interposer is NVIDIA's, by its Authenticode signature.
 fn verify_signature(path: &Path) -> Result<(), String> {
+    let code = authenticode_status(path);
+    if code == 0 {
+        Ok(())
+    } else {
+        Err(format!(
+            "{} is not validly signed ({:#x}; LARP_STREAMLINE_VERIFY=0 skips the check)",
+            path.display(),
+            code as u32
+        ))
+    }
+}
+
+pub(crate) fn authenticode_status(path: &Path) -> i32 {
     use windows_sys::Win32::Security::WinTrust::*;
     let file = wide(path);
     let mut info = WINTRUST_FILE_INFO {
@@ -427,15 +440,7 @@ fn verify_signature(path: &Path) -> Result<(), String> {
     data.dwStateAction = WTD_STATEACTION_CLOSE;
     // SAFETY: as above; closes the state the first call opened.
     unsafe { WinVerifyTrust(std::ptr::null_mut(), &mut action, (&raw mut data).cast()) };
-    if code == 0 {
-        Ok(())
-    } else {
-        Err(format!(
-            "{} is not validly signed ({:#x}; LARP_STREAMLINE_VERIFY=0 skips the check)",
-            path.display(),
-            code as u32
-        ))
-    }
+    code
 }
 
 fn load(path: &Path) -> Result<Sl, String> {
@@ -713,18 +718,8 @@ static PRESENTS: AtomicU64 = AtomicU64::new(0);
 
 /// Turn the aspect-preserving viewport into the range of pixels it covers.
 fn picture_extent(bars: Option<D3D12_VIEWPORT>, size: [u32; 2]) -> abi::Extent {
-    let Some(viewport) = bars else {
-        return abi::Extent::sized(size);
-    };
-    let pixel_edge = |edge: f32| (edge - 0.5).ceil().max(0.0) as u32;
-    let left = pixel_edge(viewport.TopLeftX);
-    let top = pixel_edge(viewport.TopLeftY);
-    abi::Extent {
-        top,
-        left,
-        width: pixel_edge(viewport.TopLeftX + viewport.Width).saturating_sub(left),
-        height: pixel_edge(viewport.TopLeftY + viewport.Height).saturating_sub(top),
-    }
+    let [left, top, width, height] = crate::planes::picture_rect(bars, size);
+    abi::Extent { top, left, width, height }
 }
 
 /// Before the present of frame `frame` (its Reflex number) of a picture of

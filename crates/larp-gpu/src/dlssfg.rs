@@ -281,6 +281,9 @@ pub fn offered() -> Result<(Generator, u32), String> {
 /// generated: `count` within what [`offered`] says, 0 where it offers none.
 pub fn ask(count: u32) -> u32 {
     ASKED.store(count.min(MOST_GENERATED), Relaxed);
+    if crate::xefg::requested() {
+        return u32::from(crate::xefg::live() && count != 0);
+    }
     wanted().1
 }
 
@@ -301,6 +304,9 @@ pub fn ask_generator(which: Option<u32>) {
 /// asked for, and which generator generates; empty while none is asked for.
 pub fn status() -> String {
     let asked = asked();
+    if let Some(status) = crate::xefg::status(asked != 0) {
+        return status;
+    }
     if asked == 0 {
         return String::new();
     }
@@ -413,6 +419,9 @@ pub fn set_camera_source(source: fn() -> Option<Camera>) {
 /// runtime, once [`crate::ffx::prepare`] loaded it. The lines to print:
 /// each generator's answer, and what frame generation starts with.
 pub fn prepare() -> Vec<String> {
+    if crate::xefg::requested() {
+        return vec!["XeFG selected. The Intel swap chain starts when a compatible frame is submitted.".to_owned()];
+    }
     let mut lines = Vec::new();
     for generator in Generator::ALL {
         let _ = OFFERED[generator.index()].get_or_init(|| match generator {
@@ -911,8 +920,10 @@ fn input_copies(depth: &ID3D12Resource, vectors: &ID3D12Resource) -> Option<Arc<
 /// `title_list`: the frame's depth and motion vectors are copied where the
 /// dispatch stands, and its camera is read.
 pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
-    // Streamline's frame generation (`crate::slfg`) tags the same copies.
-    if generated_each() == 0 && !(crate::slfg::live() && asked_count() != 0) {
+    let copies_needed = generated_each() != 0
+        || (crate::slfg::live() && asked_count() != 0)
+        || (crate::xefg::may_start() && xefg_wanted());
+    if !copies_needed {
         return;
     }
     let _zone = larp_tracy::zone!("frame generation: copy the frame's inputs");
@@ -1204,6 +1215,83 @@ fn take_due(waiting: &mut VecDeque<(Instant, Shown)>, now: Instant) -> Option<(S
     None
 }
 
+/// At 4× and above, fit the pending generated pictures between the first
+/// generated picture and the title's original deadline. A late anchor
+/// collapses the remaining steps onto that deadline, where `take_due` picks
+/// the title's frame and skips the generated pictures. At 2× and 3× the
+/// whole schedule still moves by the anchor's delay.
+fn anchor_deadlines(waiting: &mut VecDeque<(Instant, Shown)>, start: Instant, shift: Duration) {
+    let count = waiting.len() as u32;
+    if count >= 3 {
+        let last = waiting.back().unwrap().0;
+        let first = (start + shift).min(last);
+        let span = last.saturating_duration_since(first);
+        for (index, (at, _)) in waiting.iter_mut().enumerate() {
+            *at = first + span * (index as u32 + 1) / count;
+        }
+    } else {
+        for (at, _) in waiting {
+            *at += shift;
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn anchor_deadlines_keep_the_title_frame_at_four_through_six_x() {
+    let start = Instant::now();
+    let at = |ms| start + Duration::from_millis(ms);
+    let deadlines: &[(u64, &[u64])] = &[
+        (1, &[14_000]),
+        (2, &[14_000, 22_000]),
+        (3, &[12_000, 18_000, 24_000]),
+        (4, &[12_500, 19_000, 25_500, 32_000]),
+        (5, &[12_800, 19_600, 26_400, 33_200, 40_000]),
+    ];
+    for &(each, expected) in deadlines {
+        let mut waiting: VecDeque<_> = (1..each)
+            .map(|index| (at(8 * index), Shown::Generated(index as usize)))
+            .chain([(at(8 * each), Shown::Kept)])
+            .collect();
+        anchor_deadlines(&mut waiting, start, Duration::from_millis(6));
+        let observed: Vec<_> = waiting
+            .iter()
+            .map(|(at, _)| at.duration_since(start))
+            .collect();
+        let expected: Vec<_> = expected.iter().copied().map(Duration::from_micros).collect();
+        assert_eq!(observed, expected, "{}×", each + 1);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn anchor_deadlines_drop_overdue_generated_frames_after_a_late_fence_wake() {
+    let start = Instant::now();
+    let at = |ms| start + Duration::from_millis(ms);
+    let pending = || {
+        VecDeque::from([
+            (at(8), Shown::Generated(1)),
+            (at(16), Shown::Generated(2)),
+            (at(24), Shown::Kept),
+        ])
+    };
+
+    let mut waiting = pending();
+    let cap = anchor_wait_cap(Duration::from_millis(32), 3);
+    assert_eq!(cap, Duration::from_millis(7));
+    let elapsed = Duration::from_millis(25);
+    anchor_deadlines(&mut waiting, start, elapsed.min(cap));
+    assert_eq!(waiting.back().map(|&(at, _)| at), Some(at(24)));
+    assert!(take_due(&mut waiting, start + elapsed) == Some((Shown::Kept, 2)));
+    assert!(waiting.is_empty());
+
+    let mut waiting = pending();
+    anchor_deadlines(&mut waiting, start, Duration::from_millis(30));
+    assert!(waiting.iter().all(|&(deadline, _)| deadline == at(24)));
+    assert!(take_due(&mut waiting, at(24)) == Some((Shown::Kept, 2)));
+    assert!(waiting.is_empty());
+}
+
 #[cfg(test)]
 #[test]
 fn late_pacer_skips_only_superseded_generated_pictures() {
@@ -1254,11 +1342,8 @@ struct Presenting {
     failures: u32,
     /// The first generated picture of the title's last frame, until the card
     /// has made it: our fence's value behind it, and the title's present.
-    /// The pictures that wait are shown at their steps from when it is made
-    /// ([`pacer`]), not from the present: it is shown the moment it is made,
-    /// a generation's time after the present, and the title's own picture,
-    /// ready long before its time, would otherwise follow it by that much
-    /// less than a step (short and long steps in turn).
+    /// The pacer anchors the remaining steps to that fence, with a bounded
+    /// shift at 2× and 3× and a fixed title-frame deadline at 4× and above.
     anchor: Option<(u64, Instant)>,
 }
 
@@ -1422,14 +1507,13 @@ impl Presenting {
             self.retire(Box::new(panel));
         }
         if ran {
-            self.present();
+            self.present(host);
         }
     }
 
-    fn present(&self) {
+    fn present(&self, host: &Host) {
         let _zone = larp_tracy::zone!("frame generation: swap chain Present");
-        // SAFETY: our swap chain, whose current buffer a list on the queue writes.
-        crate::host::presented(unsafe { self.swap_chain.Present(0, crate::host::present_flags()) });
+        crate::host::presented(host.present_swap_chain(&self.swap_chain));
         PRESENTED.fetch_add(1, Relaxed);
     }
 
@@ -2387,10 +2471,10 @@ fn clamp_step(step: Duration) -> Duration {
 
 /// Maximum fence-wait / schedule-shift budget for `pacer()`'s anchor.
 ///
-/// `present()` queues `Shown::Kept` at `interval * each / (each + 1)` after the
-/// title's present, and `pacer()` adds the anchor shift to every waiting entry.
-/// Capping the shift at `interval / (each + 1)` minus a small margin keeps
-/// `Kept` strictly ahead of the next title present at 2x, 3x, and 4x.
+/// `present()` queues `Shown::Kept` one slot before the next expected title
+/// present. At 2× and 3×, subtracting a small margin from the slot length
+/// keeps the shifted deadline ahead of that next present. Higher multipliers
+/// preserve the original title deadline.
 fn anchor_wait_cap(interval: Duration, each: u32) -> Duration {
     let slot = interval / (each.max(1) + 1);
     let margin = Duration::from_millis(1).min(slot / 4);
@@ -2403,13 +2487,9 @@ fn pacer() {
     let Some(host) = crate::host::host() else { return };
     let mut presenting = held(&PRESENTING);
     loop {
-        // The first generated picture not yet made: once the card has made
-        // it, the pictures that wait move by the time that took, so that
-        // each follows the one before by a whole step. Looked at every half
-        // millisecond; waited for and shifted by at most `anchor_wait_cap`
-        // (`interval / (each + 1) - margin`), so the title's own picture
-        // (`Kept`, queued at `interval * each / (each + 1)`) always stays
-        // strictly ahead of its next present across 2x, 3x, and 4x.
+        // Check the fence for the first generated picture every half
+        // millisecond, up to `anchor_wait_cap`, then anchor the pending
+        // deadlines to the bounded delay.
         if let Some(p) = presenting.as_mut()
             && let Some((value, since)) = p.anchor
         {
@@ -2420,10 +2500,7 @@ fn pacer() {
             let most = anchor_wait_cap(p.interval, each);
             if made || took >= most {
                 p.anchor = None;
-                let shift = took.min(most);
-                for (at, _) in p.waiting.iter_mut() {
-                    *at += shift;
-                }
+                anchor_deadlines(&mut p.waiting, since, took.min(most));
             } else {
                 presenting = WAITING
                     .wait_timeout(presenting, Duration::from_micros(500))
@@ -2513,6 +2590,51 @@ pub(crate) fn report(frames: f64) {
 /// itself what the card gives.
 pub(crate) fn asked_count() -> u32 {
     if blocks_generator(crate::dlss::upscaler(), Generator::Dlss) { 0 } else { asked() }
+}
+
+pub(crate) fn xefg_wanted() -> bool {
+    asked() != 0
+}
+
+pub(crate) struct ForXeFg {
+    inputs: Inputs,
+    view: View,
+}
+
+impl ForXeFg {
+    pub(crate) fn frame(&self) -> crate::xefg::Frame<'_> {
+        let inputs = &self.inputs;
+        crate::xefg::Frame {
+            depth: &inputs.copies.depth,
+            vectors: &inputs.copies.vectors,
+            render: inputs.render,
+            vectors_size: inputs.vectors_size,
+            view: single(&self.view.from_world),
+            projection: single(&self.view.to_clip),
+            jitter: inputs.jitter,
+            vectors_scale: inputs.vectors_scale.map(|scale| if scale == 0.0 { 1.0 } else { scale }),
+            flags: crate::xefg::InputFlags {
+                depth_inverted: inputs.depth_inverted,
+                vectors_jittered: inputs.vectors_jittered,
+            },
+            reset: inputs.reset,
+        }
+    }
+
+    pub(crate) fn keep(self, list: &HostList) {
+        list.hold(Box::new(self.inputs.copies));
+    }
+}
+
+pub(crate) fn for_xefg(enabled: bool) -> Option<ForXeFg> {
+    let inputs = held(&SUBMITTED).take().filter(|_| enabled)?;
+    // A projection-only camera would lose camera translation and rotation.
+    // Some present paths such as menus and loading screens lack a game camera.
+    let Some(view) = inputs.camera.as_ref().and_then(|camera| View::of(camera, &inputs)) else {
+        NO_CAMERA.fetch_add(1, Relaxed);
+        return None;
+    };
+    Some(ForXeFg { inputs, view })
 }
 
 /// A frame's inputs for Streamline's frame generation: the copies of its

@@ -102,11 +102,31 @@ use windows::core::Interface;
 /// its first draw or dispatch there (clears, copies, barriers).
 pub(crate) const START: &str = "list start, before a draw or dispatch";
 
-/// Whether the card's time is summed by what ran (`LARP_CARD_TIMES`
-/// set and not 0).
+fn card_times_enabled(value: &str) -> bool {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "" | "0" | "off" | "false" | "no" => false,
+        "1" | "on" | "true" | "yes" => true,
+        _ => {
+            tracing::warn!(value, "LARP_CARD_TIMES: unrecognized switch value, enabling timestamps");
+            true
+        }
+    }
+}
+
+#[test]
+fn card_times_accepts_switch_words_and_cmd_whitespace() {
+    for off in ["", " ", "0 ", "OFF", "false", " No "] {
+        assert!(!card_times_enabled(off));
+    }
+    for on in ["1 ", "ON", "yes", "true", "other"] {
+        assert!(card_times_enabled(on));
+    }
+}
+
+/// Whether the card's time is summed by what ran (`LARP_CARD_TIMES`).
 pub(crate) fn times() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var("LARP_CARD_TIMES").is_ok_and(|value| !value.is_empty() && value != "0"))
+    *ON.get_or_init(|| std::env::var("LARP_CARD_TIMES").is_ok_and(|value| card_times_enabled(&value)))
 }
 
 /// Whether lists take timestamps at all in this run.

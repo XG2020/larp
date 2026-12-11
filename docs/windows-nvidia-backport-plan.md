@@ -2,6 +2,16 @@
 
 初次核查以便携版 1.1.14 的 `5c5a9ed` 为基线。1.1.16 继续对照 LarpCity v1.3.0 的 `f2d29fe` 和后续主分支 `26f9a8e`。下文注明本机和上游各自的测试范围。 [v1.3.0 发行说明](https://github.com/larpcity/larp/releases/tag/v1.3.0) · [主分支对照提交](https://github.com/larpcity/larp/commit/26f9a8e2b399cefb8937544d9692dfecd45c3feb)
 
+上游已迁至 Forgejo。本轮以 1.1.18 工作分支的 `40a261ec` 为起点，对照 2026-12-11 查阅的主分支 `cc87ef84` 和 Windows NVIDIA 发布分支 `release/v1.3.1` 的 `072601bb`。该发布分支比 `v1.3.1-rc.4` 多出的 #4870 会在 `larp recommend` 显示 CPU 型号。裸标签 `v1.3.1` 所在分支面向 AMD RDNA 2。此前的实测保留原报告链接。[Forgejo PR 列表](https://git.larpcity.xyz/larpcity/larp/pulls) · [主分支快照](https://git.larpcity.xyz/larpcity/larp/commit/cc87ef841f62ecbb421258c662a156ce0e08e13e) · [NVIDIA 发布分支快照](https://git.larpcity.xyz/larpcity/larp/commit/072601bbce332bbc5fe06e894ff8777d492db07a)
+
+## 1.1.19 完整便携包
+
+中文 F4 修改器和个人电台随同一个 EXE 分发，可在「模组管理」独立启用。对最终 EXE 分别实测两项都关、只开 F4、只开电台、两项都开。各组合均部署了对应的插件和依赖。测试还核对了中文菜单与 F4 配置、曲库目录绑定、站名，以及切换后原配置、键位与存档的完整性。启动器图标的 10 个尺寸逐帧匹配原 ICO，包内游戏窗口 ICO 匹配独立的去白底版本。内置「使用说明」在两种窗口尺寸下均可滚动至末尾。
+
+XeFG 在 F10 设置。F9 迷你和详细性能面板读取 Intel SDK 最近一次报告的呈现帧数，按有效采样窗口累计实际帧数计算输出 FPS。暂缺报告时显示短横线，收到有效计数后重新采样。使用最终测试二进制在 RTX 3060 上开启 DRED，1280×720 和缩放后的 960×540 分别测试允许与禁止撕裂，开启时四组各有 23/24 次提交报告两帧，关闭时 112/112 次报告单帧。游戏内的修改器操作、电台播放、HUD 画质与输入延迟仍待实玩验证。
+
+启动器 Win32 文件版本、产品版本与程序集版本均为 `1.1.19.0`，从包内解出的 CLI 返回 `larp 1.1.19`。核对了 243 个着色器及元数据文件、Intel 和 NVIDIA 运行库的签名，以及 XeLL 缺件修复。Rust 工作区 625 项通过、30 项忽略。4 项需要 SM6.6 的着色器回归通过 Agility SDK 在同卡单独运行，原生 Windows PSO 作用域与冷热缓存回读均通过。本机缺少 D3D12 Debug Layer。完整 EXE 的 SHA-256 为 `16A718263A9A9134A5632F2BFB09FECE86C7773975DC8FED0E49EDD50DA9C2FD`。
+
 ## 当前版本已有的保护
 
 - 小于 10 GiB 显存的自动纹理流送预算、主机可用内存不足时暂停新增显存拷贝、提前回收闲置 mip 和上传内存，以及逐个处理缓存中的管线预热配方，均已随底包带入。 [#1122](https://github.com/larpcity/larp/pull/1122) · [#1162](https://github.com/larpcity/larp/pull/1162) · [#1256](https://github.com/larpcity/larp/pull/1256) · [#1240](https://github.com/larpcity/larp/pull/1240)
@@ -48,7 +58,9 @@
 | **#4659 降低热启动内存峰值** `b7a5de9` | 以 64 KiB 分块核对缓存的可执行映像。本机 Windows 对同一份 120,181,760 字节的缓存映像做 8 对交替独立进程测试，比较过程的峰值工作集中位数从 232.52 降至 117.98 MiB，比对耗时中位数为 27.93 和 29.00 ms。完整补丁可应用，3 项读文件回归通过。 [#4659](https://github.com/larpcity/larp/pull/4659) |
 本批集成后通过 552 项工作区测试，覆盖旧存档兼容、31 个清单截断位置、DirectStorage 四档调度、绘图状态恢复、映像比对和 Windows PSO 缓存隔离。RTX 4070 Laptop 的独立 D3D12 Debug Layer 测试验证了最后一个命令列表结束前后的描述符和偏移值。单文件启动器已核对 243 个着色器及元数据文件、共享 `profile` 和 17 项高级启动设置。版本号为 1.1.16，使用单独的「第二批修复」文件名。
 
-### 其余已核查候选
+### 当时核查的其余候选
+
+#1321 随 1.1.17 回移。其余各项的集成结果见 [1.1.18 XeFG 与稳定性修复](#1118-xefg-与稳定性修复)。
 
 **#5065 存档可写空间，配 #5133 中断回归**。查询磁盘余量失败时报告零可写容量。#5133 增加存档更新中断及硬链接回退测试。两项完整补丁可应用，此前在临时副本的 3 项针对性测试通过。 [#5065](https://github.com/larpcity/larp/pull/5065) · [#5133](https://github.com/larpcity/larp/pull/5133)
 
@@ -171,7 +183,7 @@ Windows 11、Ryzen 9 7940HX、32 GiB 内存、RTX 4070 Laptop 8 GiB，NVIDIA 驱
 
 ## 1.1.18 后续回移
 
-以 `b8001d44` 为基线，对照上游主线 `cc87ef84` 和 v1.3.1-rc.4。以下回移的着色器缓存影响为 `NONE`。 [上游主线快照](https://github.com/larpcity/larp/commit/cc87ef841f62ecbb421258c662a156ce0e08e13e) · [v1.3.1-rc.4](https://github.com/larpcity/larp/releases/tag/v1.3.1-rc.4)
+以 `b8001d44` 为基线，对照上游主线 `cc87ef84` 和 v1.3.1-rc.4。以下回移的着色器缓存影响为 `NONE`。 [上游主线快照](https://git.larpcity.xyz/larpcity/larp/commit/cc87ef841f62ecbb421258c662a156ce0e08e13e) · [v1.3.1-rc.4 提交](https://git.larpcity.xyz/larpcity/larp/commit/68ab8ca4225e43c7211ad1c96bd2a43694b760ef)
 
 | 路径 | 回移内容 |
 | --- | --- |
@@ -182,26 +194,50 @@ Windows 11、Ryzen 9 7940HX、32 GiB 内存、RTX 4070 Laptop 8 GiB，NVIDIA 驱
 
 原生呈现路径下，XeSS-SR 会暂停 DLSS 补帧。帧生成器设为「自动」时，若当前显卡和运行库支持 FSR 补帧，会选择 FSR。Streamline 交换链使用 DLSS-G。
 
-### NVIDIA 上的 Intel XeSS-FG
+此前这一批回移使用 Rust 1.98.1 完成 diagnostics 检查和 Release 构建。工作区中 4 项着色器硬件测试需要 Shader Model 6.6，本机系统 D3D12 只报告 6.5，原始 `b8001d44` 也出现相同结果。略过这 4 项后，591 项通过，29 项忽略。Windows 原生 PSO 作用域回归以及 RTX 3060 上的冷、热 PSO 计算验证通过。
 
-Intel XeSS-FG 使用 `libxess_fg.dll`、XeLL 和自己的 DXGI 交换链。切换到另一套帧生成需要重建交换链。Streamline v2.14.16 的公开帧生成入口使用 DLSS-G。Intel SDK v3.0.2 的 Streamline 兼容改动让 XeLL 可接收 Streamline 的 D3D12 设备代理。 [Streamline 功能列表](https://github.com/NVIDIA-RTX/Streamline/blob/v2.14.16/include/sl_core_types.h#L224-L264) · [Intel 发行说明](https://github.com/intel/xess/releases/tag/v3.0.2) · [Intel 交换链要求](https://github.com/intel/xess/blob/v3.0.2/doc/xess_fg_developer_guide_english.md#compatibility-with-third-party-frame-generation-software)
+## 1.1.18 XeFG 与稳定性修复
 
-Windows 10 19045、RTX 3060、驱动 610.88 的独立验证中，Intel SDK 成功创建 XeLL、1280×720 DXGI 交换链并开关帧生成。SDK 报告最大插入一帧，对应 2×。这项验证覆盖原生 Intel 路径的初始化和退出。游戏内运动矢量、菜单切换和实际呈现帧数需在接入后验证。上游 PR #2422 的当前提交只在原生 Windows AMD 上启用，RTX 3080 的 2× 记录来自另行适配的原型。 [Intel 设备要求](https://github.com/intel/xess/blob/v3.0.2/doc/xess_fg_developer_guide_english.md#requirements) · [#2422](https://github.com/larpcity/larp/pull/2422) · [RTX 3080 原型](https://github.com/larpcity/larp/pull/2422#issuecomment-7502249766)
+便携版在「高级启动设置 → NVIDIA 兼容性 → 帧生成后端」选择「Intel XeFG（2×）」，下次启动应用。命令行可在启动前设置 `LARP_FG_BACKEND=xefg`。进入游戏后，在 F10 选择 DLSS、FSR、DittoSR 或 XeSS-SR，再将帧生成设为 2×。原生 Windows 的 NVIDIA 独显在第一帧输入有效时创建 Intel DXGI 交换链，Intel XeLL 提供低延迟时序。F10 可切换关闭和 2×，显示 Intel SDK 报告的帧数。菜单或读档时缺少有效输入、帧生成关闭或 SDK 初始化失败时，继续呈现基础帧。 [环境变量与操作](environment-variables.md#intel-xefg-on-nvidia) · [Intel XeFG 指南](https://github.com/intel/xess/blob/v3.0.2/doc/xess_fg_developer_guide_english.md)
 
-### 待复测
+Intel XeSS SDK 3.0.2 的 `libxess_fg.dll` 和 `libxell.dll` 来自官方运行库。XeFG 使用 `UI_MODE_NONE` 对已合成的整张画面插帧，HUD 也会参与。Streamline v2.14.16 的公开帧生成入口为 DLSS-G，Intel 发行说明中的 Streamline 兼容项涉及 XeLL 接收 D3D12 设备代理。 [Intel 发行说明](https://github.com/intel/xess/releases/tag/v3.0.2) · [Streamline 功能列表](https://github.com/NVIDIA-RTX/Streamline/blob/v2.14.16/include/sl_core_types.h#L224-L264)
 
-- XeSS-SR 的原生 AA 若返回固定的 1920×1080 输入，就无法满足当前 16 像素对齐。该边界已有单测，当前代码会在本次运行回退到可用的超分。 [输入范围检查](../crates/larp-gpu/src/xess.rs)
-- 上游有原生补帧线程与游戏提交线程共用图形队列时在 NVIDIA 驱动中崩溃的报告。#5673 涉及该队列全部提交的锁顺序，回移需要适配旧底包并做长程对照。 [#4785](https://github.com/larpcity/larp/issues/4785) · [#5673](https://github.com/larpcity/larp/pull/5673)
+### Forgejo 上游反馈
 
-使用 Rust 1.98.1 完成 diagnostics 检查和 Release 构建。工作区中 4 项着色器硬件测试需要 Shader Model 6.6，本机系统 D3D12 只报告 6.5，原始 `b8001d44` 也出现相同结果。略过这 4 项后，591 项通过，29 项忽略。Windows 原生 PSO 作用域回归以及 RTX 3060 上的冷、热 PSO 计算验证通过。
+- #2422 仍开放，查阅的提交为 `08e5b988edbe7b163872cda103ffd529110bb07f`，启用条件是原生 Windows 的 AMD 显卡。该提交的独立 AMD 测试在 1280×720、缩至 960×540、恢复到 1280×720 后每段均有 23/24 次提交生成一帧。NVIDIA 的报告来自适配版。RTX 2070 的实玩日志确认产生插帧。RTX 3080 上，要求无 HUD 输入的模式拒绝每个游戏帧，改用 `UI_MODE_NONE` 后 SDK 报告 2×。该实测还观察到 DLSS 性能档下移动轮廓有阶梯，改用质量档后现象消失。 [#2422](https://git.larpcity.xyz/larpcity/larp/pulls/2422) · [AMD 独立测试](https://git.larpcity.xyz/larpcity/larp/pulls/2422#issuecomment-16382) · [RTX 2070 实玩](https://git.larpcity.xyz/larpcity/larp/pulls/2422#issuecomment-16375) · [RTX 3080 实玩](https://git.larpcity.xyz/larpcity/larp/pulls/2422#issuecomment-16376)
+- #2422 审查要求同步 #5673 的图形队列锁，并建议把原有 16 ms 的交换链 fence 等待提高到 500–2000 ms。本地将呈现和 fence 信号纳入图形队列锁，等 fence 时释放该锁。XeFG 调整或释放交换链前最多等待 2 秒，检测到设备移除立即返回。 [#2422 审查](https://git.larpcity.xyz/larpcity/larp/pulls/2422#issuecomment-54599)
+- #4487 仍开放，基于 #2422 在 RX 6800 上试验单独的计算队列，按特定 `libxess_fg.dll` 构建的内部偏移创建命令列表。当前 NVIDIA 接入使用 Intel 公开接口和现有图形队列。 [#4487](https://git.larpcity.xyz/larpcity/larp/pulls/4487)
+
+### 已适配回移的上游修复
+
+从共同基线 `0890fd30` 到本次核查的 Forgejo 主线共有 1,032 个提交。下表列出逐项对照本地实现、适配并验证的 Windows NVIDIA 呈现、资源、存储、音频和驱动配置修复。
+
+| 路径 | 1.1.18 回移内容 |
+| --- | --- |
+| 图形提交与呈现 | 同一把锁串行化图形队列提交、信号和呈现，覆盖原生补帧线程和代理交换链。CPU 等 fence 时可释放锁。 [#5673](https://git.larpcity.xyz/larpcity/larp/commit/278c8452a463e16efafe3c4f477d018fb8b560f7) |
+| GPU 等待与资源生命期 | 等待提交时检查设备移除和 Windows 等待失败，健康设备仍可等到完成。在命令列表上保留别名或 UAV 屏障引用的深度副本和宿主纹理。 [#3372](https://git.larpcity.xyz/larpcity/larp/commit/11d75f2af22e78b61aca7d8ce2446dd59c4c10e8) · [#4011](https://git.larpcity.xyz/larpcity/larp/commit/9b517e6d3654e22483677646d44e8948687fa5e0) |
+| 稀疏纹理 | 图形队列等待复制写入后再解除映射。回移顺序回归测试。上游 RTX 5080 有解除映射的硬件对照。后续游戏测试仍记录到创建映射路径的 1047 告警。 [#2378](https://git.larpcity.xyz/larpcity/larp/commit/0cf2a35fb573cf9fec587e3827f52be911403a97) · [#3215](https://git.larpcity.xyz/larpcity/larp/commit/f9fca02bf5d405ba402f23ea88319caf29f418f5) · [RTX 5080 硬件对照](https://git.larpcity.xyz/larpcity/larp/pulls/2378#issuecomment-16312) · [同场景游戏测试](https://git.larpcity.xyz/larpcity/larp/pulls/2378#issuecomment-16313) |
+| 窗口与补帧调度 | 旧窗口销毁后，等相关 GPU 工作完成，再为有效窗口重建交换链。原生 NGX 的 4×–6× 调度在 fence 迟到时保留基础帧的呈现截止，跳过过期插帧。 [#1329](https://git.larpcity.xyz/larpcity/larp/commit/95df3387d7b3ff3c98329baa2d278433270ea07f) · [#2577](https://git.larpcity.xyz/larpcity/larp/commit/717046b8e64a8787c97e2ce4a34bb4fec5988767) |
+| NVIDIA 驱动配置 | 按运行文件的完整路径查询实际生效的应用配置。普通 CLI 输出保留小数 MiB 和精确字节值，启动器的单行整数接口按最近的 MiB 取整。 [#2314](https://git.larpcity.xyz/larpcity/larp/commit/b0943852437b2657ac2f4051328db44b55b1f2d3) · [#4313 发布分支提交](https://git.larpcity.xyz/larpcity/larp/commit/203218d8eb325f2581f1c0ce3fbc311d591f1626) |
+| 管线与诊断 | 较旧的帧不能占用新帧的管线等待预算。`LARP_CARD_TIMES` 识别开关值和 `cmd.exe` 留下的空白，`0 ` 和 `off` 都关闭 GPU 时间戳。 [#4283](https://git.larpcity.xyz/larpcity/larp/commit/c119cc1bd42a5d1290828128a70f0e587580dcd8) · [#5283](https://git.larpcity.xyz/larpcity/larp/commit/35b8afa53ebeedec8d5a4a81c2be7be418b1e81d) |
+| 存档与读盘 | 无法查询磁盘余量时报告零可写容量。补齐保存中断及硬链接回退回归。DirectStorage 没有线程成功启动时创建队列直接返回错误。 [#5065](https://git.larpcity.xyz/larpcity/larp/commit/f2f86d229bd87f8bbf197ce9347e23376d26b4d5) · [#5133](https://git.larpcity.xyz/larpcity/larp/commit/9213ef4322cef0fd8856b936b8d96fd8c8b44fa3) · [#4373](https://git.larpcity.xyz/larpcity/larp/commit/3575cd33c24dfd97eb20f9dd1fe0e69d635ff9c2) |
+| XMA 音频 | 语音切换解码上下文时完整保留重叠采样的精度。恢复前校验块大小和有限值，输入无效时保留当前解码状态。 [#2319](https://git.larpcity.xyz/larpcity/larp/commit/247b813bc79d08c5320fa282bf6eedcf1bcd175c) · [#4912](https://git.larpcity.xyz/larpcity/larp/commit/1cb795d235951560b33a5bc070ec33c4a27b559d) · [#5577](https://git.larpcity.xyz/larpcity/larp/commit/f4980f31c4e555fd8ae8b3f70d1c34ccaecd6a4d) |
+
+### 本机验证
+
+Windows 10 19045、RTX 3060、驱动 610.88 的独立 D3D12 测试启用了 DRED。开关允许撕裂分别测试了 1280×720 初始尺寸和 `ResizeBuffers` 后的 960×540。开启 XeFG 后，四组各有 23/24 次提交报告呈现两帧。关闭 XeFG 时，112/112 次提交报告呈现一帧。测试覆盖 XeLL、实际插帧、交换链尺寸变化和退出。本机缺少可用的游戏数据和 D3D12 Debug Layer，游戏内 HUD、长程帧时间、延迟和 Debug Layer 检查尚缺。 [硬件测试源码](../crates/larp-gpu/src/xefg/hardware_test.rs)
+
+Rust 1.98.1 的 diagnostics 工作区检查和 Release 构建均通过。工作区测试有 623 项通过、30 项标记忽略。另将 4 项需要 Shader Model 6.6 的着色器测试链接到 Microsoft Agility SDK 1.620.2，在同一块 RTX 3060 上完成 GPU 回读，4 项全部通过。普通系统运行时在该卡上报告 SM6.5。本次单独运行的原生 PSO 硬件测试中，冷、热路径均回读了全部 64 个正确值，热路径首次建立即命中磁盘缓存。Windows 原生 PSO 的显卡、驱动和 PIX 作用域回归通过。本批缓存影响为 `NONE`。
+
+窗口回归实际销毁了一个 Win32 窗口，并验证程序会等待、选用下一个游戏窗口。用最终包解出的 `larp.exe nv-profile --heap-mib` 只读查询当前机器的驱动配置，返回单行 `512`，普通输出列出这份 EXE 的完整路径。
+
+图形 SDK 便携包 `LarpLauncher-v1.1.18-NVIDIA-XeFG.exe` 的 SHA-256 为 `2B7A6FDB50749FC620582EDDDEAB589750EE1F5F1B0D2D052323A6B74492C79F`。从成品解包核对了运行时与 Release 构建的摘要、243 个着色器及元数据文件，以及 Intel 和 NVIDIA 运行库的签名。删除 XeLL 后启动器能自动恢复。两个窗口尺寸下均验证了 XeFG 设置的保存、重新打开和切换。
+
+XeSS-SR 的原生 AA 若返回固定的 1920×1080 输入，就无法满足当前 16 像素对齐。该边界已有单测，当前代码会在本次运行回退到可用的超分。 [输入范围检查](../crates/larp-gpu/src/xess.rs)
 
 ## 低内存候选待验证
 
 - 限制 DirectStorage 默认线程数。当前默认自动按可用逻辑处理器启动。在本机 32 GiB 上，`a9a94f5` 的内存限制会把默认线程数从 32 降至 12。可从高级启动设置对照两档。各一轮实测输入解锁为 69.7 和 72.1 秒，进场后镜头和绘制量不同，帧时间仍需同路线对照。 [#1549](https://github.com/larpcity/larp/pull/1549)
-
-## 后续正确性修复
-
-- **解除稀疏映射前等待复制队列**。`0cf2a35` 修复解除映射与仍在执行的复制写入之间的顺序，回移时带上 `f9fca02` 的回归测试。RTX 5080 上有解除映射的硬件对照。后续游戏测试仍记录到创建映射路径的 1047 告警，设备移除问题仍需单独验证。 [#2378 硬件对照](https://github.com/larpcity/larp/pull/2378#issuecomment-7480854499) · [后续游戏测试](https://github.com/larpcity/larp/pull/2378#issuecomment-7489888586) · [#3215](https://github.com/larpcity/larp/pull/3215)
 
 ## 需要游戏内对照的性能候选
 
@@ -214,9 +250,9 @@ Windows 10 19045、RTX 3060、驱动 610.88 的独立验证中，Intel SDK 成�
 
 - **提前发送复制 Fence**。基于 v1.1.12 的 RTX 5090 对照中，接近帧率上限时 p99 从 **24.95 ms 增至 27.41 ms**。这个负结果与当前底包直接相关。 [#1161 对照记录](https://github.com/larpcity/larp/pull/1161#issuecomment-7464851388)
 - **描述符增量清理和缩短提交锁范围**。`e33e369` 的提交部分依赖更新的资源回收与提交结构。已有合成测试，缺少这项独立改动的游戏内对照。 [#3986](https://github.com/larpcity/larp/pull/3986)
-- **按程序路径查询 NVIDIA 配置、避免重复编译冷缓存着色器**。分别需要适配启动器的查询接口和 PSO 工作者队列。 [#4313](https://github.com/larpcity/larp/pull/4313) · [#4434](https://github.com/larpcity/larp/pull/4434)
+- **避免重复编译冷缓存着色器**。需要适配 PSO 工作者队列。 [#4434](https://git.larpcity.xyz/larpcity/larp/pulls/4434)
 - **按 DXGI 有效预算调整分层驻留优先级**。#4211 草案已经关闭，未合入上游。当前测试包独立提供共享渲染堆的驻留开关。 [#4211](https://github.com/larpcity/larp/pull/4211) · [#1450](https://github.com/larpcity/larp/pull/1450)
-- **方块阴影和黑色物体闪烁**。两项修复都涉及着色器翻译，适合在独立分支按相同场景和驱动做画面对照，再按仓库规则标注缓存影响。 [#432](https://github.com/larpcity/larp/pull/432) · [#2811](https://github.com/larpcity/larp/pull/2811)
+- **方块阴影和黑色物体闪烁**。已核对本地翻译器，两项上游修复都缺少等价实现。#4426 已入主线，修正日照阴影 mip 的采样位置，上游 RTX 5080 报告开启软阴影时的 16×16 暗块消失。#2811 已入 NVIDIA 发布分支，修复网格着色器管线读取陈旧用户数据造成的物体变黑或闪烁，并将显卡厂商纳入缓存标识。两项列入 `Cache: FULL` 后续批次，需在相同场景和驱动下分别验证画面及缓存。 [#4426](https://git.larpcity.xyz/larpcity/larp/pulls/4426) · [RTX 5080 反馈](https://git.larpcity.xyz/larpcity/larp/pulls/4426#issuecomment-42704) · [#2811](https://git.larpcity.xyz/larpcity/larp/pulls/2811)
 
 ## 低显存验证记录
 

@@ -68,7 +68,7 @@ pub(super) const STARTS: &[Start] = &[
     Start {
         key: "fg_backend",
         store: Store::Menu,
-        values: &[("ngx", "look.fg_backend.larp"), ("streamline", "Streamline")],
+        values: &[("ngx", "look.fg_backend.larp"), ("streamline", "Streamline"), ("xefg", "Intel XeFG")],
         first: Some("LARP_FG_BACKEND"),
     },
     Start { key: "perf_overlay", store: Store::Menu, values: OFF_ON, first: Some("LARP_PERF_OVERLAY") },
@@ -186,6 +186,9 @@ pub(super) fn current(s: &State, i: usize) -> usize {
     }
     let o = &STARTS[i];
     if o.key == "fg_backend" && fixed(i) {
+        if larp_gpu::xefg::requested() {
+            return 2;
+        }
         return usize::from(larp_gpu::slfg::backend_streamline());
     }
     let kept = match o.store {
@@ -326,7 +329,12 @@ pub(super) fn toggle_performance_preset(s: &mut State) {
 /// variables `larp run` set from the menu's file are left out, so the new
 /// run reads that file again. False if the new run could not be started.
 pub(super) fn restart() -> bool {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static RESTARTING: AtomicBool = AtomicBool::new(false);
     let Ok(exe) = std::env::current_exe() else { return false };
+    if RESTARTING.swap(true, Ordering::AcqRel) {
+        return true;
+    }
     let mut cmd = std::process::Command::new(exe);
     cmd.args(std::env::args_os().skip(1));
     for var in SET_BY_MENU.lock().unwrap_or_else(|e| e.into_inner()).iter() {
@@ -335,9 +343,19 @@ pub(super) fn restart() -> bool {
     match cmd.spawn() {
         Ok(_) => {
             println!("settings       menu: restarting");
-            std::process::exit(0);
+            if !larp_gpu::xefg::requested() {
+                std::process::exit(0);
+            }
+            // Return from the input callback and release the settings lock
+            // while the final DXGI present and its queue fence complete.
+            std::thread::spawn(|| {
+                larp_gpu::xefg::finish();
+                std::process::exit(0);
+            });
+            true
         }
         Err(e) => {
+            RESTARTING.store(false, Ordering::Release);
             println!("settings       menu: restart not started ({e})");
             false
         }

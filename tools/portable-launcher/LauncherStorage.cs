@@ -204,6 +204,7 @@ internal static class StandaloneRuntime
     private static readonly string[] XeSSFiles = {
         "bin/xess/libxess.dll", "licenses/xess/LICENSE.txt", "licenses/xess/third-party-programs.txt"
     };
+    private static readonly string[] XeFGFiles = { "bin/xess/libxess_fg.dll", "bin/xess/libxell.dll" };
     private static readonly string[] StreamlineFiles = {
         "bin/streamline/sl.interposer.dll", "bin/streamline/sl.common.dll",
         "bin/streamline/sl.dlss_g.dll", "bin/streamline/sl.reflex.dll",
@@ -230,6 +231,11 @@ internal static class StandaloneRuntime
     internal static readonly bool HasBundledXeSS = true;
 #else
     internal static readonly bool HasBundledXeSS = false;
+#endif
+#if BUNDLED_XEFG
+    internal static readonly bool HasBundledXeFG = true;
+#else
+    internal static readonly bool HasBundledXeFG = false;
 #endif
 
     internal static string Prepare(string root)
@@ -384,6 +390,8 @@ internal static class StandaloneRuntime
         foreach (string relative in RequiredFiles) yield return relative;
         if (HasBundledXeSS)
             foreach (string relative in XeSSFiles) yield return relative;
+        if (HasBundledXeFG)
+            foreach (string relative in XeFGFiles) yield return relative;
         if (HasBundledStreamline)
             foreach (string relative in StreamlineFiles) yield return relative;
         if (trainer)
@@ -399,7 +407,8 @@ internal static class StandaloneRuntime
     private static bool EmptyOptionalFile(string relative, string path)
     {
         return (relative == TrainerBridge || relative == TrainerPlugin || relative == RadioPlugin
-            || relative == RadioLibrary || Array.IndexOf(StreamlineFiles, relative) >= 0 || Array.IndexOf(XeSSFiles, relative) >= 0)
+            || relative == RadioLibrary || Array.IndexOf(StreamlineFiles, relative) >= 0
+            || Array.IndexOf(XeSSFiles, relative) >= 0 || Array.IndexOf(XeFGFiles, relative) >= 0)
             && new FileInfo(path).Length == 0;
     }
 

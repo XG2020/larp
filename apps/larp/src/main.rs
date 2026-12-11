@@ -150,7 +150,7 @@ enum Command {
         /// Remove the "Larp (shader heap)" profile (requires Administrator).
         #[arg(long)]
         remove: bool,
-        /// Extra executable names to include alongside `larp.exe`.
+        /// Extra executables to inspect by name or full path. --mb installs by basename.
         #[arg(long = "exe", value_name = "EXE")]
         exes: Vec<String>,
         /// Print only the shader heap size for the portable launcher.
@@ -238,9 +238,20 @@ fn main() -> Result<()> {
             // environment and the command line leave them.
             let (stream_budget, card_budget) = run::menu_choices(&exe, stream_budget, card_budget);
             if execute {
-                // Before anything that can pull a mod in (see `host_name::apply`).
+                // Read the real path before the alias. The NvAPI load must wait
+                // until the alias is active since it can pull in a mod proxy.
+                #[cfg(windows)]
+                let own = nvprofile::own_path();
                 let host = host_name::apply();
-                advisor::check();
+                #[cfg(windows)]
+                let heap = {
+                    let reading = nvprofile::startup_heap(own);
+                    larp_hle::settings::shader_heap_is(reading.map(|(mb, _)| mb));
+                    reading.and_then(|(mb, basename_can_set)| basename_can_set.then_some(mb))
+                };
+                #[cfg(not(windows))]
+                let heap = None;
+                advisor::check(heap);
                 mods::load_all(host);
             }
             run::run(
@@ -263,16 +274,16 @@ fn main() -> Result<()> {
         }
         #[cfg(windows)]
         Command::NvProfile { mb, remove, exes, heap_mib: false } => {
-            let own = std::env::current_exe()
-                .ok()
-                .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()));
-            let names = nvprofile::exe_names(own.as_deref(), &exes);
             if remove {
                 nvprofile::remove()
             } else if let Some(mb) = mb {
+                let own = std::env::current_exe()
+                    .ok()
+                    .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()));
+                let names = nvprofile::exe_names(own.as_deref(), &exes);
                 nvprofile::install(mb, &names)
             } else {
-                nvprofile::status(&names)
+                nvprofile::status(&exes)
             }
         }
     }

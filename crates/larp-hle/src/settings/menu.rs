@@ -480,7 +480,7 @@ fn act_on(s: &mut State, act: u32) {
         return;
     }
     if let Some(e) = s.menu.edit.filter(|_| o != STYLE_ROW) {
-        let n = s.opts[o].def.choices.len() + 1;
+        let n = s.opts[o].menu_choices().len() + 1;
         if act & (UP | LEFT) != 0 {
             s.menu.edit = Some((e + n - 1) % n);
         } else if act & (DOWN | RIGHT) != 0 {
@@ -502,11 +502,11 @@ fn act_on(s: &mut State, act: u32) {
     } else if act & (RIGHT | NEXT_PAGE) != 0 {
         s.menu.page = (page + 1) % PAGE_COUNT;
     } else if act & CONFIRM != 0 && o != STYLE_ROW {
-        match s.opts[o].def.env.filter(|_| s.opts[o].env.is_some()) {
-            Some(var) => {
+        match s.opts[o].forced_value() {
+            Some((var, _)) => {
                 s.menu.note = Some(larp_core::i18n::format("menu.note.fixed_by_env", &[&var]));
             }
-            None => s.menu.edit = Some(index(s.opts[o].wanted)),
+            None => s.menu.edit = Some(index(s.opts[o].menu_pick())),
         }
     } else if act & BACK != 0 {
         close(s);
@@ -698,7 +698,7 @@ fn act_on_controls(s: &mut State, act: u32) {
 /// once, and given to the title at once or at the next start.
 pub(super) fn change(s: &mut State, o: usize, to: Pick) {
     let opt = &mut s.opts[o];
-    if opt.wanted == to {
+    if opt.forced_value().is_some() || opt.wanted == to {
         return;
     }
     let (was, def) = (opt.text(opt.wanted), opt.def);
@@ -831,6 +831,11 @@ pub(super) fn setting_label(def: &larp_game::settings::Setting) -> &str {
 }
 
 pub(super) fn setting_about(def: &larp_game::settings::Setting) -> &str {
+    if matches!(def.target, Target::FrameGeneration | Target::FrameGenerator | Target::Reflex)
+        && larp_gpu::xefg::requested()
+    {
+        return t("setting.xefg.about");
+    }
     let key = format!("setting.{}.about", def.key);
     larp_core::i18n::lookup(&key).unwrap_or(def.about)
 }
@@ -1148,9 +1153,9 @@ fn show_classic(s: &State) {
         let opt = &s.opts[o];
         let label_tone = if selected { Tone::Heading } else { Tone::Text };
         let mut spans = vec![span(LABEL_AT, setting_label(opt.def), label_tone)];
-        match (&opt.env, s.menu.edit.filter(|_| selected)) {
-            (Some((text, _)), _) => {
-                spans.push(span(VALUE_AT, text.clone(), Tone::Fixed));
+        match (opt.forced_value(), s.menu.edit.filter(|_| selected)) {
+            (Some((_, text)), _) => {
+                spans.push(span(VALUE_AT, text, Tone::Fixed));
                 spans.push(span(
                     WHEN_AT,
                     larp_core::i18n::text("menu.when.env"),
@@ -1167,7 +1172,7 @@ fn show_classic(s: &State) {
                 spans.push(span(WHEN_AT, w, t));
             }
             (None, None) => {
-                spans.push(span(VALUE_AT, opt.display_text(opt.wanted), Tone::Value));
+                spans.push(span(VALUE_AT, opt.display_text(opt.menu_pick()), Tone::Value));
                 let (w, t) = when_text(opt.when(s.live));
                 spans.push(span(WHEN_AT, w, t));
             }
@@ -1198,11 +1203,11 @@ fn show_classic(s: &State) {
         rows.push(row(Band::Plain, vec![span(1, line, Tone::Text)]));
     }
     let (effect, effect_tone, state_line) = match selected {
-        Some(o) => match (&o.env, o.def.env) {
-            (Some((text, _)), Some(var)) => (
-                larp_core::i18n::format("menu.effect.env", &[&var, text]),
+        Some(o) => match o.forced_value() {
+            Some((var, text)) => (
+                larp_core::i18n::format("menu.effect.env", &[&var, &text]),
                 Tone::Fixed,
-                String::new(),
+                o.xefg_value().map_or_else(String::new, |_| super::ours_status(o.def.target)),
             ),
             _ => {
                 let when = o.when(s.live);
@@ -1281,11 +1286,31 @@ mod tests {
             assert!(super::super::extra::fixed(index));
             let shown = super::super::extra::current(&state, index);
             assert_eq!(super::super::extra::STARTS[index].values[shown].0, expected);
+            let intel = expected == "xefg";
+            for (target, label, override_text) in [
+                (Target::FrameGenerator, "Intel XeFG", "fsr"),
+                (Target::Reflex, "Intel XeLL", "off"),
+                (Target::FrameGeneration, "2x", "6x"),
+            ] {
+                let def = larp_game::settings::SETTINGS.iter().find(|s| s.target == target).unwrap();
+                let opt = super::super::Opt {
+                    def, wanted: Some(def.choices.len() - 1), running: None, queued: None, title: None,
+                    env: Some((override_text.to_owned(), def.choices.last().unwrap().value)),
+                };
+                let source = if intel && target != Target::FrameGeneration { "LARP_FG_BACKEND" } else { def.env.unwrap() };
+                assert_eq!(opt.forced_value(), Some((source, if intel { label } else { override_text })));
+                if target == Target::FrameGeneration {
+                    let last = if intel { "2x" } else { "6x" };
+                    assert_eq!(opt.menu_choices().last().unwrap().text, last);
+                    assert_eq!(opt.def.choices[opt.menu_pick().unwrap()].text, last);
+                    assert_eq!(opt.wanted, Some(5));
+                }
+            }
             return;
         }
 
-        // Streamline caches the backend for the run. Give each setting its own process.
-        for (value, expected) in [(" SL ", "streamline"), ("ngx", "ngx")] {
+        // The backend is a startup setting. Give each choice its own process.
+        for (value, expected) in [(" SL ", "streamline"), ("ngx", "ngx"), (" XeFG ", "xefg")] {
             let output = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", "settings::menu::tests::a_fixed_frame_generation_backend_shows_the_runtime_choice"])
                 .env("LARP_FG_BACKEND", value)

@@ -69,6 +69,9 @@ pub(crate) struct Host {
     pub(crate) device: ID3D12Device,
     /// The host queues, by `crate::queues::GRAPHICS` and `COMPUTE`.
     queues: [ID3D12CommandQueue; 2],
+    /// Serializes graphics submissions and DXGI Present across the title and
+    /// frame-generation threads. Hold only while calling the driver.
+    graphics_queue_lock: Mutex<()>,
     /// Each queue's fence, signalled behind what goes to it.
     fences: [ID3D12Fence; 2],
     /// The last value signalled on each queue's fence, behind the
@@ -1802,7 +1805,7 @@ pub(crate) fn frame_thread() {
 pub(crate) fn fail(what: std::fmt::Arguments) -> ! {
     let mut text = what.to_string();
     let mut removed = false;
-    if let Some(host) = host() {
+    if let Some(host) = host_if_initialized() {
         // SAFETY: a plain query.
         if let Err(e) = unsafe { host.device.GetDeviceRemovedReason() } {
             removed = true;
@@ -1884,10 +1887,15 @@ fn vkd3d_reports_faults() -> Option<String> {
         .then_some(config)
 }
 
+static HOST: OnceLock<Option<Host>> = OnceLock::new();
+
+fn host_if_initialized() -> Option<&'static Host> {
+    HOST.get().and_then(Option::as_ref)
+}
+
 /// The host GPU, created on first use; `None` without one (a run then
 /// behaves as before: nothing executes).
 pub(crate) fn host() -> Option<&'static Host> {
-    static HOST: OnceLock<Option<Host>> = OnceLock::new();
     HOST.get_or_init(|| match create() {
         Ok(host) => Some(host),
         Err(e) => {
@@ -2080,9 +2088,10 @@ fn create() -> windows::core::Result<Host> {
             set_windows_identity(adapter.as_ref().and_then(|adapter| windows_pipeline_identity(adapter, pix)));
         }
         tracing::info!("host device: D3D12 device made");
-        Ok(Host {
+        let host = Host {
             device,
             queues: [queue, compute],
+            graphics_queue_lock: Mutex::new(()),
             fences: [fence, compute_fence],
             submitted: Mutex::new([0; 2]),
             signalled: [const { std::sync::atomic::AtomicU64::new(0) }; 2],
@@ -2102,7 +2111,11 @@ fn create() -> windows::core::Result<Host> {
             messages,
             presenter: Mutex::new(None),
             adapter,
-        })
+        };
+        if crate::xefg::requested() && (!native || !host.is_discrete_nvidia()) {
+            crate::xefg::note_unavailable("this backend requires a native Windows NVIDIA adapter".into());
+        }
+        Ok(host)
     }
 }
 
@@ -5803,6 +5816,24 @@ pub(crate) fn late_signal(fence: crate::object::This, value: u64) -> bool {
     true
 }
 
+#[test]
+fn sparse_tile_mappings_wait_only_before_unmaps() {
+    let operations = |unmaps| {
+        let calls = std::cell::RefCell::new(Vec::new());
+        let record = |name| calls.borrow_mut().push(name);
+        Host::send_tile_mappings(
+            unmaps,
+            || record("wait for copies"),
+            || record("order graphics after compute"),
+            || record("mark graphics send"),
+            || record("update tile mappings"),
+        );
+        calls.into_inner()
+    };
+    assert_eq!(operations(true), ["wait for copies", "order graphics after compute", "update tile mappings"]);
+    assert_eq!(operations(false), ["mark graphics send", "update tile mappings"]);
+}
+
 #[cfg(test)]
 mod late_signal_tests {
     use super::{Late, Line, settle_late_signal};
@@ -7014,7 +7045,8 @@ impl Host {
                 crate::cardzones::layer_close(&list);
                 crate::submitzones::host(|| -> windows::core::Result<()> {
                     list.Close()?;
-                    self.queues[crate::queues::GRAPHICS].ExecuteCommandLists(&[Some(list.cast()?)]);
+                    let command = list.cast()?;
+                    self.with_queue(crate::queues::GRAPHICS, |queue| queue.ExecuteCommandLists(&[Some(command)]));
                     Ok(())
                 })?;
                 Ok(())
@@ -7092,7 +7124,8 @@ impl Host {
                 crate::cardzones::layer_close(&list);
                 crate::submitzones::host(|| -> windows::core::Result<()> {
                     list.Close()?;
-                    self.queues[crate::queues::GRAPHICS].ExecuteCommandLists(&[Some(list.cast()?)]);
+                    let command = list.cast()?;
+                    self.with_queue(crate::queues::GRAPHICS, |queue| queue.ExecuteCommandLists(&[Some(command)]));
                     Ok(())
                 })?;
                 Ok(())
@@ -7341,7 +7374,7 @@ impl Host {
         }
         // SAFETY: our queue and the copy queue's fence, at a value whose
         // signal is on the copy queue.
-        if let Err(e) = unsafe { self.queues[queue].Wait(&self.copy_fence, value) } {
+        if let Err(e) = self.with_queue(queue, |queue| unsafe { queue.Wait(&self.copy_fence, value) }) {
             fail(format_args!("a host queue could not be told to wait for the copy queue ({e})"));
         }
         COPY_WAITS[1].fetch_add(1, Ordering::Relaxed);
@@ -7497,7 +7530,8 @@ impl Host {
                     crate::cardzones::layer_close(&list);
                     crate::submitzones::host(|| -> windows::core::Result<()> {
                         list.Close()?;
-                        self.queues[crate::queues::GRAPHICS].ExecuteCommandLists(&[Some(list.cast()?)]);
+                        let command = list.cast()?;
+                        self.with_queue(crate::queues::GRAPHICS, |queue| queue.ExecuteCommandLists(&[Some(command)]));
                         Ok(())
                     })?;
                     Ok(())
@@ -7644,7 +7678,8 @@ impl Host {
                 crate::cardzones::layer_close(&list);
                 crate::submitzones::host(|| -> windows::core::Result<()> {
                     list.Close()?;
-                    self.queues[crate::queues::GRAPHICS].ExecuteCommandLists(&[Some(list.cast()?)]);
+                    let command = list.cast()?;
+                    self.with_queue(crate::queues::GRAPHICS, |queue| queue.ExecuteCommandLists(&[Some(command)]));
                     Ok(())
                 })?;
                 Ok(())
@@ -7737,7 +7772,8 @@ impl Host {
                 crate::cardzones::layer_close(&list);
                 crate::submitzones::host(|| -> windows::core::Result<()> {
                     list.Close()?;
-                    self.queues[crate::queues::GRAPHICS].ExecuteCommandLists(&[Some(list.cast()?)]);
+                    let command = list.cast()?;
+                    self.with_queue(crate::queues::GRAPHICS, |queue| queue.ExecuteCommandLists(&[Some(command)]));
                     Ok(())
                 })?;
                 Ok(())
@@ -7767,7 +7803,7 @@ impl Host {
         let mut state = clock.state.lock().unwrap_or_else(|e| e.into_inner());
         state.sent[queue] += 1;
         // SAFETY: our queue and the clock's fence.
-        let _ = unsafe { self.queues[queue].Signal(&clock.fences[queue], state.sent[queue]) };
+        let _ = self.with_queue(queue, |host_queue| unsafe { host_queue.Signal(&clock.fences[queue], state.sent[queue]) });
         if state.idle[queue].take().is_some() {
             if let Some((since, worked_then)) = state.none.take() {
                 CARD_CLOCK_US[0].fetch_add(since.elapsed().as_micros() as u64, Ordering::Relaxed);
@@ -8139,7 +8175,8 @@ impl Host {
                     crate::cardzones::layer_close(list);
                     crate::submitzones::host(|| -> windows::core::Result<()> {
                         list.Close()?;
-                        self.queues[crate::queues::GRAPHICS].ExecuteCommandLists(&[Some(list.cast()?)]);
+                        let command = list.cast()?;
+                        self.with_queue(crate::queues::GRAPHICS, |queue| queue.ExecuteCommandLists(&[Some(command)]));
                         Ok(())
                     })?;
                     Ok(())
@@ -8177,7 +8214,8 @@ impl Host {
                     crate::cardzones::layer_close(list);
                     crate::submitzones::host(|| -> windows::core::Result<()> {
                         list.Close()?;
-                        self.queues[crate::queues::GRAPHICS].ExecuteCommandLists(&[Some(list.cast()?)]);
+                        let command = list.cast()?;
+                        self.with_queue(crate::queues::GRAPHICS, |queue| queue.ExecuteCommandLists(&[Some(command)]));
                         Ok(())
                     })?;
                     Ok(())
@@ -8427,9 +8465,11 @@ impl Host {
                     list.CopyTextureRegion(&to, 0, 0, 0, &from, None);
                 }
                 list.Close()?;
-                let graphics = &self.queues[crate::queues::GRAPHICS];
-                graphics.ExecuteCommandLists(&[Some(list.cast::<ID3D12CommandList>()?)]);
-                graphics.Signal(fence, sent)?;
+                let command = list.cast()?;
+                self.with_queue(crate::queues::GRAPHICS, |queue| {
+                    queue.ExecuteCommandLists(&[Some(command)]);
+                    queue.Signal(fence, sent)
+                })?;
                 self.card_sent(crate::queues::GRAPHICS);
                 fence.SetEventOnCompletion(sent, event)?;
                 let _waiting = larp_tracy::zone!("wait: the card (a level read back)");
@@ -8571,14 +8611,15 @@ impl Host {
                 // go behind it ([`Host::behind_fetch`]), so it never reads
                 // a piece a later flight is writing.
                 let order = QUEUE_ORDER.lock().unwrap_or_else(|e| e.into_inner());
-                let graphics = &self.queues[crate::queues::GRAPHICS];
                 self.order(
                     crate::queues::GRAPHICS,
                     self.signalled[crate::queues::COMPUTE].load(Ordering::Acquire),
                     crate::queues::WHY_SEND,
                 );
-                graphics.ExecuteCommandLists(&lists);
-                graphics.Signal(&fence, sent)?;
+                self.with_queue(crate::queues::GRAPHICS, |queue| {
+                    queue.ExecuteCommandLists(&lists);
+                    queue.Signal(&fence, sent)
+                })?;
                 {
                     let mut mark = RELAY_FETCH.lock().unwrap_or_else(|e| e.into_inner());
                     let told = mark.as_ref().map_or(0, |m| m.told);
@@ -9015,7 +9056,8 @@ impl Host {
                         list.CopyBufferRegion(fetched, at, &plan.ranges[i].shadow.buffer, lo as u64, (hi - lo) as u64);
                     }
                     list.Close()?;
-                    self.queues[crate::queues::GRAPHICS].ExecuteCommandLists(&[Some(list.cast()?)]);
+                    let command = list.cast()?;
+                    self.with_queue(crate::queues::GRAPHICS, |queue| queue.ExecuteCommandLists(&[Some(command)]));
                     self.card_sent(crate::queues::GRAPHICS);
                     let value = self.signal(submitted, crate::queues::GRAPHICS)?;
                     self.fences[crate::queues::GRAPHICS].SetEventOnCompletion(value, self.event)?;
@@ -9080,7 +9122,8 @@ impl Host {
         }
         // SAFETY: our queue and the other queue's fence, at a value whose
         // signal is on that queue.
-        if let Err(e) = unsafe { self.queues[queue].Wait(&self.fences[crate::queues::other(queue)], value) } {
+        let fence = &self.fences[crate::queues::other(queue)];
+        if let Err(e) = self.with_queue(queue, |queue| unsafe { queue.Wait(fence, value) }) {
             fail(format_args!("a host queue could not be told to wait for the other ({e})"));
         }
         waited[queue] = value;
@@ -9115,7 +9158,7 @@ impl Host {
         submitted[queue] += 1;
         let value = submitted[queue];
         // SAFETY: our queue and its fence.
-        unsafe { self.queues[queue].Signal(&self.fences[queue], value) }?;
+        self.with_queue(queue, |host_queue| unsafe { host_queue.Signal(&self.fences[queue], value) })?;
         self.signalled[queue].store(value, Ordering::Release);
         Ok(value)
     }
@@ -9135,7 +9178,7 @@ impl Host {
         if !lists.is_empty() {
             crate::cardzones::sending(self, queue);
             // SAFETY: closed lists and our queue.
-            unsafe { self.queues[queue].ExecuteCommandLists(lists) };
+            self.with_queue(queue, |queue| unsafe { queue.ExecuteCommandLists(lists) });
         }
         #[cfg(feature = "diagnostics")]
         {
@@ -9170,7 +9213,7 @@ impl Host {
         for &end in ends {
             crate::cardzones::sending(self, queue);
             // SAFETY: closed lists and our queue.
-            unsafe { self.queues[queue].ExecuteCommandLists(&lists[start..end]) };
+            self.with_queue(queue, |queue| unsafe { queue.ExecuteCommandLists(&lists[start..end]) });
             marks.push(self.signal(submitted, queue)?);
             crate::queues::marked(queue);
             start = end;
@@ -9248,18 +9291,36 @@ impl Host {
     /// Tile mappings of reserved buffers (`crate::sparse`) go to the
     /// graphics queue ahead of the submission's lists: `send` puts them on
     /// the queue it is given. With `unmaps` (mappings taken out) the queue
-    /// goes behind every compute flight in the air first
-    /// ([`Host::graphics_send`]): a list that holds nothing of the tiles
-    /// may still run there. New mappings need no wait: nothing sent before
-    /// them reaches their tiles. Either way the send is marked, so that every
-    /// compute submission from here on goes behind it ([`Host::sends_signal`]).
+    /// goes behind every copy-queue write sent so far and every compute
+    /// flight ([`Host::behind_copies`], [`Host::graphics_send`]): a list
+    /// that holds nothing of the tiles may still read or write them there.
+    /// New mappings need no wait: nothing sent before them reaches their
+    /// tiles. Either way the send is marked, so that every compute submission
+    /// from here on goes behind it ([`Host::sends_signal`]).
     pub(crate) fn tiles_send(&self, unmaps: bool, send: impl FnOnce(&ID3D12CommandQueue)) {
+        Self::send_tile_mappings(
+            unmaps,
+            || self.behind_copies(crate::queues::GRAPHICS),
+            || self.graphics_send(crate::queues::SEND_TILES, |_| false),
+            || self.sends_made.store(true, Ordering::Relaxed),
+            || crate::submitzones::host(|| self.with_queue(crate::queues::GRAPHICS, send)),
+        );
+    }
+
+    fn send_tile_mappings(
+        unmaps: bool,
+        wait_for_copies: impl FnOnce(),
+        order_graphics_send: impl FnOnce(),
+        mark_graphics_send: impl FnOnce(),
+        send: impl FnOnce(),
+    ) {
         if unmaps {
-            self.graphics_send(crate::queues::SEND_TILES, |_| false);
+            wait_for_copies();
+            order_graphics_send();
         } else {
-            self.sends_made.store(true, Ordering::Relaxed);
+            mark_graphics_send();
         }
-        crate::submitzones::host(|| send(&self.queues[crate::queues::GRAPHICS]));
+        send();
     }
 
     /// A send mapped chunks of the pieces' buffers on the graphics queue
@@ -9270,7 +9331,7 @@ impl Host {
     pub(crate) fn geometry_tiles_sent(&self) {
         let value = self.tiles_sent.load(Ordering::Relaxed) + 1;
         // SAFETY: our queue and a fence of ours.
-        if let Err(e) = unsafe { self.queues[crate::queues::GRAPHICS].Signal(&self.tiles_fence, value) } {
+        if let Err(e) = self.with_queue(crate::queues::GRAPHICS, |queue| unsafe { queue.Signal(&self.tiles_fence, value) }) {
             fail(format_args!("the tile mappings' fence could not be signalled on the graphics queue ({e})"));
         }
         self.tiles_sent.store(value, Ordering::Relaxed);
@@ -9496,6 +9557,36 @@ impl Host {
         drop(submitted);
     }
 
+    /// Keep the lock a leaf: the caller prepares commands and waits for
+    /// fences outside it. Compute and copy operations remain independent.
+    #[inline]
+    fn with_queue<R>(&self, queue: usize, f: impl FnOnce(&ID3D12CommandQueue) -> R) -> R {
+        with_graphics_lock_for(&self.graphics_queue_lock, queue, || f(&self.queues[queue]))
+    }
+
+    pub(crate) fn present_swap_chain(&self, swap_chain: &IDXGISwapChain3) -> windows::core::HRESULT {
+        with_graphics_lock_for(&self.graphics_queue_lock, crate::queues::GRAPHICS, || {
+            // SAFETY: the swap chain was made for this host's graphics queue.
+            unsafe { swap_chain.Present(0, present_flags()) }
+        })
+    }
+
+    /// Fence the DIRECT queue before replacing a presenter. For XeFG, first
+    /// stop interpolation on the same queue used by its resource tags.
+    /// The proxy owns synchronization for its internal queues during resize
+    /// and destruction. Intel requires our submitted tag lists to finish first.
+    fn wait_for_presenter(&self, presenter: &mut Presenter) -> Result<(), String> {
+        if let Some(xefg) = &mut presenter.xefg {
+            self.with_queue(crate::queues::GRAPHICS, |_| xefg.pause())?;
+        }
+        // SAFETY: the new fence and the queue use the same D3D12 device.
+        let fence: ID3D12Fence = unsafe { self.device.CreateFence(0, D3D12_FENCE_FLAG_NONE) }.map_err(|e| e.to_string())?;
+        self.with_queue(crate::queues::GRAPHICS, |queue| unsafe { queue.Signal(&fence, 1) }).map_err(|e| e.to_string())?;
+        crate::xefg::wait_fence(&fence)?;
+        settle_now(WHY_SYNC);
+        Ok(())
+    }
+
     /// Runs `list`, a closed list of frame generation's
     /// (`crate::dlssfg`), on the graphics queue, behind everything sent to
     /// it so far, and signals `fence` with `value` behind it. The list
@@ -9503,11 +9594,12 @@ impl Host {
     /// own, and writes those and the swap chain's buffer: nothing a flight
     /// lands, so it is no flight and nothing settles for it.
     pub(crate) fn run_own(&self, list: &ID3D12GraphicsCommandList, fence: &ID3D12Fence, value: u64) -> windows::core::Result<()> {
+        let command = list.cast()?;
         // SAFETY: a closed list, our queue and the caller's fence.
-        unsafe {
-            self.queues[crate::queues::GRAPHICS].ExecuteCommandLists(&[Some(list.cast()?)]);
-            self.queues[crate::queues::GRAPHICS].Signal(fence, value)?;
-        }
+        self.with_queue(crate::queues::GRAPHICS, |queue| unsafe {
+            queue.ExecuteCommandLists(&[Some(command)]);
+            queue.Signal(fence, value)
+        })?;
         self.card_sent(crate::queues::GRAPHICS);
         Ok(())
     }
@@ -10092,34 +10184,33 @@ impl Host {
                 match waited {
                     Ok(()) => {
                         working(false);
-                        #[cfg(feature = "diagnostics")]
                         let _waiting = crate::submitzones::within(crate::submitzones::Kind::Landings);
-                        // A submission the card has not finished in 5 s is
-                        // named with what it holds, then waited for as
-                        // before: a title that waits on it gives up
-                        // (the title's watchdog after about 30 s)
-                        // and nothing said which lists were on the card.
-                        #[cfg(feature = "diagnostics")]
-                        if WaitForSingleObject(self.event, 5000) == windows::Win32::Foundation::WAIT_TIMEOUT {
-                            let held = if timing() { &runs[i..=i] } else { &runs[..] };
-                            tracing::warn!(lists = held.len(), submission = this_submission, "host submission: not finished after 5 s; its lists follow");
-                            for (n, run) in held.iter().enumerate() {
-                                let pipelines = run.pipelines.lock().unwrap_or_else(|e| e.into_inner()).clone();
-                                let notes = run.notes.lock().unwrap_or_else(|e| e.into_inner());
-                                tracing::warn!("  unfinished list {n}: {} commands, pipelines {pipelines:?}", notes.len());
-                                // (all of them: the one the card stopped in may be the
-                                // list's first, as vkd3d-proton's breadcrumbs showed)
-                                for note in notes.iter().take(400) {
-                                    tracing::warn!("  unfinished list {n} command: {}", note.0.chars().take(6000).collect::<String>());
+                        match WaitSlice::from_win32(WaitForSingleObject(self.event, 5000)) {
+                            WaitSlice::Signaled => {}
+                            WaitSlice::TimedOut => {
+                                #[cfg(feature = "diagnostics")]
+                                {
+                                    let held = if timing() { &runs[i..=i] } else { &runs[..] };
+                                    tracing::warn!(lists = held.len(), submission = this_submission, "host submission: not finished after 5 s; its lists follow");
+                                    for (n, run) in held.iter().enumerate() {
+                                        let pipelines = run.pipelines.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                                        let notes = run.notes.lock().unwrap_or_else(|e| e.into_inner());
+                                        tracing::warn!("  unfinished list {n}: {} commands, pipelines {pipelines:?}", notes.len());
+                                        // (all of them: the one the card stopped in may be the
+                                        // list's first, as vkd3d-proton's breadcrumbs showed)
+                                        for note in notes.iter().take(400) {
+                                            tracing::warn!("  unfinished list {n} command: {}", note.0.chars().take(6000).collect::<String>());
+                                        }
+                                    }
                                 }
+                                #[cfg(not(feature = "diagnostics"))]
+                                tracing::warn!(submission = this_submission, "host submission: not finished after 5 s");
+                                wait_long(self.event, "a host submission");
+                                tracing::warn!(ms = started.elapsed().as_millis(), submission = this_submission, "host submission: finished after all");
                             }
-                            wait_long(self.event, "a host submission");
-                            tracing::warn!(ms = started.elapsed().as_millis(), submission = this_submission, "host submission: finished after all");
-                        }
-                        #[cfg(not(feature = "diagnostics"))]
-                        {
-                            let _waiting = crate::submitzones::within(crate::submitzones::Kind::Landings);
-                            WaitForSingleObject(self.event, INFINITE);
+                            WaitSlice::Failed(code) => fail(format_args!(
+                                "WaitForSingleObject failed (status {code:#x}) while waiting for host submission {this_submission}"
+                            )),
                         }
                         stood(started);
                         working(true);
@@ -12640,52 +12731,209 @@ fn unfinished_flights() {
     say_flights(&flights, "unfinished", 1, false);
 }
 
-/// Diagnostics: the rest of a wait for the card that already took long, in
-/// 1 s slices; a removed host device ends the run here. With vkd3d-proton's
-/// fault report or breadcrumbs on (`VKD3D_CONFIG=fault`, `breadcrumbs`) a
-/// removed device's fences stay where they were (its `command.c`,
-/// `d3d12_device_removed_unblocks_fences`), so the wait would never end.
-#[cfg(feature = "diagnostics")]
-fn wait_long(event: HANDLE, what: &str) {
-    loop {
-        // SAFETY: an event of ours.
-        if unsafe { WaitForSingleObject(event, 1000) } != windows::Win32::Foundation::WAIT_TIMEOUT {
-            return;
-        }
-        // SAFETY: a plain query.
-        if let Some(host) = host()
-            && unsafe { host.device.GetDeviceRemovedReason() }.is_err()
-        {
-            fail(format_args!("host GPU device removed while {what} waited for the card"));
+/// Result of one bounded wait on a GPU completion event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WaitSlice {
+    Signaled,
+    TimedOut,
+    Failed(u32),
+}
+
+impl WaitSlice {
+    fn from_win32(status: windows::Win32::Foundation::WAIT_EVENT) -> Self {
+        use windows::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
+        if status == WAIT_OBJECT_0 {
+            Self::Signaled
+        } else if status == WAIT_TIMEOUT {
+            Self::TimedOut
+        } else {
+            Self::Failed(status.0)
         }
     }
 }
 
-/// Waits for `event`, which the card sets at a fence value. With the
-/// debugging aids, a wait of more than 10 s is said (once per wait, and
-/// again when it ends): a title that stops making frames with no other
-/// line then shows whether the card is what it waits for (a shader that
-/// does not end, a fence nothing signals) or not; a removed device found
-/// after that ends the run ([`wait_long`]).
+#[derive(Debug, PartialEq, Eq)]
+enum CardWaitOutcome {
+    Signaled,
+    DeviceRemoved,
+    /// The slice budget elapsed while the device is still present. `wait_card`
+    /// keeps waiting and says so periodically instead of killing a healthy run.
+    LongWait,
+    /// `WaitForSingleObject` returned a non-success, non-timeout status
+    /// (e.g. `WAIT_FAILED`) that must never be mistaken for `Signaled`.
+    WaitFailed(u32),
+}
+
+/// Polls `wait_slice` in bounded 1-second slices (up to `max_slices`), checking
+/// `is_device_removed` after each timed-out slice so a removed or hung GPU
+/// never deadlocks a release build in `WaitForSingleObject(..., INFINITE)`.
+fn wait_card_bounded(
+    max_slices: u32,
+    mut wait_slice: impl FnMut(u32) -> WaitSlice,
+    mut is_device_removed: impl FnMut() -> bool,
+) -> CardWaitOutcome {
+    for slice in 0..max_slices {
+        match wait_slice(slice) {
+            WaitSlice::Signaled => return CardWaitOutcome::Signaled,
+            WaitSlice::Failed(code) => {
+                if is_device_removed() {
+                    return CardWaitOutcome::DeviceRemoved;
+                }
+                return CardWaitOutcome::WaitFailed(code);
+            }
+            WaitSlice::TimedOut => {
+                if is_device_removed() {
+                    return CardWaitOutcome::DeviceRemoved;
+                }
+            }
+        }
+    }
+    CardWaitOutcome::LongWait
+}
+
+fn wait_long(event: HANDLE, what: &str) {
+    loop {
+        match wait_card_bounded(
+            60,
+            |_| WaitSlice::from_win32(unsafe { WaitForSingleObject(event, 1_000) }),
+            || host_if_initialized().is_some_and(|h| unsafe { h.device.GetDeviceRemovedReason() }.is_err()),
+        ) {
+            CardWaitOutcome::Signaled => return,
+            CardWaitOutcome::DeviceRemoved => {
+                fail(format_args!("host GPU device removed while {what} waited for the card"));
+            }
+            CardWaitOutcome::WaitFailed(code) => {
+                #[cfg(feature = "diagnostics")]
+                unfinished_flights();
+                fail(format_args!(
+                    "WaitForSingleObject failed (status {code:#x}) while {what} waited for the card"
+                ));
+            }
+            CardWaitOutcome::LongWait => {
+                #[cfg(feature = "diagnostics")]
+                unfinished_flights();
+                tracing::warn!(what, "card wait: still not ended after another 60 s");
+            }
+        }
+    }
+}
+
+/// Waits for `event`, which the card sets at a fence value. Polls in 1-second
+/// slices so both release and diagnostics builds detect GPU device removal
+/// promptly and never hang indefinitely on `INFINITE`. A wait longer than 10 s
+/// is logged once when reached, then repeated every 60 s while the device is
+/// still present (and again when it eventually completes); only a removed
+/// device or wait failure ends the run.
 fn wait_card(event: HANDLE, what: &'static str) {
     let _noted = crate::stall::doing(crate::stall::Doing::CardWait, 0);
-    #[cfg(feature = "diagnostics")]
-    {
-        let started = std::time::Instant::now();
-        // SAFETY: an event of ours.
-        if unsafe { WaitForSingleObject(event, 10_000) } != windows::Win32::Foundation::WAIT_TIMEOUT {
-            return;
+    let started = std::time::Instant::now();
+    let mut warned = false;
+    loop {
+        let outcome = wait_card_bounded(
+            60,
+            |slice| {
+                // SAFETY: an event of ours.
+                let res = WaitSlice::from_win32(unsafe { WaitForSingleObject(event, 1_000) });
+                if res == WaitSlice::TimedOut && slice == 9 && !warned {
+                    warned = true;
+                    tracing::warn!(what, "card wait: not ended after 10 s");
+                    #[cfg(feature = "diagnostics")]
+                    unfinished_flights();
+                }
+                res
+            },
+            || {
+                // SAFETY: a plain query.
+                host_if_initialized().is_some_and(|h| unsafe { h.device.GetDeviceRemovedReason() }.is_err())
+            },
+        );
+        match outcome {
+            CardWaitOutcome::Signaled => {
+                if warned {
+                    tracing::warn!(what, ms = started.elapsed().as_millis() as u64, "card wait: ended after all");
+                }
+                return;
+            }
+            CardWaitOutcome::DeviceRemoved => {
+                fail(format_args!("host GPU device removed while {what} waited for the card"));
+            }
+            CardWaitOutcome::WaitFailed(code) => {
+                #[cfg(feature = "diagnostics")]
+                unfinished_flights();
+                fail(format_args!(
+                    "WaitForSingleObject failed (status {code:#x}) while {what} waited for the card"
+                ));
+            }
+            CardWaitOutcome::LongWait => {
+                #[cfg(feature = "diagnostics")]
+                unfinished_flights();
+                tracing::warn!(what, secs = started.elapsed().as_secs(), "card wait: still not ended; the device is still present, waiting on");
+            }
         }
-        tracing::warn!(what, "card wait: not ended after 10 s");
-        unfinished_flights();
-        wait_long(event, what);
-        tracing::warn!(what, ms = started.elapsed().as_millis() as u64, "card wait: ended after all");
     }
-    #[cfg(not(feature = "diagnostics"))]
-    {
-        let _ = what;
-        // SAFETY: an event of ours.
-        unsafe { WaitForSingleObject(event, INFINITE) };
+}
+
+#[cfg(test)]
+mod card_wait_tests {
+    use super::{CardWaitOutcome, WaitSlice, wait_card_bounded};
+
+    #[test]
+    fn signals_without_checking_device_removal() {
+        let mut removed_checks = 0;
+        let out = wait_card_bounded(
+            60,
+            |_| WaitSlice::Signaled,
+            || {
+                removed_checks += 1;
+                false
+            },
+        );
+        assert_eq!(out, CardWaitOutcome::Signaled);
+        assert_eq!(removed_checks, 0);
+    }
+
+    #[test]
+    fn stops_promptly_when_device_is_removed() {
+        let slices = std::cell::Cell::new(0u32);
+        let out = wait_card_bounded(
+            60,
+            |_| {
+                slices.set(slices.get() + 1);
+                WaitSlice::TimedOut
+            },
+            || slices.get() >= 3,
+        );
+        assert_eq!(out, CardWaitOutcome::DeviceRemoved);
+        assert_eq!(slices.get(), 3);
+    }
+
+    #[test]
+    fn reports_long_wait_on_live_device_without_killing_the_run() {
+        let mut slices = 0;
+        let out = wait_card_bounded(
+            5,
+            |_| {
+                slices += 1;
+                WaitSlice::TimedOut
+            },
+            || false,
+        );
+        assert_eq!(out, CardWaitOutcome::LongWait);
+        assert_eq!(slices, 5);
+    }
+
+    #[test]
+    fn wait_failed_is_never_reported_as_signaled() {
+        use windows::Win32::Foundation::{WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT};
+        assert_eq!(WaitSlice::from_win32(WAIT_OBJECT_0), WaitSlice::Signaled);
+        assert_eq!(WaitSlice::from_win32(WAIT_TIMEOUT), WaitSlice::TimedOut);
+        assert_eq!(WaitSlice::from_win32(WAIT_FAILED), WaitSlice::Failed(WAIT_FAILED.0));
+
+        let out = wait_card_bounded(60, |_| WaitSlice::from_win32(WAIT_FAILED), || false);
+        assert_eq!(out, CardWaitOutcome::WaitFailed(WAIT_FAILED.0));
+
+        let out_removed = wait_card_bounded(60, |_| WaitSlice::from_win32(WAIT_FAILED), || true);
+        assert_eq!(out_removed, CardWaitOutcome::DeviceRemoved);
     }
 }
 
@@ -13004,7 +13252,9 @@ pub(crate) fn present_flags() -> DXGI_PRESENT {
 }
 
 struct Presenter {
+    // Release the proxy reference before destroying its Intel context.
     swap_chain: IDXGISwapChain3,
+    xefg: Option<crate::xefg::Chain>,
     width: u32,
     height: u32,
     format: DXGI_FORMAT,
@@ -13013,8 +13263,50 @@ struct Presenter {
     /// present in the air, and the submission it last flew as (it is used
     /// again once that one has finished).
     ahead: Vec<(HostList, u64)>,
-    hwnd: HWND,
+    window: PresentWindow,
     meter: Meter,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PresentWindow {
+    Title(HWND),
+    Layer(HWND),
+}
+
+impl PresentWindow {
+    fn hwnd(self) -> HWND {
+        match self {
+            Self::Title(hwnd) | Self::Layer(hwnd) => hwnd,
+        }
+    }
+
+    fn resolve(
+        previous: Option<Self>,
+        find_title: impl FnOnce() -> Option<HWND>,
+        make_layer: impl FnOnce() -> windows::core::Result<HWND>,
+    ) -> windows::core::Result<Option<Self>> {
+        if let Some(current) = previous.filter(|w| window_alive(w.hwnd())) {
+            return Ok(Some(current));
+        }
+        if let Some(hwnd) = find_title() {
+            return Ok(Some(Self::Title(hwnd)));
+        }
+        // The title may create its replacement a frame after destroying the
+        // first window. An interim layer window would keep that new one white.
+        if matches!(previous, Some(Self::Title(_))) {
+            return Ok(None);
+        }
+        make_layer().map(|hwnd| Some(Self::Layer(hwnd)))
+    }
+}
+
+fn after_present_queue_idle<T, R>(
+    presenter: &mut T,
+    wait: impl FnOnce(&mut T) -> Result<(), String>,
+    change: impl FnOnce(&mut T) -> R,
+) -> Result<R, String> {
+    wait(presenter)?;
+    Ok(change(presenter))
 }
 
 /// The profiler's plots (`larp_tracy`), at each present: the frame's
@@ -13180,7 +13472,7 @@ impl Meter {
     }
 
     /// Counts a presented frame.
-    fn frame(&mut self, hwnd: HWND) {
+    fn frame(&mut self, hwnd: HWND, present: crate::overlay::perf::Present) {
         let now = std::time::Instant::now();
         if let Some(before) = self.presented.replace(now) {
             self.intervals.push((now - before).as_micros().min(u128::from(u32::MAX)) as u32);
@@ -13195,7 +13487,7 @@ impl Meter {
             self.copy_stats_frames += 1;
         }
         self.plots.frame();
-        crate::overlay::perf::frame();
+        crate::overlay::perf::frame(present);
         crate::cardzones::frame();
         let elapsed = self.since.elapsed();
         if elapsed < std::time::Duration::from_secs(1) {
@@ -13368,6 +13660,7 @@ impl Meter {
             self.logged = std::time::Instant::now();
             self.intervals_line();
             crate::reflex::line();
+            crate::xefg::line();
             #[cfg(feature = "diagnostics")]
             crate::descriptor::makings_line();
             #[cfg(feature = "diagnostics")]
@@ -13579,9 +13872,9 @@ impl Host {
         }
         // The first plane is copied where it has the picture's size and no
         // exposure adjustment is active; otherwise it is drawn through `planes`.
-        let whole = own == (width, height)
-            && !crate::planes::exposure_active()
-            && crate::planes::aspect_viewport([width, height]).is_none();
+        let size = [width, height];
+        let viewport = crate::planes::aspect_viewport(size);
+        let whole = own == (width, height) && !crate::planes::exposure_active() && viewport.is_none();
         if !over.is_empty() {
             static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
             if !ONCE.swap(true, Ordering::Relaxed) {
@@ -13595,56 +13888,29 @@ impl Host {
             }
         }
         let mut presenter = self.presenter.lock().unwrap_or_else(|e| e.into_inner());
-        if presenter.is_none() {
-            *presenter = match self.presenter(width, height, format) {
-                Ok(p) => Some(p),
-                Err(e) => {
-                    tracing::warn!(error = %e, "swap chain: not made");
-                    return None;
-                }
-            };
+        // Leave the proxy alone after the title begins orderly shutdown.
+        if crate::xefg::stopping() {
+            return None;
         }
-        let p = presenter.as_mut()?;
-        if (p.width, p.height, p.format) != (width, height, format) {
-            // Presents sent ahead hold back buffers until they have run.
-            settle_now(WHY_SYNC);
-            crate::dlssfg::before_resize();
-            crate::slfg::resizing();
-            // SAFETY: no back buffer is held; every submission was waited for.
-            let resized = unsafe {
-                p.swap_chain
-                    .ResizeBuffers(buffers(), width, height, format, swap_chain_flags())
-            };
-            match resized {
-                Ok(()) => {
-                    (p.width, p.height, p.format) = (width, height, format);
-                    crate::hdr::apply_swap_chain(&p.swap_chain, format);
-                    tracing::info!(
-                        width,
-                        height,
-                        format = format.0,
-                        frame,
-                        "swap chain: buffers made again for another size or format"
-                    );
-                    self.log_video_memory("right after the swap chain's buffers were made again");
-                }
-                Err(e) => {
-                    tracing::warn!(error = %e, width, height, "swap chain: not resized");
-                    return None;
-                }
-            }
-        }
-        // Frame generation shows the frame itself, behind the frames it
-        // generates before it, unless the frame is read back at once.
+        // Captures only need the rendered frame. Otherwise startup and
+        // changes of conventions use the inputs for this actual present.
         let read_now = crate::capture::wanted(frame) || crate::capture::listed(frame);
+        let intel_requested = crate::xefg::requested();
+        let picture = crate::planes::picture_rect(viewport, size);
+        let inputs = intel_requested.then(|| crate::dlssfg::for_xefg(
+            crate::xefg::may_start() && crate::dlssfg::xefg_wanted() && !read_now,
+        )).flatten();
+        let intel_frame = inputs.as_ref().map(crate::dlssfg::ForXeFg::frame);
+        let intel_flags = intel_requested.then(|| crate::xefg::input_flags(intel_frame.as_ref(), size, picture, format)).flatten();
+        let p = self.configure_presenter(&mut presenter, size, format, intel_flags, frame)?;
         let laid: Vec<crate::dlssfg::Over> = over.iter().map(|plane| (plane.0, plane.1)).collect();
         // Streamline's frame generation (`crate::slfg`): the swap chain is
         // its own and generates at our present; larp's own stays out.
         let streamline = crate::slfg::live();
-        if !streamline
+        if !streamline && !intel_requested
             && crate::dlssfg::present(self, &p.swap_chain, shown, &laid, [own.0, own.1], [width, height], format, read_now)
         {
-            p.meter.frame(p.hwnd);
+            p.meter.frame(p.window.hwnd(), crate::overlay::perf::Present::Application);
             return Some(false);
         }
         // SAFETY: our swap chain, list and a live source texture.
@@ -13730,6 +13996,13 @@ impl Host {
             let rows = crate::passrec::rows(list, texture, frame);
             crate::barriers::record_textures(list, &unread);
             list.ResourceBarrier(&[transition(&back, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PRESENT)]);
+            let xefg_frame = crate::reflex::xefg_presenting();
+            if let Some(xefg) = &mut p.xefg {
+                xefg.record_frame(list, xefg_frame, intel_frame, size, picture);
+                if let Some(inputs) = inputs {
+                    inputs.keep(copy);
+                }
+            }
             crate::cardzones::layer_close(list);
             copy.close();
             let flown = match slot {
@@ -13752,25 +14025,144 @@ impl Host {
             if let Some((buffer, footprint)) = capture {
                 crate::capture::save_read_back(frame, &buffer, &footprint);
             }
-            {
+            let display = {
+                use crate::overlay::perf::Present;
+
                 let _zone = larp_tracy::zone!("swap chain Present");
                 let called = std::time::Instant::now();
                 if streamline {
                     crate::slfg::before_present(crate::reflex::presenting(), [width, height]);
                 }
-                presented(p.swap_chain.Present(0, present_flags()));
+                let (result, display) = if let Some(xefg) = &mut p.xefg {
+                    let (interval, flags) = crate::xefg::present_parameters(TEARING.load(Ordering::Relaxed));
+                    let result = self.with_queue(crate::queues::GRAPHICS, |_| {
+                        xefg.before_present();
+                        crate::reflex::xefg_present_begin(xefg_frame);
+                        let result = p.swap_chain.Present(interval, flags);
+                        crate::reflex::xefg_present_end(xefg_frame);
+                        result
+                    });
+                    (result, Present::XeFg(xefg.after_present(result.0 == 0)))
+                } else {
+                    let display = if intel_requested { Present::XeFg(None) } else { Present::Application };
+                    (self.present_swap_chain(&p.swap_chain), display)
+                };
+                presented(result);
                 if streamline {
                     crate::slfg::after_present();
                 }
                 if flown != 0 {
                     present_ahead(flown, air, called.elapsed());
                 }
-            }
-            p.meter.frame(p.hwnd);
+                display
+            };
+            p.meter.frame(p.window.hwnd(), display);
             #[cfg(feature = "diagnostics")]
             return Some(probe.is_some_and(|b| crate::capture::black(&b)));
             #[cfg(not(feature = "diagnostics"))]
             Some(false)
+        }
+    }
+
+    fn configure_presenter<'a>(
+        &self,
+        presenter: &'a mut Option<Presenter>,
+        [width, height]: [u32; 2],
+        format: DXGI_FORMAT,
+        intel_flags: Option<crate::xefg::InputFlags>,
+        frame: u64,
+    ) -> Option<&'a mut Presenter> {
+        // The title can destroy its first window and show another. Retry
+        // discovery after retiring the swap chain that names the dead window.
+        let previous = presenter.as_ref().map(|p| p.window);
+        let lost_window = previous.is_some_and(|w| !window_alive(w.hwnd()));
+        if lost_window && SHOWN_IN.swap(0, Ordering::AcqRel) != 0 {
+            tracing::warn!(?previous, frame, "swap chain: its window was destroyed");
+        }
+        // Startup menus can present before a usable upscaler dispatch. The
+        // proxy's input conventions are fixed at creation, so changing them
+        // also needs a fresh chain on the same window.
+        let replace = presenter.as_ref().is_some_and(|p| {
+            let previous_flags = p.xefg.as_ref().map(crate::xefg::Chain::flags);
+            (previous_flags.is_some() && !crate::xefg::supports_format(format))
+                || intel_flags.is_some_and(|flags| Some(flags) != previous_flags)
+        });
+        if presenter.is_none() || lost_window || replace {
+            let target = PresentWindow::resolve(previous, title_window, || window(width, height))
+                .inspect_err(|error| tracing::warn!(%error, "swap chain: window not made")).ok()??;
+            if let Some(p) = presenter.as_mut() {
+                if lost_window && p.xefg.is_none() {
+                    settle_now(WHY_SYNC);
+                    crate::dlssfg::before_resize();
+                    crate::slfg::resizing();
+                }
+                self.wait_for_presenter(p)
+                    .inspect_err(|error| tracing::warn!(%error, "swap chain: replacement deferred")).ok()?;
+            }
+            *presenter = None;
+            *presenter = self.presenter(width, height, format, target, intel_flags)
+                .inspect_err(|error| tracing::warn!(%error, "swap chain: not made")).ok();
+        }
+        let p = presenter.as_ref()?;
+        if (p.width, p.height, p.format) == (width, height, format) {
+            return presenter.as_mut();
+        }
+        let p = presenter.as_mut()?;
+
+        let resize = |p: &mut Presenter, count| {
+            // SAFETY: no back buffer is held and the previous presents have finished.
+            unsafe { p.swap_chain.ResizeBuffers(count, width, height, format, swap_chain_flags()) }
+        };
+        let resized = if p.xefg.is_some() {
+            after_present_queue_idle(p, |p| self.wait_for_presenter(p), |p| resize(p, crate::xefg::buffers()))
+                .inspect_err(|error| tracing::warn!(%error, "XeFG: swap-chain resize deferred")).ok()?
+        } else {
+            // Presents sent ahead hold back buffers until they have run.
+            settle_now(WHY_SYNC);
+            crate::dlssfg::before_resize();
+            crate::slfg::resizing();
+            resize(p, buffers())
+        };
+        match resized {
+            Ok(()) => {
+                (p.width, p.height, p.format) = (width, height, format);
+                crate::hdr::apply_swap_chain(&p.swap_chain, format);
+                tracing::info!(width, height, format = format.0, frame, "swap chain: buffers made again for another size or format");
+                self.log_video_memory("right after the swap chain's buffers were made again");
+            }
+            // The window can disappear after we checked it above. The next
+            // present can replace it without retiring the Intel backend.
+            Err(_) if !window_alive(p.window.hwnd()) => return None,
+            Err(error) if p.xefg.is_some() => {
+                let window = p.window;
+                crate::xefg::note_unavailable(format!("XeFG ResizeBuffers failed ({error})"));
+                *presenter = None;
+                *presenter = self.presenter(width, height, format, window, None)
+                    .inspect_err(|error| tracing::warn!(%error, "XeFG: base-frame swap chain could not be restored")).ok();
+            }
+            Err(error) => {
+                tracing::warn!(%error, width, height, "swap chain: not resized");
+                return None;
+            }
+        }
+        presenter.as_mut()
+    }
+
+    fn intel_swap_chain(
+        &self,
+        factory: &IDXGIFactory2,
+        window: HWND,
+        desc: &DXGI_SWAP_CHAIN_DESC1,
+        flags: crate::xefg::InputFlags,
+    ) -> Option<(IDXGISwapChain3, crate::xefg::Chain)> {
+        match self.with_queue(crate::queues::GRAPHICS, |queue| crate::xefg::create_swap_chain(&self.device, queue, factory, window, desc, flags)) {
+            Ok(chain) => Some(chain),
+            Err(reason) => {
+                if window_alive(window) {
+                    crate::xefg::note_unavailable(reason);
+                }
+                None
+            }
         }
     }
 
@@ -13779,15 +14171,16 @@ impl Host {
         width: u32,
         height: u32,
         format: DXGI_FORMAT,
+        window: PresentWindow,
+        intel_flags: Option<crate::xefg::InputFlags>,
     ) -> windows::core::Result<Presenter> {
-        let hwnd = match title_window() {
-            Some(hwnd) => hwnd,
-            None => window(width, height)?,
-        };
+        let hwnd = window.hwnd();
         self.log_video_memory("right before the swap chain is made");
         // SAFETY: plain object creation for our window.
         unsafe {
             let factory: IDXGIFactory2 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0))?;
+            let copy = self.new_list()?;
+            copy.close();
             // Presents that the screen's refresh does not hold, where the
             // system has them ([`TEARING`]).
             let mut tearing = windows::core::BOOL(0);
@@ -13849,7 +14242,11 @@ impl Host {
             let proxied = crate::slfg::swap_chain_factory(&factory).map(|(proxy, queue)| {
                 proxy.CreateSwapChainForHwnd(&queue, hwnd, &desc, None, None).and_then(|s| s.cast::<IDXGISwapChain3>())
             });
-            let swap_chain = match proxied {
+            let intel = intel_flags.and_then(|flags| self.intel_swap_chain(&factory, hwnd, &desc, flags));
+            let (swap_chain, xefg) = if let Some((swap_chain, xefg)) = intel {
+                (swap_chain, Some(xefg))
+            } else {
+                let swap_chain = match proxied {
                 Some(Ok(swap_chain)) => {
                     crate::slfg::swap_chain_made(true, None);
                     swap_chain
@@ -13863,6 +14260,8 @@ impl Host {
                 None => factory
                     .CreateSwapChainForHwnd(&self.queues[crate::queues::GRAPHICS], hwnd, &desc, None, None)?
                     .cast::<IDXGISwapChain3>()?,
+                };
+                (swap_chain, None)
             };
             crate::hdr::apply_swap_chain(&swap_chain, format);
             // DXGI's own Alt+Enter puts the swap chain into its full-screen
@@ -13902,8 +14301,6 @@ impl Host {
                 }
                 _ => {}
             }
-            let copy = self.new_list()?;
-            copy.close();
             tracing::info!(
                 width,
                 height,
@@ -13914,15 +14311,27 @@ impl Host {
             self.log_video_memory("right after the swap chain is made");
             Ok(Presenter {
                 swap_chain,
+                xefg,
                 width,
                 height,
                 format,
                 copy,
                 ahead: Vec::new(),
-                hwnd,
+                window,
                 meter: Meter::new(),
             })
         }
+    }
+}
+
+pub(crate) fn finish_xefg() {
+    let Some(host) = host_if_initialized() else { return };
+    let mut presenter = host.presenter.lock().unwrap_or_else(|e| e.into_inner());
+    let p = &mut *presenter;
+    if p.as_ref().is_some_and(|p| p.xefg.is_some())
+        && let Err(error) = after_present_queue_idle(p, |p| host.wait_for_presenter(p.as_mut().unwrap()), |p| *p = None)
+    {
+        tracing::warn!(%error, "XeFG: leaving swap chain alive through process exit");
     }
 }
 
@@ -13956,6 +14365,45 @@ fn set_bundled_window_icon(hwnd: HWND) {
             let _ = unsafe { PostMessageW(Some(hwnd), WM_SETICON, WPARAM(kind as usize), LPARAM(icon as isize)) };
         }
     }
+}
+
+fn window_alive(hwnd: HWND) -> bool {
+    // SAFETY: plain window query, including handles that are no longer valid.
+    unsafe { IsWindow(Some(hwnd)) }.as_bool()
+}
+
+#[test]
+fn a_destroyed_title_window_is_replaced_by_the_next_title_window() {
+    struct HiddenWindow(HWND);
+    impl Drop for HiddenWindow {
+        fn drop(&mut self) {
+            // SAFETY: this thread created the hidden window.
+            unsafe { DestroyWindow(self.0) }.unwrap();
+        }
+    }
+    let hidden = || HiddenWindow(unsafe {
+        CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("STATIC"), w!(""), WS_POPUP,
+            0, 0, 16, 16, None, None, None, None,
+        ).unwrap()
+    });
+
+    let old = hidden();
+    let next = hidden();
+    let previous = Some(PresentWindow::Title(old.0));
+    let no_layer = || panic!("a title window must be rediscovered");
+    assert_eq!(PresentWindow::resolve(previous, || panic!("the window is alive"), no_layer).unwrap(), previous);
+    let old_handle = old.0;
+    drop(old);
+    assert_eq!(PresentWindow::resolve(previous, || None, no_layer).unwrap(), None);
+    assert_eq!(
+        PresentWindow::resolve(previous, || Some(next.0), no_layer).unwrap(),
+        Some(PresentWindow::Title(next.0))
+    );
+    assert_eq!(
+        PresentWindow::resolve(Some(PresentWindow::Layer(old_handle)), || None, || Ok(next.0)).unwrap(),
+        Some(PresentWindow::Layer(next.0))
+    );
 }
 
 /// A visible top-level window of this process: the one the title made, if
@@ -15045,3 +15493,68 @@ pub(crate) fn is_nvidia_blackwell_description(description: &str) -> bool {
 
 #[cfg(test)]
 pub(crate) mod wait_test_support;
+
+#[inline]
+fn with_graphics_lock_for<R>(lock: &Mutex<()>, queue: usize, f: impl FnOnce() -> R) -> R {
+    if queue == crate::queues::GRAPHICS {
+        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        f()
+    } else {
+        f()
+    }
+}
+
+#[cfg(test)]
+mod graphics_queue_lock_tests {
+    use super::{after_present_queue_idle, with_graphics_lock_for};
+    use crate::queues::{COMPUTE, GRAPHICS};
+    use std::sync::{Mutex, TryLockError, mpsc};
+    use std::time::Duration;
+
+    #[test]
+    fn graphics_queue_and_present_serialize_without_blocking_compute() {
+        let lock = Mutex::new(());
+        let timeout = Duration::from_secs(5);
+        std::thread::scope(|scope| {
+            let (entered, graphics_entered) = mpsc::channel();
+            let (release, released) = mpsc::channel();
+            let graphics_lock = &lock;
+            scope.spawn(move || {
+                with_graphics_lock_for(graphics_lock, GRAPHICS, || {
+                    entered.send(()).unwrap();
+                    let _ = released.recv();
+                });
+            });
+            graphics_entered.recv_timeout(timeout).unwrap();
+            assert!(matches!(lock.try_lock(), Err(TryLockError::WouldBlock)));
+
+            let (compute_done, computed) = mpsc::channel();
+            let compute_lock = &lock;
+            scope.spawn(move || {
+                with_graphics_lock_for(compute_lock, COMPUTE, || compute_done.send(()).unwrap());
+            });
+            let completed_while_graphics_held = computed.recv_timeout(timeout);
+            release.send(()).unwrap();
+            completed_while_graphics_held.unwrap();
+        });
+    }
+
+    #[test]
+    fn swap_chain_resize_and_release_wait_for_its_queue() {
+        fn busy(_: &mut Option<[u32; 2]>) -> Result<(), String> {
+            Err("queue is still busy".to_owned())
+        }
+        let mut presenter = Some([1280, 720]);
+        let resized = after_present_queue_idle(&mut presenter, busy, |p| *p = Some([960, 540]));
+        assert!(resized.is_err());
+        assert_eq!(presenter, Some([1280, 720]));
+
+        let released = after_present_queue_idle(&mut presenter, busy, Option::take);
+        assert!(released.is_err());
+        assert_eq!(presenter, Some([1280, 720]));
+
+        let released = after_present_queue_idle(&mut presenter, |_| Ok(()), Option::take);
+        assert_eq!(released.unwrap(), Some([1280, 720]));
+        assert!(presenter.is_none());
+    }
+}

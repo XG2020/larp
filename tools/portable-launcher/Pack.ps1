@@ -19,7 +19,7 @@ $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).ProviderPa
 $baseVersion = 'v1.1.12'
 $baseCommit = '0890fd3009923a129944a3ae8eff21adc47c72c7'
 $officialHash = '26EAB6AF6213767B671CA43051541E0BAD38EE9A826B1352A8AA4A9D1E2B02BD'
-$version = '1.1.18'
+$version = '1.1.19'
 $trainerVersion = 'v0.10.1-alpha'
 $trainerHash = 'EAE4D5C6810EFA65087279B0241FBA6A45CDFAA9B43CEE0549D60D37D0FEF537'
 $trainerRelease = "https://github.com/ACDevkit/Kerosene/releases/tag/$trainerVersion"
@@ -30,6 +30,10 @@ $xessMembers = [ordered]@{
     'libxess.dll' = '251659DD84A3E84DE67C886A4186E01F3ECA49B00641906FE38BB6B807E5D5B7'
     'LICENSE.txt' = '784BE42C39A4A4D03CF85D88E15E59D75828FCA773CE45B8DBFFFBD7EAF208DF'
     'third-party-programs.txt' = 'E8D8899DBFC4DE0E8CA25560BE9358E03C1405D7C956D20A1838C3C709B9B51C'
+}
+$xefgMembers = [ordered]@{
+    'libxess_fg.dll' = 'EC5E0C65E075570C6EDE72618BB666D0BE0C2E10B2EA9762C0FE8CB8E375AB27'
+    'libxell.dll' = 'D2030DCD694FDA8F2EC7E044B13E6DB8F0B56D4BA9113A5EFAD334E3F3DED8C7'
 }
 $streamlineVersion = 'v2.14.16'
 $streamlineRelease = "https://github.com/NVIDIA-RTX/Streamline/releases/tag/$streamlineVersion"
@@ -122,6 +126,20 @@ if ($RadioPlugin -and !$trainerFile) { throw 'Our Radio requires the ViceHook br
 $radioFile = if ($RadioPlugin) { Resolve-InputFile $RadioPlugin }
 $streamlineFile = if ($StreamlineSdkArchive) { Resolve-InputFile $StreamlineSdkArchive }
 $xessDir = if ($XeSSRuntimeDirectory) { (Resolve-Path -LiteralPath $XeSSRuntimeDirectory).ProviderPath }
+$xessBin = $xessDir
+$bundleXeFG = $false
+if ($xessDir) {
+    $sdkBin = Join-Path $xessDir 'bin'
+    if (!(Test-Path -LiteralPath (Join-Path $xessDir 'libxess.dll') -PathType Leaf) -and
+        (Test-Path -LiteralPath (Join-Path $sdkBin 'libxess.dll') -PathType Leaf)) {
+        $xessBin = $sdkBin
+    }
+    $xefgPresent = @($xefgMembers.Keys | Where-Object { Test-Path -LiteralPath (Join-Path $xessBin $_) })
+    if ($xefgPresent.Count -gt 0 -and $xefgPresent.Count -ne $xefgMembers.Count) {
+        throw 'Intel XeFG requires both libxess_fg.dll and libxell.dll.'
+    }
+    $bundleXeFG = $xefgPresent.Count -eq $xefgMembers.Count
+}
 $native = Resolve-InputFile $NativePath
 $nativeHash = (Get-FileHash -LiteralPath $native -Algorithm SHA256).Hash
 $CompiledShaderDir = (Resolve-Path -LiteralPath $CompiledShaderDir).ProviderPath
@@ -156,21 +174,23 @@ function Add-PackText([string]$Name, [string]$Text) {
     try { $writer.Write($Text) } finally { $writer.Dispose() }
 }
 
-function Add-PackXeSS([string]$Directory) {
-    foreach ($name in $xessMembers.Keys) {
-        $path = Resolve-InputFile (Join-Path $Directory $name)
+function Add-PackXeSS([Collections.IDictionary]$Members) {
+    foreach ($name in $Members.Keys) {
+        $library = [IO.Path]::GetExtension($name) -ieq '.dll'
+        $directory = if ($library) { $xessBin } else { $xessDir }
+        $path = Resolve-InputFile (Join-Path $directory $name)
         $stream = [IO.File]::OpenRead($path)
         try {
-            if ((Get-FileHash -InputStream $stream -Algorithm SHA256).Hash -cne $xessMembers[$name]) {
+            if ((Get-FileHash -InputStream $stream -Algorithm SHA256).Hash -cne $Members[$name]) {
                 throw "Intel XeSS SDK v3.0.2 component digest differs: $name"
             }
             $stream.Position = 0
-            if ($name -eq 'libxess.dll') {
+            if ($library) {
                 $signature = Get-AuthenticodeSignature -LiteralPath $path
                 if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch '(?:^|,\s*)O=Intel Corporation(?:,|$)') {
-                    throw 'Intel XeSS-SR must have a valid Intel Corporation signature.'
+                    throw "Intel XeSS runtime $name must have a valid Intel Corporation signature ($($signature.Status))."
                 }
-                Add-PackStream 'bin/xess/libxess.dll' $stream
+                Add-PackStream "bin/xess/$name" $stream
             } else {
                 Add-PackStream "licenses/xess/$name" $stream
             }
@@ -306,7 +326,27 @@ try {
             $controls = Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $repo 'docs/controls.example.ini')
             Add-PackText 'controls.example.ini' ($controls.Replace('keyboard_driving = 0', 'keyboard_driving = 1'))
             Add-PackFile 'LICENSE' (Join-Path $repo 'LICENSE')
-            Add-PackText 'README.txt' ("Larp portable launcher v$version" + "`nSelect an existing game directory before launching Series S or Series X.`n")
+            $readme = @(
+                "Larp portable launcher v$version"
+                'Select an existing game directory before launching Series S or Series X.'
+            )
+            if ($bundleXeFG) {
+                $readme += '', 'Choose Intel XeFG (2x) under Advanced Startup Settings > NVIDIA Compatibility > Frame Generation Backend.'
+                $readme += 'In the F10 menu, choose DLSS, FSR, DittoSR, or XeSS-SR and set Frame Generation to 2x.'
+                $readme += 'Press F9 for base FPS, XeFG output FPS and the last Intel SDK present count (2 includes one generated frame, 1 is a base frame, a dash means no SDK report).'
+                $readme += 'XeFG uses Intel XeLL for latency reduction.'
+            }
+            if ($streamlineFile) {
+                $readme += '', 'Choose NVIDIA Streamline under Advanced Startup Settings > NVIDIA Compatibility > Frame Generation Backend.'
+            }
+            if ($trainerFile) {
+                $readme += '', 'Enable the bundled Kerosene trainer in Mod Management. Press F4 in story mode to open the Chinese menu.'
+            }
+            if ($radioFile) {
+                $readme += 'Enable Our Radio in Mod Management. Select a local music folder and save the station name in Radio Settings before starting the game.'
+                $readme += 'The trainer and personal radio can be enabled independently or together.'
+            }
+            Add-PackText 'README.txt' (($readme -join "`n") + "`n")
             $build = @(
                 "Larp portable launcher v$version (Windows x64)"
                 "Official Windows NVIDIA base $baseVersion $baseCommit"
@@ -346,9 +386,16 @@ try {
                 $build += 'Streamline uses the same pinned DLSS-SR model as bin/dlss'
             }
             if ($xessDir) {
-                Add-PackXeSS $xessDir
+                Add-PackXeSS $xessMembers
                 $build += "Intel XeSS-SR 2.0.2.68 from SDK v3.0.2, $xessRelease"
                 $build += "libxess.dll SHA-256 $($xessMembers['libxess.dll'])"
+                if ($bundleXeFG) {
+                    Add-PackXeSS $xefgMembers
+                    $build += "Intel XeSS-FG 1.3.1.78 and XeLL 1.3.2.10 from SDK v3.0.2, $xessRelease"
+                    foreach ($name in $xefgMembers.Keys) {
+                        $build += "$name SHA-256 $($xefgMembers[$name])"
+                    }
+                }
             }
             if ($launcherIco) { $build += "Launcher EXE icon SHA-256 $((Get-FileHash -LiteralPath $launcherIco).Hash)" }
             if ($gameIco) { $build += "Game window icon SHA-256 $((Get-FileHash -LiteralPath $gameIco).Hash)" }
@@ -368,6 +415,7 @@ try {
     if ($radioFile) { $compilerArgs += '/define:BUNDLED_OUR_RADIO' }
     if ($streamlineFile) { $compilerArgs += '/define:BUNDLED_STREAMLINE' }
     if ($xessDir) { $compilerArgs += '/define:BUNDLED_XESS' }
+    if ($bundleXeFG) { $compilerArgs += '/define:BUNDLED_XEFG' }
     if ($launcherIco) { $compilerArgs += "/win32icon:$launcherIco" }
     if ($LauncherTitle) {
         $escapedTitle = -join ($LauncherTitle.ToCharArray() | ForEach-Object { '\u{0:x4}' -f [int]$_ })
@@ -410,6 +458,10 @@ internal static partial class LauncherBranding
         $result['StreamlineArchiveSHA256'] = $streamlineArchiveHash
     }
     if ($xessDir) { $result['XeSSRuntimeSHA256'] = $xessMembers['libxess.dll'] }
+    if ($bundleXeFG) {
+        $result['XeFGRuntimeSHA256'] = $xefgMembers['libxess_fg.dll']
+        $result['XeLLRuntimeSHA256'] = $xefgMembers['libxell.dll']
+    }
     if ($launcherIco) { $result['LauncherIconSHA256'] = (Get-FileHash -LiteralPath $launcherIco).Hash }
     if ($gameIco) { $result['GameWindowIconSHA256'] = (Get-FileHash -LiteralPath $gameIco).Hash }
     [pscustomobject]$result | ConvertTo-Json -Compress

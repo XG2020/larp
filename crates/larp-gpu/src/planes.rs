@@ -339,6 +339,20 @@ pub(crate) fn aspect_viewport(buf: [u32; 2]) -> Option<D3D12_VIEWPORT> {
     aspect_viewport_for(buf, win)
 }
 
+/// The covered pixel rectangle as left, top, width and height.
+pub(crate) fn picture_rect(viewport: Option<D3D12_VIEWPORT>, size: [u32; 2]) -> [u32; 4] {
+    let Some(viewport) = viewport else { return [0, 0, size[0], size[1]] };
+    let pixel_edge = |edge: f32| (edge - 0.5).ceil().max(0.0) as u32;
+    let left = pixel_edge(viewport.TopLeftX);
+    let top = pixel_edge(viewport.TopLeftY);
+    [
+        left,
+        top,
+        pixel_edge(viewport.TopLeftX + viewport.Width).saturating_sub(left),
+        pixel_edge(viewport.TopLeftY + viewport.Height).saturating_sub(top),
+    ]
+}
+
 pub(crate) fn record(
     host: &crate::host::Host,
     list: &ID3D12GraphicsCommandList,

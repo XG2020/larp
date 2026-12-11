@@ -113,7 +113,7 @@ internal static class Probe
         Check(header.AutoEllipsis, "Long radio folder paths must be shortened to fit.");
     }
 
-    private static void CheckRadioSettings(Form form, Control page)
+    private static void CheckRadioSettings(Form form, Control page, bool bundled)
     {
         var choose = ButtonOn(page, "ChooseRadioMusic");
         var reload = ButtonOn(page, "ReloadRadio");
@@ -123,7 +123,7 @@ internal static class Probe
         Check(choose != null && choose.Text == "\u9009\u62e9\u6587\u4ef6\u5939", "Incorrect song folder button caption.");
         Check(caption != null && caption.Text == "\u5f53\u524d\u6b4c\u66f2\u6587\u4ef6\u5939", "Missing current song folder caption.");
         Check(header != null, "Missing current song folder in radio header.");
-        Check(reload != null && reload.Enabled, "Radio reload was disabled in the bundled edition.");
+        Check(reload != null && reload.Enabled == bundled, "Radio reload should follow the bundled edition.");
         Check(Descendants(page).OfType<TextBox>().All(item => item.Name == "RadioStationName"),
             "The music path should appear only in the top card.");
         if (header == null || reload == null || !reload.Enabled) return;
@@ -182,6 +182,101 @@ internal static class Probe
         CheckMusicFolder(form, header, savedFolder);
     }
 
+    private static void CheckUsageHelp(Panel page, bool xefg, bool streamline)
+    {
+        var controls = Descendants(page).ToArray();
+        var guide = controls.SingleOrDefault(control => control.Name == "XeFGGuide");
+        Check((guide != null) == xefg, "The XeFG guide should follow the bundled SDK.");
+        Check(controls.Any(control => control.Name == "StreamlineGuide") == streamline,
+            "The Streamline guide should follow the bundled SDK.");
+        Check(controls.Any(control => control.Name == "SaveGuide"), "Missing save-management help.");
+        Check(controls.Any(control => control.Name == "ModsGuide"), "Missing mod-management help.");
+        if (guide != null)
+        {
+            var labels = Descendants(guide).OfType<Label>().ToArray();
+            Check(labels.Any(label => label.Text.Contains("F9") && label.Text.Contains("Intel SDK")),
+                "XeFG help must tell the player where to read the SDK count in F9.");
+            Check(labels.Any(label => label.Text.Contains("F10")) &&
+                  labels.Any(label => label.Text.Contains("DLSS") && label.Text.Contains("2\u00d7")),
+                "XeFG help must explain the F10 upscaler and 2x settings.");
+            Check(labels.Any(label => label.Text.Contains("2 \u5e27") && label.Text.Contains("1 \u5e27") &&
+                  label.Text.Contains("-") && label.Text.Contains("SDK")),
+                "XeFG help must explain the two SDK counts and the placeholder for a missing report.");
+            foreach (var label in labels)
+            {
+                int width = label.ClientSize.Width;
+                var preferred = label.GetPreferredSize(new Size(width, 0));
+                Check(width > 0 && label.ClientSize.Height >= preferred.Height,
+                    "XeFG guide text is clipped at " + page.ClientSize + " [" + label.Text + "].");
+            }
+        }
+
+        var last = controls.OfType<LinkLabel>().Single(control => control.Name == "ProjectLink");
+        Check(page.AutoScroll && page.DisplayRectangle.Height > page.ClientSize.Height,
+            "The help page must offer vertical scrolling.");
+        page.AutoScrollPosition = new Point(0, page.DisplayRectangle.Height);
+        var linkBounds = page.RectangleToClient(last.RectangleToScreen(last.ClientRectangle));
+        Check(page.AutoScrollPosition.Y < 0 && page.ClientRectangle.Contains(linkBounds),
+            "The last row in the help page cannot be reached by scrolling to the bottom.");
+        page.AutoScrollPosition = Point.Empty;
+    }
+
+    private static ComboBox Backend(Form dialog)
+    {
+        return Descendants(dialog).OfType<ComboBox>().SingleOrDefault(item => item.Name == "LARP_FG_BACKEND");
+    }
+
+    private static string BackendValue(object item)
+    {
+        return (string)item.GetType().GetField("Value", Instance).GetValue(item);
+    }
+
+    private static void CheckBackendOptions(Assembly exe, string profile, bool streamline, bool xefg)
+    {
+        var type = exe.GetType("StartupOptionsDialog+StartupOptionsForm", true);
+        Func<Form> open = () => (Form)Activator.CreateInstance(type, Instance, null, new object[] { profile, "" }, null);
+        Directory.CreateDirectory(profile);
+        string legacyPath = Path.Combine(profile, "streamline-options.ini");
+        string xefgPath = Path.Combine(profile, "xefg-options.ini");
+        string legacyValue = streamline ? "streamline" : "ngx";
+        string legacyText = "# Existing profile\r\nLARP_FG_BACKEND=" + legacyValue + "\r\n";
+        File.WriteAllText(legacyPath, legacyText);
+        using (var dialog = open())
+        {
+            var backend = Backend(dialog);
+            Check((backend != null) == (streamline || xefg), "Backend control should follow the optional SDKs.");
+            if (backend == null) return;
+            var choices = new List<string> { "", "ngx" };
+            if (streamline) choices.Add("streamline");
+            if (xefg) choices.Add("xefg");
+            Check(backend.Items.Cast<object>().Select(BackendValue).SequenceEqual(choices), "Incorrect backend choices.");
+            Check(BackendValue(backend.SelectedItem) == legacyValue, "Legacy backend selection was not restored.");
+            if (!xefg) return;
+            backend.SelectedItem = backend.Items.Cast<object>().Single(item => BackendValue(item) == "xefg");
+            Click(ButtonOn(dialog, "StartupOptionsSave"));
+            Check(dialog.DialogResult == DialogResult.OK, "Saving XeFG did not close the dialog.");
+        }
+        Check(File.ReadAllText(legacyPath) == legacyText, "Choosing XeFG changed the legacy profile's backend.");
+        Check(File.ReadAllLines(xefgPath).Contains("LARP_FG_BACKEND=xefg"), "XeFG was not saved in its option file.");
+        using (var dialog = open())
+        {
+            var backend = Backend(dialog);
+            Check(BackendValue(backend.SelectedItem) == "xefg", "XeFG was not restored over a legacy backend.");
+            backend.SelectedItem = backend.Items.Cast<object>().Single(item => BackendValue(item) == "ngx");
+            Click(ButtonOn(dialog, "StartupOptionsSave"));
+        }
+        Check(File.ReadAllLines(legacyPath).Contains("LARP_FG_BACKEND=ngx"), "Switching back to NGX was not saved.");
+        Check(!File.ReadAllLines(xefgPath).Any(line => line.StartsWith("LARP_FG_BACKEND=", StringComparison.Ordinal)),
+            "An obsolete XeFG override would shadow a new backend selection.");
+        using (var dialog = open())
+        {
+            Check(BackendValue(Backend(dialog).SelectedItem) == "ngx", "NGX selection was not restored.");
+            Click(ButtonOn(dialog, "StartupOptionsRestoreDefaults"));
+            Click(ButtonOn(dialog, "StartupOptionsSave"));
+        }
+        Check(File.ReadAllText(legacyPath).Trim() == "# Existing profile", "Automatic backend should clear its override.");
+    }
+
     [STAThread]
     private static int Main(string[] args)
     {
@@ -189,12 +284,21 @@ internal static class Probe
         Application.SetCompatibleTextRenderingDefault(false);
         var exe = Assembly.LoadFile(args[0]);
         launcher = exe.GetType("Launcher", true);
+        var runtime = exe.GetType("StandaloneRuntime", true);
+        Func<string, bool> bundled = name =>
+            (bool)runtime.GetField("HasBundled" + name, BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
+        bool hasTrainer = bundled("Trainer");
+        bool hasRadio = bundled("Radio");
+        bool hasStreamline = bundled("Streamline");
+        bool hasXeFG = bundled("XeFG");
         string output = args[1];
         string home = Path.Combine(args[2], "launcher-profile");
+        CheckBackendOptions(exe, Path.Combine(home, "startup-options"), hasStreamline, hasXeFG);
         string[] titles = (string[])launcher.GetField("Titles", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
+        int help = Array.IndexOf(titles, "\u4f7f\u7528\u8bf4\u660e");
         int mods = Array.IndexOf(titles, "\u6a21\u7ec4\u7ba1\u7406");
         int radio = Array.IndexOf(titles, "\u7535\u53f0\u8bbe\u7f6e");
-        if (mods < 0 || radio < 0) throw new Exception("Mod or radio page missing.");
+        if (help < 0 || mods < 0 || radio < 0) throw new Exception("Help, mod or radio page missing.");
         foreach (var size in new[] { new Size(815, 568), new Size(1020, 710) })
         {
             using (Form form = MakeForm(home))
@@ -221,9 +325,13 @@ internal static class Probe
                         box.Text.Contains("\u4fee\u6539\u5668"));
                     int radios = boxes.Count(box => box.Name == "ManageBundledRadio" || box.Name == "RadioEnabled" ||
                         box.Text.Contains("\u7535\u53f0"));
-                    Check(trainers == (page == mods ? 1 : 0) && radios == (page == mods ? 1 : 0),
+                    Check(trainers == (page == mods && hasTrainer ? 1 : 0) && radios == (page == mods && hasRadio ? 1 : 0),
                         titles[page] + " has " + trainers + " trainer and " + radios + " radio switches.");
                 }
+
+                Select(form, help);
+                CheckUsageHelp(pages[help], hasXeFG, hasStreamline);
+                Capture(form, output, enlarged ? "usage-help-125pct" : "usage-help");
 
                 Select(form, mods);
                 foreach (string id in ModButtons) Fits(form, ButtonOn(pages[mods], id));
@@ -251,12 +359,12 @@ internal static class Probe
 
                 Select(form, radio);
                 foreach (string id in RadioButtons) Fits(form, ButtonOn(pages[radio], id));
-                CheckRadioSettings(form, pages[radio]);
+                CheckRadioSettings(form, pages[radio], hasRadio);
                 Capture(form, output, enlarged ? "radio-settings-125pct" : "radio-settings");
             }
         }
         foreach (string failure in Failures) Console.Error.WriteLine(failure);
-        Console.WriteLine(Failures.Count == 0 ? "PASS both window sizes, unique mod switches, persistence and current radio folder" :
+        Console.WriteLine(Failures.Count == 0 ? "PASS both window sizes, help content and scrolling, bundled mod controls and backend option persistence" :
             "FAIL " + Failures.Count + " layout or persistence checks");
         return Failures.Count == 0 ? 0 : 1;
     }

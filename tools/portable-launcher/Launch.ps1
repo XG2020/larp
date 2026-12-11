@@ -93,6 +93,9 @@ Set-LauncherOptions (Join-Path $here 'alias-sharing-options.ini') @{
 Set-LauncherOptions (Join-Path $here 'streamline-options.ini') @{
     LARP_FG_BACKEND = '^(ngx|streamline)$'
 }
+Set-LauncherOptions (Join-Path $here 'xefg-options.ini') @{
+    LARP_FG_BACKEND = '^xefg$'
+}
 
 $backendMessage = $null
 if ($env:LARP_FG_BACKEND -eq 'streamline') {
@@ -106,6 +109,19 @@ if ($env:LARP_FG_BACKEND -eq 'streamline') {
     } else {
         $env:LARP_STREAMLINE_DIR = $streamline
         $backendMessage = 'launcher: DLSS frame-generation backend requested: NVIDIA Streamline.'
+    }
+} elseif ($env:LARP_FG_BACKEND -eq 'xefg') {
+    $xess = Join-Path $bin 'xess'
+    $env:LARP_XESS_PATH = $xess
+    $required = 'libxess_fg.dll', 'libxell.dll'
+    $missing = @($required | Where-Object {
+        $file = [IO.FileInfo]::new((Join-Path $xess $_))
+        !$file.Exists -or $file.Length -eq 0
+    })
+    if ($missing.Count) {
+        $backendMessage = "launcher: Intel XeFG runtime incomplete (missing $($missing -join ', ')). Presenting without frame generation."
+    } else {
+        $backendMessage = 'launcher: frame-generation backend requested: Intel XeFG (2x).'
     }
 } elseif ($env:LARP_FG_BACKEND -eq 'ngx') {
     $backendMessage = 'launcher: DLSS frame-generation backend requested: NGX.'

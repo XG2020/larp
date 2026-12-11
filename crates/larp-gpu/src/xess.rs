@@ -88,14 +88,17 @@ static API: OnceLock<Result<Api, String>> = OnceLock::new();
 static PROBE: OnceLock<Result<Mutex<Handle>, String>> = OnceLock::new();
 static FAILED: OnceLock<String> = OnceLock::new();
 
-fn location() -> Result<PathBuf, String> {
+pub(crate) fn runtime_folder() -> Result<PathBuf, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let parent = exe.parent().ok_or("no runtime directory")?;
-    let path = std::env::var_os("LARP_XESS_PATH")
+    Ok(std::env::var_os("LARP_XESS_PATH")
         .filter(|s| !s.is_empty())
         .map(PathBuf::from)
-        .unwrap_or_else(|| parent.join("xess"))
-        .join(DLL);
+        .unwrap_or_else(|| parent.join("xess")))
+}
+
+fn location() -> Result<PathBuf, String> {
+    let path = runtime_folder()?.join(DLL);
     if !path.is_absolute() || !path.is_file() {
         return Err(format!("XeSS-SR runtime not found at {}", path.display()));
     }

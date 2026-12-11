@@ -125,6 +125,12 @@ struct Api {
     marker: unsafe extern "C" fn(*mut c_void, *mut Marker) -> i32,
 }
 
+#[derive(Clone, Copy)]
+enum Timeline {
+    Reflex(&'static Api),
+    XeLl,
+}
+
 /// What the driver's low latency mode is asked to be.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u8)]
@@ -152,6 +158,9 @@ pub fn set(mode: Mode) {
 
 /// For the settings menu: how the mode stands now.
 pub fn status() -> String {
+    if let Some(status) = crate::xefg::latency_status(crate::dlssfg::xefg_wanted()) {
+        return status;
+    }
     let wanted = wanted_now();
     if GIVEN.load(Relaxed) != wanted {
         return larp_core::i18n::text("status.reflex_next_frame").to_owned();
@@ -174,12 +183,15 @@ fn wanted_now() -> u8 {
     if wanted == Mode::Off as u8 && crate::slfg::live() && crate::dlssfg::asked_count() != 0 { Mode::On as u8 } else { wanted }
 }
 
-fn api() -> Option<&'static Api> {
+fn api() -> Option<Timeline> {
+    if crate::xefg::requested() {
+        return (crate::xefg::live() && !crate::xefg::stopping()).then_some(Timeline::XeLl);
+    }
     let wanted = wanted_now();
     if GIVEN.load(Relaxed) != wanted {
         give(wanted);
     }
-    if ACTIVE.load(Relaxed) { API.get()?.as_ref().ok() } else { None }
+    if ACTIVE.load(Relaxed) { API.get()?.as_ref().ok().map(Timeline::Reflex) } else { None }
 }
 
 /// Gives the mode asked for to the driver: one thread at a time.
@@ -346,7 +358,13 @@ static NOT_BEGUN: AtomicU64 = AtomicU64::new(0);
 static NOT_RUN: AtomicU64 = AtomicU64::new(0);
 static REFUSED: AtomicU64 = AtomicU64::new(0);
 
-fn mark(api: &Api, frame: u64, kind: Kind) {
+fn mark(timeline: Timeline, frame: u64, kind: Kind) {
+    let Timeline::Reflex(api) = timeline else {
+        if crate::xefg::marker(frame, kind as u32) != 0 {
+            REFUSED.fetch_add(1, Relaxed);
+        }
+        return;
+    };
     if api.streamline {
         if crate::slfg::pcl_marker(frame, kind as u32) != 0 {
             REFUSED.fetch_add(1, Relaxed);
@@ -387,14 +405,14 @@ fn sleep_enabled() -> bool {
 pub fn tick_begin() {
     let Some(api) = api() else { return };
     let frame = number();
-    if sleep_enabled() {
-        let _zone = larp_tracy::zone!("Reflex: the driver's sleep before the game tick");
+    if matches!(api, Timeline::XeLl) || sleep_enabled() {
+        let _zone = larp_tracy::zone!("Low latency sleep before the game tick");
         let before = Instant::now();
-        let refused = if api.streamline {
-            crate::slfg::reflex_sleep(frame) != 0
-        } else {
+        let refused = match api {
+            Timeline::XeLl => crate::xefg::sleep(frame) != 0,
+            Timeline::Reflex(api) if api.streamline => crate::slfg::reflex_sleep(frame) != 0,
             // SAFETY: the host device.
-            unsafe { (api.sleep)(api.device as *mut c_void) != 0 }
+            Timeline::Reflex(api) => unsafe { (api.sleep)(api.device as *mut c_void) != 0 },
         };
         if refused {
             REFUSED.fetch_add(1, Relaxed);
@@ -403,6 +421,9 @@ pub fn tick_begin() {
         SLEEPS.fetch_add(1, Relaxed);
         SLEPT_US.fetch_add(slept, Relaxed);
         LONGEST_US.fetch_max(slept, Relaxed);
+        if refused && matches!(api, Timeline::XeLl) {
+            return;
+        }
     }
     TICK.store(frame, Relaxed);
     mark(api, frame, Kind::SimulationStart);
@@ -438,7 +459,7 @@ pub fn frame_posted(token: u64) {
         NOT_BEGUN.fetch_add(u64::from(built != 0), Relaxed);
         return;
     }
-    if !ACTIVE.load(Relaxed) {
+    if !ACTIVE.load(Relaxed) && !crate::xefg::live() {
         return;
     }
     let frame = if built != 0 { (built, true) } else { (number(), false) };
@@ -458,9 +479,11 @@ pub(crate) fn submit_begin() {
         let mut submitting = submitting();
         let frame = submitting.posted.pop_front().unwrap_or_else(|| (number(), false));
         submitting.current = Some(frame);
-        frame.0
+        frame
     };
-    mark(api, frame, Kind::SubmitStart);
+    if frame.1 || matches!(api, Timeline::Reflex(_)) {
+        mark(api, frame.0, Kind::SubmitStart);
+    }
 }
 
 /// The title presents: the frame its submission ends and its present
@@ -469,24 +492,48 @@ pub(crate) fn present_begin() -> u64 {
     let Some(api) = api() else { return 0 };
     let (frame, ticked) = submitting().current.take().unwrap_or_else(|| (number(), false));
     if ticked { &OF_A_TICK } else { &OF_THEIR_OWN }.fetch_add(1, Relaxed);
-    mark(api, frame, Kind::SubmitEnd);
-    mark(api, frame, Kind::PresentStart);
-    PRESENTING.store(frame, Relaxed);
+    if matches!(api, Timeline::Reflex(_)) {
+        mark(api, frame, Kind::SubmitEnd);
+        mark(api, frame, Kind::PresentStart);
+        PRESENTING.store(frame, Relaxed);
+    } else {
+        XEFG_PRESENTING.store(if ticked { frame } else { 0 }, Relaxed);
+    }
     frame
 }
 
 /// The number of the frame being presented (0: none, Reflex inactive), for
 /// Streamline's tags of it (`crate::slfg`).
 static PRESENTING: AtomicU64 = AtomicU64::new(0);
+static XEFG_PRESENTING: AtomicU64 = AtomicU64::new(0);
 
 pub(crate) fn presenting() -> u64 {
     if ACTIVE.load(Relaxed) { PRESENTING.load(Relaxed) } else { 0 }
 }
 
+/// XeLL only interpolates frames with a complete simulation and submission.
+pub(crate) fn xefg_presenting() -> u64 {
+    XEFG_PRESENTING.load(Relaxed)
+}
+
+pub(crate) fn xefg_present_begin(frame: u64) {
+    if frame != 0 {
+        mark(Timeline::XeLl, frame, Kind::SubmitEnd);
+        mark(Timeline::XeLl, frame, Kind::PresentStart);
+    }
+}
+
+pub(crate) fn xefg_present_end(frame: u64) {
+    if frame != 0 {
+        mark(Timeline::XeLl, frame, Kind::PresentEnd);
+    }
+}
+
 /// The present [`present_begin`] opened has been made.
 pub(crate) fn present_end(frame: u64) {
+    XEFG_PRESENTING.store(0, Relaxed);
     if frame != 0
-        && let Some(api) = api()
+        && let Some(api @ Timeline::Reflex(_)) = api()
     {
         mark(api, frame, Kind::PresentEnd);
     }
@@ -494,13 +541,17 @@ pub(crate) fn present_end(frame: u64) {
 
 /// The log's line of what was counted since the last, while the mode is on.
 pub(crate) fn line() {
-    if !ACTIVE.load(Relaxed) {
+    let mode = if crate::xefg::live() {
+        "XeLL"
+    } else if ACTIVE.load(Relaxed) {
+        "Reflex"
+    } else {
         return;
-    }
+    };
     let sleeps = SLEEPS.swap(0, Relaxed);
     let slept = SLEPT_US.swap(0, Relaxed);
     tracing::debug!(
-        "Reflex since the last line: {} sleeps before a game tick, {:.1} ms on average, the longest {:.1} ms; presents with a tick's frame number {} and with one of their own {}; built frames the render thread did not begin {} and posted ones the submit thread did not {}; calls refused {}",
+        "{mode} since the last line: {} sleeps before a game tick, {:.1} ms on average, the longest {:.1} ms; presents with a tick's frame number {} and with one of their own {}; built frames the render thread did not begin {} and posted ones the submit thread did not {}; calls refused {}",
         sleeps,
         slept as f64 / 1e3 / sleeps.max(1) as f64,
         LONGEST_US.swap(0, Relaxed) as f64 / 1e3,

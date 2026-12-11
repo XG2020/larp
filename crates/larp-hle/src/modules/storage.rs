@@ -98,9 +98,16 @@ fn used_bytes(dir: &Path) -> u64 {
         .sum()
 }
 
-/// What the host disk under `dir` has free (unlimited if unknown).
+/// Writable bytes the storage and save APIs can promise to the title.
 pub(crate) fn disk_free(dir: &Path) -> u64 {
-    disk_free_known(dir).unwrap_or(u64::MAX)
+    disk_free_known(dir).unwrap_or(0)
+}
+
+#[test]
+fn failed_disk_space_query_reports_no_writable_space() {
+    let invalid_dir = std::env::current_exe().unwrap().join("not-a-directory");
+    assert_eq!(disk_free_known(&invalid_dir), None);
+    assert_eq!(disk_free(&invalid_dir), 0);
 }
 
 /// The free space available to this process, when the host can report it.

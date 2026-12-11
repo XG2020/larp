@@ -526,29 +526,10 @@ unsafe impl Send for Job {}
 /// The scheduler, with its workers started on first use; `None` if not
 /// even one worker could start.
 fn scheduler() -> Option<&'static Scheduler> {
-    static SCHEDULER: OnceLock<Option<Scheduler>> = OnceLock::new();
-    static STARTED: std::sync::Once = std::sync::Once::new();
-    let scheduler = SCHEDULER
-        .get_or_init(|| {
-            Some(Scheduler {
-                lanes: Mutex::new(Lanes {
-                    lanes: HashMap::new(),
-                    destinations: Default::default(),
-                    next_id: 0,
-                    next_seq: 0,
-                    staged: 0,
-                    staging: staging_override().unwrap_or(STAGING),
-                    starved: false,
-                    clock: [0; PRIORITY_CLASSES],
-                    now: 0,
-                    lane_now: [0; PRIORITY_CLASSES],
-                }),
-                work: Condvar::new(),
-                finished: Condvar::new(),
-            })
-        })
-        .as_ref()?;
-    STARTED.call_once(|| {
+    static SCHEDULER: OnceLock<Scheduler> = OnceLock::new();
+    static READY: OnceLock<Option<&'static Scheduler>> = OnceLock::new();
+    *READY.get_or_init(|| {
+        let scheduler = SCHEDULER.get_or_init(|| Scheduler::new(staging_override().unwrap_or(STAGING)));
         let default_workers = std::thread::available_parallelism().map_or(4, |n| n.get());
         let workers = std::env::var("LARP_DSTORAGE_WORKERS")
             .or_else(|_| std::env::var("DARNER_DSTORAGE_WORKERS"))
@@ -556,22 +537,44 @@ fn scheduler() -> Option<&'static Scheduler> {
             .and_then(|s| s.trim().parse::<usize>().ok())
             .map(|n| n.clamp(1, 64))
             .unwrap_or(default_workers);
-        let started = (0..workers)
-            .filter(|i| {
-                std::thread::Builder::new()
-                    .name(format!("dstorage {i}"))
-                    .spawn(|| work(scheduler))
-                    .is_ok()
-            })
-            .count();
-        tracing::debug!(workers = started, "dstorage: workers");
+        let ready = scheduler.start_workers(workers, |i| {
+            std::thread::Builder::new()
+                .name(format!("dstorage {i}"))
+                .spawn(|| work(scheduler))
+                .is_ok()
+        });
         #[cfg(feature = "diagnostics")]
         larp_gpu::on_report(stats::report);
-    });
-    Some(scheduler)
+        ready
+    })
 }
 
 impl Scheduler {
+    fn new(staging: u64) -> Self {
+        Self {
+            lanes: Mutex::new(Lanes {
+                lanes: HashMap::new(),
+                destinations: Default::default(),
+                next_id: 0,
+                next_seq: 0,
+                staged: 0,
+                staging,
+                starved: false,
+                clock: [0; PRIORITY_CLASSES],
+                now: 0,
+                lane_now: [0; PRIORITY_CLASSES],
+            }),
+            work: Condvar::new(),
+            finished: Condvar::new(),
+        }
+    }
+
+    fn start_workers(&self, workers: usize, mut spawn: impl FnMut(usize) -> bool) -> Option<&Self> {
+        let started = (0..workers).filter(|&i| spawn(i)).count();
+        tracing::debug!(workers = started, "dstorage: workers");
+        (started > 0).then_some(self)
+    }
+
     fn lock(&self) -> MutexGuard<'_, Lanes> {
         self.lanes.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -1433,6 +1436,19 @@ pub(crate) fn module() -> HleModule {
 #[cfg(test)]
 mod queue_tests {
     use super::*;
+
+    #[test]
+    fn a_queue_requires_at_least_one_started_worker() {
+        let scheduler = Scheduler::new(STAGING);
+        assert!(scheduler.start_workers(3, |_| false).is_none());
+        let mut attempts = Vec::new();
+        let ready = scheduler.start_workers(3, |i| {
+            attempts.push(i);
+            i == 1
+        });
+        assert!(std::ptr::eq(ready.unwrap(), &scheduler));
+        assert_eq!(attempts, [0, 1, 2]);
+    }
 
     #[test]
     fn queue_priority_preserves_all_four_console_classes() {

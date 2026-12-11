@@ -104,6 +104,41 @@ impl Opt {
         }
     }
 
+    fn xefg_value(&self) -> Option<&'static str> {
+        if !larp_gpu::xefg::requested() {
+            return None;
+        }
+        match self.def.target {
+            Target::FrameGenerator => Some("Intel XeFG"),
+            Target::Reflex => Some("Intel XeLL"),
+            _ => None,
+        }
+    }
+
+    fn forced_value(&self) -> Option<(&'static str, &str)> {
+        if let Some(value) = self.xefg_value() {
+            return Some(("LARP_FG_BACKEND", value));
+        }
+        let (text, value) = self.env.as_ref()?;
+        if self.def.target == Target::FrameGeneration && larp_gpu::xefg::requested() && *value > 1.0 {
+            return Some((self.def.env?, "2x"));
+        }
+        Some((self.def.env?, text))
+    }
+
+    fn menu_choices(&self) -> &'static [larp_game::settings::Choice] {
+        let choices = self.def.choices;
+        if self.def.target == Target::FrameGeneration && larp_gpu::xefg::requested() {
+            // XeFG can insert one frame. Keep larger multipliers in the file for other backends.
+            return &choices[..choices.partition_point(|c| c.value <= 1.0)];
+        }
+        choices
+    }
+
+    fn menu_pick(&self) -> Pick {
+        self.wanted.map(|i| i.min(self.menu_choices().len() - 1))
+    }
+
     /// Display text for the F10 overlay menu (localised, unlike [`Self::text`]).
     fn display_text(&self, pick: Pick) -> String {
         match pick {

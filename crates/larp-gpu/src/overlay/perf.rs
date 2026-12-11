@@ -1,7 +1,8 @@
 //! The performance panel, in the output's top left corner
 //! ([`super::show_in_corner`]): the title's frame rate and frame time over
 //! the last second (with the rate frame generation presents at, while it
-//! runs, in brackets after the title's) and a graph of the last frames'
+//! runs, in brackets after the title's), the last XeFG SDK present count
+//! when XeFG is selected, and a graph of the last frames'
 //! times, the same pair
 //! for the slowest hundredth and thousandth of the last minute's frames and
 //! for its longest frame, how busy the card is and what a frame copies, the
@@ -87,6 +88,13 @@ pub(crate) fn presented() {
     PRESENTS.fetch_add(1, Ordering::Relaxed);
 }
 
+/// The source for a title frame's displayed frame count.
+#[derive(Clone, Copy)]
+pub(crate) enum Present {
+    Application,
+    XeFg(Option<u32>),
+}
+
 /// The frame line's figures of its last second, as f32 bits (NaN before
 /// the first): the card's busy share in percent, and the megabytes of title
 /// memory a frame copied.
@@ -128,7 +136,7 @@ mod sampler {
 
     use super::super::{Band, Panel, Row, Span, Tone};
     use crate::hostmem::{Place, Pool};
-    use super::{BUSY, COPIED, Mode, Ordering, PRESENTS, frame_lows, mode};
+    use super::{BUSY, COPIED, Mode, Ordering, PRESENTS, Present, frame_lows, mode};
 
     /// The panel's width in characters with English labels: its values are
     /// laid against it, and [`Panel::fit`] widens the panel when a
@@ -161,8 +169,7 @@ mod sampler {
         minute: VecDeque<f32>,
         minute_ms: f32,
         refreshed: Option<Instant>,
-        /// The presents' count at the last refreshes, oldest first.
-        presents: VecDeque<(Instant, u64)>,
+        presents: PresentCounts,
         /// The widest the panel was made while it shows: it does not
         /// narrow again as a row comes and goes or a figure loses a digit,
         /// which would move every value at the refresh.
@@ -175,6 +182,62 @@ mod sampler {
         presented_fps: Option<f64>,
     }
 
+    #[derive(Default)]
+    struct PresentCounts {
+        /// The selected source's count at the last refreshes, oldest first.
+        samples: VecDeque<(Instant, u64)>,
+        xefg: Option<XeFgCounts>,
+    }
+
+    #[derive(Default)]
+    struct XeFgCounts {
+        last: Option<u32>,
+        total: u64,
+    }
+
+    impl PresentCounts {
+        fn record(&mut self, present: Present) {
+            match present {
+                Present::Application => {
+                    if self.xefg.take().is_some() {
+                        self.samples.clear();
+                    }
+                }
+                Present::XeFg(last) => {
+                    if self.xefg.is_none() || last.is_none() {
+                        // Start a new sample window after changing sources or
+                        // a present for which the SDK count is unknown.
+                        self.samples.clear();
+                    }
+                    let sdk = self.xefg.get_or_insert_with(XeFgCounts::default);
+                    sdk.last = last;
+                    sdk.total += u64::from(last.unwrap_or(0));
+                }
+            }
+        }
+
+        fn sample(&mut self, now: Instant, application: u64) {
+            let count = match &self.xefg {
+                Some(sdk) if sdk.last.is_none() => return,
+                Some(sdk) => sdk.total,
+                None => application,
+            };
+            self.samples.push_back((now, count));
+            if self.samples.len() > PRESENT_SAMPLES {
+                self.samples.pop_front();
+            }
+        }
+
+        fn fps(&self, application_fg: bool) -> Option<f64> {
+            if self.xefg.is_none() && !application_fg {
+                return None;
+            }
+            let (t0, c0) = *self.samples.front()?;
+            let (t1, c1) = *self.samples.back()?;
+            (t1 > t0).then(|| (c1 - c0) as f64 / t1.duration_since(t0).as_secs_f64())
+        }
+    }
+
     static SAMPLER: Mutex<Option<Sampler>> = Mutex::new(None);
 
     pub(super) fn lock() -> MutexGuard<'static, Option<Sampler>> {
@@ -183,7 +246,7 @@ mod sampler {
 
     /// One of the title's frames reached the host's present (on either
     /// path).
-    pub(crate) fn frame() {
+    pub(crate) fn frame(present: Present) {
         if mode() == Mode::Off {
             return;
         }
@@ -199,9 +262,10 @@ mod sampler {
             minute: VecDeque::new(),
             minute_ms: 0.0,
             refreshed: None,
-            presents: VecDeque::with_capacity(PRESENT_SAMPLES + 1),
+            presents: PresentCounts::default(),
             columns: COLUMNS,
         });
+        s.presents.record(present);
         if now > s.last {
             let ms = now.duration_since(s.last).as_secs_f32() * 1000.0;
             s.times.push_back(ms);
@@ -222,10 +286,7 @@ mod sampler {
             return;
         }
         s.refreshed = Some(now);
-        s.presents.push_back((now, PRESENTS.load(Ordering::Relaxed)));
-        if s.presents.len() > PRESENT_SAMPLES {
-            s.presents.pop_front();
-        }
+        s.presents.sample(now, PRESENTS.load(Ordering::Relaxed));
         let panel = if mode == Mode::Mini {
             let Some(panel) = s.mini_panel() else { return };
             panel
@@ -257,6 +318,10 @@ mod sampler {
             band: Band::Plain,
             spans: vec![span(0, label, Tone::Dim), right(value, tone)],
         }
+    }
+
+    fn sdk_frames(count: Option<u32>) -> String {
+        count.map_or_else(|| "-".to_owned(), |frames| frames.to_string())
     }
 
     /// A frame time as the rate it makes and itself, in the columns every
@@ -356,13 +421,7 @@ mod sampler {
 
     impl Sampler {
         fn rates(&self) -> Option<Rates> {
-            let each = crate::dlssfg::generated_each();
-            let presented_fps = match (self.presents.front(), self.presents.back()) {
-                (Some(&(t0, c0)), Some(&(t1, c1))) if each > 0 && t1 > t0 => {
-                    Some((c1 - c0) as f64 / t1.duration_since(t0).as_secs_f64())
-                }
-                _ => None,
-            };
+            let presented_fps = self.presents.fps(crate::dlssfg::generated_each() > 0);
             let (mut n, mut sum) = (0u32, 0.0f32);
             for &ms in self.times.iter().rev() {
                 if sum >= RATE_OVER_MS {
@@ -379,7 +438,12 @@ mod sampler {
 
         fn mini_panel(&self) -> Option<Panel> {
             let rates = self.rates()?;
-            let shown = rates.presented_fps.map_or_else(String::new, |fps| format!("  FG {fps:.0}"));
+            let shown = if let Some(sdk) = &self.presents.xefg {
+                let rate = rates.presented_fps.map_or_else(String::new, |fps| format!("  XeFG {fps:.0}"));
+                format!("{rate}  SDK {}", sdk_frames(sdk.last))
+            } else {
+                rates.presented_fps.map_or_else(String::new, |fps| format!("  FG {fps:.0}"))
+            };
             let low = frame_lows(self.minute.iter().copied()).map_or_else(String::new, |[ms, _, _]| {
                 let label = larp_core::i18n::text("perf.1pct_low");
                 format!("  {label} {:.0}", 1000.0 / ms.max(0.001))
@@ -413,6 +477,13 @@ mod sampler {
                 head.push(span(3, "fps", Tone::Dim));
             }
             let mut rows = vec![Row { band: Band::Head, spans: head }];
+            if let Some(sdk) = &self.presents.xefg {
+                rows.push(line(
+                    larp_core::i18n::text("perf.xefg_frames"),
+                    sdk_frames(sdk.last),
+                    Tone::Value,
+                ));
+            }
             // The frames' times, a bar each, the top of the graph the
             // longest (at least 33.3 ms, a frame at 30 fps); one more than
             // half again as long as the median is a hitch.
@@ -483,6 +554,53 @@ mod sampler {
                 ));
             }
             Panel { columns: COLUMNS, rows }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn sdk_fps_uses_each_reported_frame_instead_of_the_application_count() {
+            let start = Instant::now();
+            let mut counts = PresentCounts::default();
+            counts.record(Present::XeFg(Some(1)));
+            counts.sample(start, 100);
+            counts.record(Present::XeFg(Some(2)));
+            counts.record(Present::XeFg(Some(1)));
+            counts.record(Present::XeFg(Some(2)));
+            counts.sample(start + Duration::from_secs(1), 103);
+            assert_eq!(counts.fps(false), Some(5.0));
+            assert_eq!(counts.xefg.as_ref().unwrap().last, Some(2));
+            counts.record(Present::XeFg(Some(1)));
+            assert_eq!(sdk_frames(counts.xefg.as_ref().unwrap().last), "1");
+        }
+
+        #[test]
+        fn missing_sdk_counts_and_backend_changes_start_new_rate_samples() {
+            let start = Instant::now();
+            let mut counts = PresentCounts::default();
+            counts.record(Present::XeFg(Some(2)));
+            counts.sample(start, 100);
+            counts.record(Present::XeFg(None));
+            counts.sample(start + Duration::from_secs(1), 101);
+            assert_eq!(sdk_frames(counts.xefg.as_ref().unwrap().last), "-");
+            assert_eq!(counts.fps(false), None);
+            counts.record(Present::XeFg(Some(0)));
+            counts.sample(start + Duration::from_secs(2), 102);
+            assert_eq!(sdk_frames(counts.xefg.as_ref().unwrap().last), "0");
+            assert_eq!(counts.fps(false), None);
+            counts.record(Present::XeFg(Some(1)));
+            counts.sample(start + Duration::from_secs(3), 103);
+            assert_eq!(counts.fps(false), Some(1.0));
+            counts.record(Present::Application);
+            assert!(counts.xefg.is_none());
+            counts.sample(start + Duration::from_secs(4), 104);
+            assert_eq!(counts.fps(true), None);
+            counts.sample(start + Duration::from_secs(5), 106);
+            assert_eq!(counts.fps(true), Some(2.0));
+            assert_eq!(counts.fps(false), None);
         }
     }
 }

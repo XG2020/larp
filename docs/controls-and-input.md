@@ -47,7 +47,7 @@ The PC presets follow the game's **Default** controller layout. These keys send 
 | `F7` | Toggle first-person view in regular builds. Requires game version 1.0.2.1. |
 | `F8` | Cycle vehicle camera auto-center through Auto, Off, and On when keyboard and mouse input and the camera hook are available. |
 | `[` / `]` | Lower or raise look sensitivity while the mouse is captured. |
-| `F9` | Cycle through the mini panel, the detailed panel, and Off. The mini panel shows base FPS, frame time, 1% low, and presented FPS when frame generation is active. The startup performance panel option opens the detailed panel. |
+| `F9` | Cycle through the mini panel, the detailed panel, and Off. The mini panel shows base FPS, frame time, and 1% low. With XeFG, both panels show output FPS calculated from SDK reports and the last reported present count (2 includes one generated frame, 1 is a base frame, a dash means no report). The startup performance panel option opens the detailed panel. |
 | `F10` | Open or close Larp Settings. On a controller, press View + Menu (Create or Share + Options on PlayStation) or LB + RB + View. |
 | `Alt + Enter` / `Alt + F4` | Toggle borderless fullscreen or close the game window, respectively. |
 
