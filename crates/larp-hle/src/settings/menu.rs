@@ -1269,6 +1269,35 @@ mod tests {
     }
 
     #[test]
+    fn a_fixed_frame_generation_backend_shows_the_runtime_choice() {
+        const EXPECTED: &str = "LARP_TEST_EXPECTED_FG_BACKEND";
+        if let Ok(expected) = std::env::var(EXPECTED) {
+            let saved = if expected == "ngx" { "streamline" } else { "ngx" };
+            let state = state_for_menu(Menu {
+                values: Some([("fg_backend".to_owned(), saved.to_owned())].into()),
+                ..Menu::default()
+            });
+            let index = super::super::extra::start("fg_backend").unwrap();
+            assert!(super::super::extra::fixed(index));
+            let shown = super::super::extra::current(&state, index);
+            assert_eq!(super::super::extra::STARTS[index].values[shown].0, expected);
+            return;
+        }
+
+        // Streamline caches the backend for the run. Give each setting its own process.
+        for (value, expected) in [(" SL ", "streamline"), ("ngx", "ngx")] {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "settings::menu::tests::a_fixed_frame_generation_backend_shows_the_runtime_choice"])
+                .env("LARP_FG_BACKEND", value)
+                .env(EXPECTED, expected)
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}");
+        }
+    }
+
+    #[test]
     fn control_defaults_offer_one_reset_and_start_on_cancel() {
         let mut s = state_for_menu(Menu {
             open: true,

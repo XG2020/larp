@@ -179,12 +179,15 @@ fn set_controls_value_at(path: &std::path::Path, key: &str, to: &str) -> std::io
     std::fs::write(path, out.join("\r\n") + "\r\n")
 }
 
-/// The index of a start option's value as kept (0, the default, when not kept).
+/// The index displayed for a start option (0 when no value is set).
 pub(super) fn current(s: &State, i: usize) -> usize {
     if STARTS[i].key == "graphics_preset" {
         return usize::from(performance_backup_available(s));
     }
     let o = &STARTS[i];
+    if o.key == "fg_backend" && fixed(i) {
+        return usize::from(larp_gpu::slfg::backend_streamline());
+    }
     let kept = match o.store {
         Store::Menu => menu::value(s, o.key),
         Store::Controls => controls_value(o.key),
