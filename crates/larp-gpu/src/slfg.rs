@@ -680,6 +680,27 @@ struct State {
     stepped_down: bool,
     /// The input copies tagged last: kept until a later present.
     kept: Vec<Box<dyn std::any::Any + Send>>,
+    /// Geometry of the last present accepted for frame generation.
+    last_geometry: Option<FrameGeometry>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FrameGeometry {
+    render: [u32; 2],
+    vectors: [u32; 2],
+    back_buffer: [u32; 2],
+    picture: abi::Extent,
+}
+
+impl State {
+    fn geometry_changed(&self, geometry: FrameGeometry) -> bool {
+        self.last_geometry != Some(geometry)
+    }
+
+    fn clear_history(&mut self) {
+        self.last_geometry = None;
+        crate::dlssfg::clear_streamline_camera_history();
+    }
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -719,62 +740,73 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
     let wanted = crate::dlssfg::asked_count();
     let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
     let state = state.get_or_insert_with(State::default);
-    if frame == 0 {
+    let token = if frame == 0 {
         // Reflex is not active: no frame number, no markers, no generation.
         if wanted != 0 {
             once!(warn, "Streamline: a present without a Reflex frame number (Reflex refused?): frame generation needs Reflex");
         }
+        None
+    } else {
+        let token = frame_token(sl, index(frame));
+        if token.is_none() {
+            once!(warn, frame, "Streamline: no frame token");
+        }
+        token
+    };
+    let inputs = crate::dlssfg::for_streamline(wanted != 0 && token.is_some());
+    let Some(token) = token else {
+        state.clear_history();
         switch(functions, state, false, wanted, size);
-        return;
-    }
-    let Some(token) = frame_token(sl, index(frame)) else {
-        once!(warn, frame, "Streamline: no frame token");
         return;
     };
     let viewport = abi::ViewportHandle::new(VIEWPORT_FG);
-    let inputs = if wanted != 0 { crate::dlssfg::for_streamline() } else { None };
-    let tagged = match &inputs {
-        Some(f) => {
-            let constants = f.constants();
-            // SAFETY: constants for this frame and viewport.
-            let code = unsafe { (sl.set_constants)(&constants, token, &viewport) };
-            if code != 0 {
-                once!(warn, "Streamline: slSetConstants: {} ({code})", abi::result_name(code));
-            }
-            let mut depth = abi::Resource::texture(f.depth.as_raw(), INPUT_STATE);
-            let mut vectors = abi::Resource::texture(f.vectors.as_raw(), INPUT_STATE);
-            // DLSS-G maps depth and motion vectors to this part of the back buffer.
-            let picture = picture_extent(crate::planes::aspect_viewport(size), size);
-            let tags = [
-                abi::ResourceTag::new(&mut depth, abi::BUFFER_DEPTH, abi::VALID_UNTIL_PRESENT, abi::Extent::sized(f.render)),
-                abi::ResourceTag::new(&mut vectors, abi::BUFFER_MOTION_VECTORS, abi::VALID_UNTIL_PRESENT, abi::Extent::sized(f.vectors_size)),
-                abi::ResourceTag::new(std::ptr::null_mut(), abi::BUFFER_BACKBUFFER, abi::VALID_UNTIL_PRESENT, picture),
-            ];
-            // SAFETY: tags of live textures of ours in their state of rest;
-            // the lists that wrote them were submitted before this present.
-            let code = unsafe { (sl.set_tag_for_frame)(token, &viewport, tags.as_ptr(), tags.len() as u32, std::ptr::null_mut()) };
-            if code != 0 {
-                once!(warn, "Streamline: slSetTagForFrame: {} ({code})", abi::result_name(code));
-            }
-            once!(
-                info,
-                render = ?f.render,
-                motion_vectors = ?f.vectors_size,
-                back_buffer = ?size,
-                picture = ?picture,
-                camera = f.camera,
-                near = constants.camera_near,
-                far = constants.camera_far,
-                fov = constants.camera_fov,
-                depth_inverted = constants.depth_inverted,
-                jitter = ?constants.jitter_offset,
-                mvec_scale = ?constants.mvec_scale,
-                "Streamline: the first frame with depth and motion vectors tagged"
-            );
-            code == 0
+    let geometry = inputs.as_ref().map(|f| FrameGeometry {
+        render: f.render,
+        vectors: f.vectors_size,
+        back_buffer: size,
+        picture: picture_extent(crate::planes::aspect_viewport(size), size),
+    });
+    let tagged = inputs.as_ref().zip(geometry).is_some_and(|(f, geometry)| {
+        let constants = f.constants(state.geometry_changed(geometry));
+        // SAFETY: constants for this frame and viewport.
+        let code = unsafe { (sl.set_constants)(&constants, token, &viewport) };
+        if code != 0 {
+            once!(warn, "Streamline: slSetConstants: {} ({code})", abi::result_name(code));
+            return false;
         }
-        None => false,
-    };
+        let mut depth = abi::Resource::texture(f.depth.as_raw(), INPUT_STATE);
+        let mut vectors = abi::Resource::texture(f.vectors.as_raw(), INPUT_STATE);
+        let picture = geometry.picture;
+        let tags = [
+            abi::ResourceTag::new(&mut depth, abi::BUFFER_DEPTH, abi::VALID_UNTIL_PRESENT, abi::Extent::sized(f.render)),
+            abi::ResourceTag::new(&mut vectors, abi::BUFFER_MOTION_VECTORS, abi::VALID_UNTIL_PRESENT, abi::Extent::sized(f.vectors_size)),
+            // DLSS-G maps depth and motion vectors to this part of the back buffer.
+            abi::ResourceTag::new(std::ptr::null_mut(), abi::BUFFER_BACKBUFFER, abi::VALID_UNTIL_PRESENT, picture),
+        ];
+        // SAFETY: tags of live textures of ours in their state of rest;
+        // the lists that wrote them were submitted before this present.
+        let code = unsafe { (sl.set_tag_for_frame)(token, &viewport, tags.as_ptr(), tags.len() as u32, std::ptr::null_mut()) };
+        if code != 0 {
+            once!(warn, "Streamline: slSetTagForFrame: {} ({code})", abi::result_name(code));
+            return false;
+        }
+        once!(
+            info,
+            render = ?f.render,
+            motion_vectors = ?f.vectors_size,
+            back_buffer = ?size,
+            picture = ?picture,
+            camera = f.camera,
+            near = constants.camera_near,
+            far = constants.camera_far,
+            fov = constants.camera_fov,
+            depth_inverted = constants.depth_inverted,
+            jitter = ?constants.jitter_offset,
+            mvec_scale = ?constants.mvec_scale,
+            "Streamline: the first frame with depth and motion vectors tagged"
+        );
+        true
+    });
     if !tagged && state.on {
         tracing::debug!(frame, wanted, "Streamline: no usable upscaler inputs for this present");
         // Menus, loads and rejected inputs invalidate the previous frame's tags.
@@ -791,6 +823,11 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
         }
     }
     switch(functions, state, tagged, wanted, size);
+    if tagged && state.on {
+        state.last_geometry = geometry;
+    } else {
+        state.clear_history();
+    }
 }
 
 fn switch(functions: &Functions, state: &mut State, on: bool, wanted: u32, size: [u32; 2]) {
@@ -932,7 +969,11 @@ pub(crate) fn resizing() {
     }
     let Some(set_options) = FUNCTIONS.get().and_then(|f| f.dlssg_set_options) else { return };
     let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(s) = state.as_mut().filter(|s| s.on) {
+    if let Some(s) = state.as_mut() {
+        s.clear_history();
+        if !s.on {
+            return;
+        }
         let options = abi::DlssgOptions::new(abi::DLSSG_OFF);
         let viewport = abi::ViewportHandle::new(VIEWPORT_FG);
         // SAFETY: filled options.
@@ -996,6 +1037,28 @@ pub(crate) fn line(frames: f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn history_resets_after_a_gap_or_geometry_change() {
+        let geometry = FrameGeometry {
+            render: [1488, 832],
+            vectors: [1488, 832],
+            back_buffer: [2560, 1440],
+            picture: abi::Extent::sized([2560, 1440]),
+        };
+        let mut state = State { last_geometry: Some(geometry), ..State::default() };
+        assert!(!state.geometry_changed(geometry));
+        for changed in [
+            FrameGeometry { render: [1712, 960], ..geometry },
+            FrameGeometry { vectors: [1712, 960], ..geometry },
+            FrameGeometry { back_buffer: [3840, 2160], ..geometry },
+            FrameGeometry { picture: abi::Extent { left: 200, width: 2160, ..geometry.picture }, ..geometry },
+        ] {
+            assert!(state.geometry_changed(changed));
+        }
+        state.clear_history();
+        assert!(state.geometry_changed(geometry));
+    }
 
     #[test]
     fn picture_extent_matches_the_displayed_pixels() {

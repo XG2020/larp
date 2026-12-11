@@ -2525,6 +2525,10 @@ pub(crate) struct ForStreamline {
 /// title's camera.
 static SL_EARLIER: Mutex<Option<(View, bool)>> = Mutex::new(None);
 
+pub(crate) fn clear_streamline_camera_history() {
+    *held(&SL_EARLIER) = None;
+}
+
 impl View {
     /// No camera record: the camera at the origin looking down its negative
     /// third axis, with the dispatch's planes, field of view and the render
@@ -2559,15 +2563,14 @@ impl View {
 }
 
 /// The inputs of the frame last submitted, taken (each frame's once), for
-/// Streamline's frame generation; `None` without one or without a usable
-/// camera.
-pub(crate) fn for_streamline() -> Option<ForStreamline> {
-    let inputs = held(&SUBMITTED).take()?;
+/// Streamline's frame generation. Discard the submission when generation
+/// cannot run for the present.
+pub(crate) fn for_streamline(enabled: bool) -> Option<ForStreamline> {
+    let inputs = held(&SUBMITTED).take().filter(|_| enabled)?;
     let recorded = inputs.camera.as_ref().and_then(|camera| View::of(camera, &inputs));
     let camera = recorded.is_some();
     let Some(view) = recorded.or_else(|| View::projection_only(&inputs)) else {
         NO_CAMERA.fetch_add(1, Relaxed);
-        *held(&SL_EARLIER) = None;
         return None;
     };
     let mut earlier_slot = held(&SL_EARLIER);
@@ -2599,8 +2602,9 @@ impl ForStreamline {
     /// pixels as the title's upscaler takes it, and the motion vector scale
     /// to normalised screen space (FidelityFX's scale over the vectors'
     /// size).
-    pub(crate) fn constants(&self) -> crate::slfg::abi::Constants {
+    pub(crate) fn constants(&self, reset_history: bool) -> crate::slfg::abi::Constants {
         use crate::slfg::abi;
+        let reset = reset_history || self.reset;
         let [right, up, forward, at] = self.view.axes();
         let scale = |v: f32| if v == 0.0 { 1.0 } else { v };
         let identity = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
@@ -2609,8 +2613,8 @@ impl ForStreamline {
             camera_view_to_clip: single(&self.view.to_clip),
             clip_to_camera_view: single(&self.view.from_clip),
             clip_to_lens_clip: identity,
-            clip_to_prev_clip: single(&self.view.clip_to_clip_of(&self.earlier)),
-            prev_clip_to_clip: single(&self.earlier.clip_to_clip_of(&self.view)),
+            clip_to_prev_clip: if reset { identity } else { single(&self.view.clip_to_clip_of(&self.earlier)) },
+            prev_clip_to_clip: if reset { identity } else { single(&self.earlier.clip_to_clip_of(&self.view)) },
             jitter_offset: self.jitter,
             mvec_scale: [0, 1].map(|i| scale(self.vectors_scale[i]) / self.vectors_size[i].max(1) as f32),
             camera_pinhole_offset: [0.0, 0.0],
@@ -2626,7 +2630,7 @@ impl ForStreamline {
             depth_inverted: abi::boolean(self.depth_inverted),
             camera_motion_included: abi::TRUE,
             motion_vectors_3d: abi::FALSE,
-            reset: abi::boolean(self.reset),
+            reset: abi::boolean(reset),
             orthographic_projection: abi::FALSE,
             motion_vectors_dilated: abi::FALSE,
             motion_vectors_jittered: abi::boolean(self.vectors_jittered),
