@@ -169,6 +169,32 @@ Windows 11、Ryzen 9 7940HX、32 GiB 内存、RTX 4070 Laptop 8 GiB，NVIDIA 驱
 
 **存档管理。** 用存档副本识别出 4 个槽位，完整导出并恢复至独立数据目录，14 个文件的 SHA-256 全部相同。合成用例另外覆盖了损坏备份、旧格式、同一数据目录的使用锁、目录联接，以及清理指定缓存后保留存档和 DirectStorage 缓存。
 
+## 1.1.18 后续回移
+
+以 `b8001d44` 为基线，对照上游主线 `cc87ef84` 和 v1.3.1-rc.4。以下回移的着色器缓存影响为 `NONE`。 [上游主线快照](https://github.com/larpcity/larp/commit/cc87ef841f62ecbb421258c662a156ce0e08e13e) · [v1.3.1-rc.4](https://github.com/larpcity/larp/releases/tag/v1.3.1-rc.4)
+
+| 路径 | 回移内容 |
+| --- | --- |
+| Streamline 画面范围 | 把黑边内的画面矩形交给 DLSS-G，使深度和运动矢量与画面区域对齐。无黑边时传整张缓冲区。上游在 RTX 5070 Ti 的 21:9 显示器以 16:9 无边框和 2× 补帧验证过运动轮廓拖影。 [#5190](https://github.com/larpcity/larp/issues/5190) · [#5193](https://github.com/larpcity/larp/pull/5193) |
+| Streamline 补帧历史 | 菜单、加载、输入被拒或画面尺寸变化后，以恢复呈现时的游戏相机数据开始新的插帧历史。 [#590](https://github.com/larpcity/larp/pull/590) |
+| NGX 与 F10 | NGX 返回功能不支持或找不到功能时，在当次运行停用 DLSS 补帧并在 F10 显示原因。F10 的补帧后端一行显示启动器指定的 NGX 或 Streamline。未锁定帧率时，F10 修改上限立即生效。 [#4418](https://github.com/larpcity/larp/pull/4418) · [#5614](https://github.com/larpcity/larp/pull/5614) · [#3563](https://github.com/larpcity/larp/pull/3563) |
+| D3D12 纹理复制 | 限制深度纹理副本的 mip 和数组切片范围。检查纹理读回的子资源索引、D3D12 失败返回值和缓冲区大小。 [#5576](https://github.com/larpcity/larp/pull/5576) · [#5681](https://github.com/larpcity/larp/pull/5681) |
+
+原生呈现路径下，XeSS-SR 会暂停 DLSS 补帧。帧生成器设为「自动」时，若当前显卡和运行库支持 FSR 补帧，会选择 FSR。Streamline 交换链使用 DLSS-G。
+
+### NVIDIA 上的 Intel XeSS-FG
+
+Intel XeSS-FG 使用 `libxess_fg.dll`、XeLL 和自己的 DXGI 交换链。切换到另一套帧生成需要重建交换链。Streamline v2.14.16 的公开帧生成入口使用 DLSS-G。Intel SDK v3.0.2 的 Streamline 兼容改动让 XeLL 可接收 Streamline 的 D3D12 设备代理。 [Streamline 功能列表](https://github.com/NVIDIA-RTX/Streamline/blob/v2.14.16/include/sl_core_types.h#L224-L264) · [Intel 发行说明](https://github.com/intel/xess/releases/tag/v3.0.2) · [Intel 交换链要求](https://github.com/intel/xess/blob/v3.0.2/doc/xess_fg_developer_guide_english.md#compatibility-with-third-party-frame-generation-software)
+
+Windows 10 19045、RTX 3060、驱动 610.88 的独立验证中，Intel SDK 成功创建 XeLL、1280×720 DXGI 交换链并开关帧生成。SDK 报告最大插入一帧，对应 2×。这项验证覆盖原生 Intel 路径的初始化和退出。游戏内运动矢量、菜单切换和实际呈现帧数需在接入后验证。上游 PR #2422 的当前提交只在原生 Windows AMD 上启用，RTX 3080 的 2× 记录来自另行适配的原型。 [Intel 设备要求](https://github.com/intel/xess/blob/v3.0.2/doc/xess_fg_developer_guide_english.md#requirements) · [#2422](https://github.com/larpcity/larp/pull/2422) · [RTX 3080 原型](https://github.com/larpcity/larp/pull/2422#issuecomment-7502249766)
+
+### 待复测
+
+- XeSS-SR 的原生 AA 若返回固定的 1920×1080 输入，就无法满足当前 16 像素对齐。该边界已有单测，当前代码会在本次运行回退到可用的超分。 [输入范围检查](../crates/larp-gpu/src/xess.rs)
+- 上游有原生补帧线程与游戏提交线程共用图形队列时在 NVIDIA 驱动中崩溃的报告。#5673 涉及该队列全部提交的锁顺序，回移需要适配旧底包并做长程对照。 [#4785](https://github.com/larpcity/larp/issues/4785) · [#5673](https://github.com/larpcity/larp/pull/5673)
+
+使用 Rust 1.98.1 完成 diagnostics 检查和 Release 构建。工作区中 4 项着色器硬件测试需要 Shader Model 6.6，本机系统 D3D12 只报告 6.5，原始 `b8001d44` 也出现相同结果。略过这 4 项后，591 项通过，29 项忽略。Windows 原生 PSO 作用域回归以及 RTX 3060 上的冷、热 PSO 计算验证通过。
+
 ## 低内存候选待验证
 
 - 限制 DirectStorage 默认线程数。当前默认自动按可用逻辑处理器启动。在本机 32 GiB 上，`a9a94f5` 的内存限制会把默认线程数从 32 降至 12。可从高级启动设置对照两档。各一轮实测输入解锁为 69.7 和 72.1 秒，进场后镜头和绘制量不同，帧时间仍需同路线对照。 [#1549](https://github.com/larpcity/larp/pull/1549)
