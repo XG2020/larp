@@ -720,8 +720,8 @@ fn view(s: &State) -> View {
             } else {
                 vec![t("look.console.next").to_owned()]
             };
-            if super::extra::fixed(i) {
-                notes.push(larp_core::i18n::format("look.start.fixed_by", &[&o.first.unwrap_or("")]));
+            if let Some(var) = super::extra::fixed_source(i) {
+                notes.push(larp_core::i18n::format("look.start.fixed_by", &[&var]));
             }
             (
                 t(&format!("look.start.{}.label", o.key)).to_owned(),

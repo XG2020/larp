@@ -62,11 +62,12 @@ function Set-LauncherOptions([string]$path, [hashtable]$validOptions) {
     }
 }
 
-# Keep each older option file's allowlist compatible with launchers that
-# share this profile.
+# Read manually added ultrawide choices from older profiles. The launcher
+# saves new ultrawide overrides separately so older releases can share them.
+$ultrawideResolutions = '3440x1440|3840x1200|5120x1440'
 Set-LauncherOptions (Join-Path $here 'startup-options.ini') @{
     LARP_DISPLAY_MODE = '^(windowed|borderless)$'
-    LARP_RESOLUTION = '^(1280x720|1664x936|1920x1080|2560x1440|3840x2160)$'
+    LARP_RESOLUTION = "^(1280x720|1664x936|1920x1080|2560x1440|3840x2160|$ultrawideResolutions)$"
     LARP_HDR = '^[01]$'
     LARP_STRETCH = '^[01]$'
     LARP_CONTROLS = '^(auto|mnk|pad)$'
@@ -80,6 +81,9 @@ Set-LauncherOptions (Join-Path $here 'startup-options.ini') @{
     LARP_MFG_UNLOCKER = '^[01]$'
     LARP_CVV = '^[01]$'
     LARP_DARK_TITLE = '^(auto|0|1)$'
+}
+Set-LauncherOptions (Join-Path $here 'ultrawide-options.ini') @{
+    LARP_RESOLUTION = "^($ultrawideResolutions)$"
 }
 Set-LauncherOptions (Join-Path $here 'directstorage-options.ini') @{
     LARP_DSTORAGE_WORKERS = '^(auto|[1-9]|[1-5][0-9]|6[0-4])$'

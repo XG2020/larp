@@ -4,7 +4,20 @@
 
 上游已迁至 Forgejo。本轮以 1.1.18 工作分支的 `40a261ec` 为起点，对照 2026-12-11 查阅的主分支 `cc87ef84` 和 Windows NVIDIA 发布分支 `release/v1.3.1` 的 `072601bb`。该发布分支比 `v1.3.1-rc.4` 多出的 #4870 会在 `larp recommend` 显示 CPU 型号。裸标签 `v1.3.1` 所在分支面向 AMD RDNA 2。此前的实测保留原报告链接。[Forgejo PR 列表](https://git.larpcity.xyz/larpcity/larp/pulls) · [主分支快照](https://git.larpcity.xyz/larpcity/larp/commit/cc87ef841f62ecbb421258c662a156ce0e08e13e) · [NVIDIA 发布分支快照](https://git.larpcity.xyz/larpcity/larp/commit/072601bbce332bbc5fe06e894ff8777d492db07a)
 
-## 1.1.19 完整便携包
+## 1.1.19 屏幕修复版
+
+| 上游补丁 | 本次回移与验证 |
+| --- | --- |
+| [#716](https://git.larpcity.xyz/larpcity/larp/pulls/716) | 高分辨率间接光照的计算任务最多分四段提交。RTX 3060 读回的调度组数在 3440×1440 从 65,535 恢复到 154,800，在 3840×2160 从 65,535 恢复到 259,200。 |
+| [#1117](https://git.larpcity.xyz/larpcity/larp/pulls/1117) | 零售版 1.0.2.1 新增 3840×1200 原生 SDR。便携启动器可选择 3440×1440、3840×1200 和 5120×1440。用成品解出的启动脚本验证了新旧配置在 Series S 和 Series X 下传给子进程的值。 |
+| [#2668](https://git.larpcity.xyz/larpcity/larp/pulls/2668) | 原生超宽下，使用居中 HUD 的过场将上下黑边延伸到屏幕两侧。合成器的 10 组 SDR 和 HDR10 像素读回覆盖了两侧黑边、居中内容、单侧暗像素与自定义 HUD。 |
+| [#1422](https://git.larpcity.xyz/larpcity/larp/pulls/1422) | 沿用游戏设置时，Alt+Enter 成功切换后会保存窗口模式。已验证 Win32 窗口销毁后恢复到新窗口、重启读取保存值，以及显式启动覆盖的优先级。 |
+
+屏幕修复版 EXE 为 245,660,160 字节，SHA-256 为 `B9B5EE4A686FD1BBA77BB37E3D9873AC6D494E3E9B2CFCB9E7CA5B3D5C080F6E`。从该文件解包，核对了 CLI 版本、243 个着色器及元数据文件、Intel 和 NVIDIA 库签名、XeLL 缺件恢复、两枚图标和修改器／个人电台四种开关组合。中文「使用说明」在两种窗口尺寸下均显示三档超宽和 Alt+Enter 的保存规则。
+
+工作区测试 636 项通过、31 项标记忽略。另用 Microsoft Agility SDK 1.620.2 在 RTX 3060 上跑过 4 项 SM6.6 着色器测试、间接调度和原生 PSO 冷热回读。DRED 下 XeFG 在两个尺寸和两种撕裂设置下，每组 24 次提交中有 23 次由 Intel SDK 报告呈现两帧。诊断构建检查与 Release 编译通过。着色器缓存影响为 `NONE`。本机缺少可用的游戏数据和 D3D12 Debug Layer，实体超宽屏上的游戏内画面和帧时间仍待实测。
+
+## 1.1.19 初版完整便携包
 
 中文 F4 修改器和个人电台随同一个 EXE 分发，可在「模组管理」独立启用。对最终 EXE 分别实测两项都关、只开 F4、只开电台、两项都开。各组合均部署了对应的插件和依赖。测试还核对了中文菜单与 F4 配置、曲库目录绑定、站名，以及切换后原配置、键位与存档的完整性。启动器图标的 10 个尺寸逐帧匹配原 ICO，包内游戏窗口 ICO 匹配独立的去白底版本。内置「使用说明」在两种窗口尺寸下均可滚动至末尾。
 

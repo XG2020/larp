@@ -1,5 +1,4 @@
-//! Where the user's files live: each from its environment variable, else
-//! the default.
+//! The layer's startup configuration, including where the user's files live.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -39,6 +38,21 @@ impl Config {
     pub fn data_subdir(&self, sub: &str) -> Result<PathBuf> {
         subdir(&self.data_dir, sub)
     }
+}
+
+/// The first valid startup display mode and its variable. `true` means borderless.
+pub fn display_mode_override() -> Option<(&'static str, bool)> {
+    display_mode_from(|key| std::env::var(key).ok())
+}
+
+fn display_mode_from(value: impl Fn(&str) -> Option<String>) -> Option<(&'static str, bool)> {
+    ["LARP_DISPLAY_MODE", "DARNER_DISPLAY_MODE"].into_iter().find_map(|key| {
+        match value(key)?.trim().to_ascii_lowercase().as_str() {
+            "windowed" => Some((key, false)),
+            "borderless" | "borderless-fullscreen" | "borderless_fullscreen" | "fullscreen" | "exclusive" => Some((key, true)),
+            _ => None,
+        }
+    })
 }
 
 fn subdir(root: &Path, sub: &str) -> Result<PathBuf> {
@@ -94,6 +108,22 @@ fn default_dir(name: &str) -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn display_override_uses_the_first_valid_value() {
+        let mode = |current: Option<&str>, legacy: Option<&str>| {
+            display_mode_from(|key| {
+                (if key == "LARP_DISPLAY_MODE" { current } else { legacy }).map(str::to_owned)
+            })
+        };
+        assert_eq!(mode(Some(" WINDOWED "), Some("fullscreen")), Some(("LARP_DISPLAY_MODE", false)));
+        assert_eq!(mode(Some("borderless"), Some("windowed")), Some(("LARP_DISPLAY_MODE", true)));
+        assert_eq!(mode(None, Some(" Windowed ")), Some(("DARNER_DISPLAY_MODE", false)));
+        assert_eq!(mode(Some("  "), Some(" EXCLUSIVE ")), Some(("DARNER_DISPLAY_MODE", true)));
+        assert_eq!(mode(Some("other"), Some("borderless_fullscreen")), Some(("DARNER_DISPLAY_MODE", true)));
+        assert_eq!(mode(None, None), None);
+        assert_eq!(mode(Some(""), Some("other")), None);
+    }
 
     fn env(v: &str) -> Option<&OsStr> {
         Some(OsStr::new(v))

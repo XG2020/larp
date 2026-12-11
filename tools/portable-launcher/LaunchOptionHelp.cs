@@ -28,13 +28,13 @@ internal static class LaunchOptionHelp
 
     private static readonly Dictionary<string, Entry> Advanced = new Dictionary<string, Entry> {
         { "LARP_DISPLAY_MODE", new Entry("显示模式",
-            "想边玩边看桌面，选「窗口」。想让游戏铺满屏幕，选「无边框全屏」。游戏中也能用 Alt + Enter 切换。") },
+            "游戏中用 Alt + Enter 切换窗口和无边框全屏。没有启动覆盖时会记住下次启动的模式。这里指定的模式优先。") },
         { "LARP_RESOLUTION", new Entry("输出分辨率",
-            "决定最终画面有多少像素。分辨率越高通常越清楚，也更吃显卡。帧率低时可以先试 1920 × 1080。") },
+            "零售版 1.0.2.1 可选 3440 × 1440、3840 × 1200、5120 × 1440 三档原生 SDR 超宽分辨率。沿用游戏设置时可在 F10 更改，重启生效。") },
         { "LARP_HDR", new Entry("HDR10",
             "让支持 HDR 的屏幕显示更丰富的亮暗。屏幕支持且 Windows 里已打开 HDR 时再开启。普通屏幕选「关闭」。") },
         { "LARP_STRETCH", new Entry("拉伸画面",
-            "屏幕和游戏画面比例不同时，开启会拉满画面，人物可能变宽或变窄。平时关闭以保留比例，想去黑边时再试。") },
+            "屏幕和游戏画面比例不同时，开启会拉满画面，关闭可保留原比例。原生超宽使用居中 HUD 时，过场的上下黑边会延伸到两侧。") },
         { "LARP_DARK_TITLE", new Entry("窗口标题栏主题",
             "只改游戏窗口顶栏的颜色。平时选「系统主题」随 Windows 明暗变化。想固定深色就选「深色」，想保留游戏原样就选「窗口原主题」。") },
         { "LARP_CONTROLS", new Entry("输入方式",

@@ -62,8 +62,10 @@ internal sealed class StartupOptionValues
         {
             case "LARP_DISPLAY_MODE":
                 string display = (Environment.GetEnvironmentVariable("DARNER_DISPLAY_MODE") ?? "").Trim().ToLowerInvariant();
-                return Menu("display_mode") == "borderless" || display == "borderless" || display == "borderless-fullscreen"
-                    || display == "borderless_fullscreen" || display == "fullscreen" || display == "exclusive" ? "borderless" : "windowed";
+                if (display == "windowed") return "windowed";
+                if (display == "borderless" || display == "borderless-fullscreen" || display == "borderless_fullscreen"
+                    || display == "fullscreen" || display == "exclusive") return "borderless";
+                return Menu("display_mode") == "borderless" ? "borderless" : "windowed";
             case "LARP_RESOLUTION": return resolution;
             case "LARP_HDR": return "0";
             case "LARP_STRETCH": return Menu("stretch") == "1" ? "1" : "0";
@@ -138,9 +140,13 @@ internal sealed class StartupOptionValues
             case "1080p": case "1920x1080": return "1920x1080";
             case "936p": case "1664x936": return "1664x936";
             case "720p": case "1280x720": return "1280x720";
-            case "5120x1440": case "3440x1440": return value;
-            default: return null;
+            default: return IsNativeUltrawide(value) ? value : null;
         }
+    }
+
+    internal static bool IsNativeUltrawide(string value)
+    {
+        return value == "3440x1440" || value == "3840x1200" || value == "5120x1440";
     }
 
     private static uint ReadTitleId(string gameDirectory)
@@ -210,9 +216,9 @@ internal sealed class StartupOptionValues
         return key.Length != 0 && (!comments || key[0] != '[');
     }
 
-    internal static void SaveOverrides(string path, Dictionary<string, string> edits)
+    internal static void SaveOverrides(string path, Dictionary<string, string> edits, Func<string, string, bool> remove = null)
     {
-        if (edits.Count == 0) return;
+        if (edits.Count == 0 && remove == null) return;
         string original = ReadText(path);
         var current = ReadValues(original, true, StringComparer.OrdinalIgnoreCase, true);
         var changed = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -223,19 +229,22 @@ internal sealed class StartupOptionValues
             if (edit.Value.Length == 0 ? present : !String.Equals(previous, edit.Value, StringComparison.OrdinalIgnoreCase))
                 changed.Add(edit.Key, edit.Value);
         }
-        if (changed.Count == 0) return;
+        if (changed.Count == 0 && remove == null) return;
 
         // Keep unrelated entries and comments, and clear even duplicated
         // assignments of the keys the user explicitly reset.
         string newline = original.Contains("\r\n") ? "\r\n" : "\n";
         var output = new StringBuilder();
+        bool removed = false;
         using (var reader = new StringReader(original))
         {
             for (string line = reader.ReadLine(); line != null; line = reader.ReadLine())
             {
                 string key, value;
-                if (ReadEntry(line, true, out key, out value) && changed.ContainsKey(key))
+                if (ReadEntry(line, true, out key, out value) &&
+                    (changed.ContainsKey(key) || (remove != null && remove(key, value))))
                 {
+                    removed = true;
                     int comment = line.IndexOfAny(CommentChars);
                     if (comment >= 0) output.Append(line.Substring(comment)).Append(newline);
                 }
@@ -244,6 +253,7 @@ internal sealed class StartupOptionValues
         }
         foreach (var edit in changed)
             if (edit.Value.Length != 0) output.Append(edit.Key).Append('=').Append(edit.Value).Append(newline);
-        LauncherFiles.WriteText(path, output.ToString());
+        if (removed || changed.Count != 0)
+            LauncherFiles.WriteText(path, output.ToString());
     }
 }

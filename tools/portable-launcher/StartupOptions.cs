@@ -39,12 +39,17 @@ internal static class StartupOptionsDialog
         internal OptionOverrides(string directory, string file)
         {
             path = Path.Combine(directory, file);
-            Values = StartupOptionValues.ReadOverrides(path);
+            Values = Read();
         }
 
-        internal void Save()
+        internal Dictionary<string, string> Read()
         {
-            StartupOptionValues.SaveOverrides(path, Edits);
+            return StartupOptionValues.ReadOverrides(path);
+        }
+
+        internal void Save(Func<string, string, bool> remove = null)
+        {
+            StartupOptionValues.SaveOverrides(path, Edits, remove);
         }
     }
 
@@ -57,12 +62,15 @@ internal static class StartupOptionsDialog
         private static readonly Color Accent = Color.FromArgb(37, 83, 190);
         private static readonly Color Pale = Color.FromArgb(231, 239, 252);
         private static readonly Choice[] Switches = { new Choice("1", "开启"), new Choice("0", "关闭") };
+        private const string DisplayModeKey = "LARP_DISPLAY_MODE";
+        private const string ResolutionKey = "LARP_RESOLUTION";
         private const string DirectStorageKey = "LARP_DSTORAGE_WORKERS";
         private const string ResidencyKey = "LARP_RESIDENCY_ALIAS_POOL";
         private const string AliasSharingKey = "LARP_ALIAS_SHARE";
         private const string FrameGenerationBackendKey = "LARP_FG_BACKEND";
 
         private readonly OptionOverrides startupOverrides;
+        private readonly OptionOverrides ultrawideOverrides;
         private readonly OptionOverrides directStorageOverrides;
         private readonly OptionOverrides residencyOverrides;
         private readonly OptionOverrides aliasSharingOverrides;
@@ -76,6 +84,7 @@ internal static class StartupOptionsDialog
         internal StartupOptionsForm(string stateDirectory, string gameDirectory) : base(true, false)
         {
             startupOverrides = new OptionOverrides(stateDirectory, "startup-options.ini");
+            ultrawideOverrides = new OptionOverrides(stateDirectory, "ultrawide-options.ini");
             directStorageOverrides = new OptionOverrides(stateDirectory, "directstorage-options.ini");
             residencyOverrides = new OptionOverrides(stateDirectory, "residency-options.ini");
             aliasSharingOverrides = new OptionOverrides(stateDirectory, "alias-sharing-options.ini");
@@ -127,19 +136,20 @@ internal static class StartupOptionsDialog
             layout.Controls.Add(scroll, 0, 1);
             layout.Controls.Add(BuildGuide(), 0, 2);
             layout.Controls.Add(BuildActions(), 0, 3);
-            ShowGuide(LaunchOptionHelp.For("LARP_DISPLAY_MODE"));
+            ShowGuide(LaunchOptionHelp.For(DisplayModeKey));
             BuildChrome();
         }
 
         private void BuildOptions(TableLayoutPanel options)
         {
             AddHeading(options, "显示");
-            AddField(options, "LARP_DISPLAY_MODE",
+            AddField(options, DisplayModeKey,
                 new Choice("windowed", "窗口"), new Choice("borderless", "无边框全屏"));
-            AddField(options, "LARP_RESOLUTION",
+            AddField(options, ResolutionKey,
                 new Choice("1280x720", "1280 × 720"), new Choice("1664x936", "1664 × 936"),
                 new Choice("1920x1080", "1920 × 1080"), new Choice("2560x1440", "2560 × 1440"),
-                new Choice("3840x2160", "3840 × 2160"));
+                new Choice("3840x2160", "3840 × 2160"), new Choice("3440x1440", "3440 × 1440"),
+                new Choice("3840x1200", "3840 × 1200"), new Choice("5120x1440", "5120 × 1440"));
             AddField(options, "LARP_HDR", Switches);
             AddField(options, "LARP_STRETCH", Switches);
             AddField(options, "LARP_DARK_TITLE",
@@ -260,21 +270,26 @@ internal static class StartupOptionsDialog
             field.MouseEnter += explain;
             label.MouseEnter += explain;
             string effective = inherited.Inherited(key);
-            Choice defaultChoice = Array.Find(choices, choice => choice.Value == effective);
+            Choice inheritedChoice = Array.Find(choices, choice => choice.Value == effective);
+            bool displayOption = key == DisplayModeKey || key == ResolutionKey;
+            Choice defaultChoice = displayOption ? null : inheritedChoice;
             if (defaultChoice == null)
             {
                 // Both buttons can still use a game-selected resolution or
                 // its own console preset. A worker count can stay automatic.
                 string description = key == "LARP_PRELOAD_THREADS" ? "自动检测" :
                     effective == null ? "游戏主机预设" : effective.Replace("x", " × ");
+                if (displayOption && effective != null)
+                    description = "沿用游戏设置（" + (inheritedChoice == null ? description : inheritedChoice.ToString()) + "）";
                 defaultChoice = new Choice("", description);
                 field.Items.Add(defaultChoice);
             }
             field.Items.AddRange(choices);
             string saved;
             Choice selected = defaultChoice;
-            var savedValues = key == FrameGenerationBackendKey && xefgOverrides.Values.ContainsKey(key)
-                ? xefgOverrides.Values : OverridesFor(key).Values;
+            var extra = ExtraOverridesFor(key);
+            var savedValues = extra != null && extra.Values.ContainsKey(key)
+                ? extra.Values : OverridesFor(key).Values;
             if (!fileControlsDriving && savedValues.TryGetValue(key, out saved))
             {
                 selected = Array.Find(choices, choice => choice.Value.Equals(saved, StringComparison.OrdinalIgnoreCase));
@@ -307,17 +322,29 @@ internal static class StartupOptionsDialog
             }
         }
 
+        private OptionOverrides ExtraOverridesFor(string key)
+        {
+            switch (key)
+            {
+                case ResolutionKey: return ultrawideOverrides;
+                case FrameGenerationBackendKey: return xefgOverrides;
+                default: return null;
+            }
+        }
+
         private void RecordEdit(string key, string value)
         {
             var edits = OverridesFor(key).Edits;
-            bool useXeFg = key == FrameGenerationBackendKey && value == "xefg";
+            bool useExtraOverride = (key == ResolutionKey && StartupOptionValues.IsNativeUltrawide(value))
+                || (key == FrameGenerationBackendKey && value == "xefg");
             // Keep the legacy option file readable by older launchers sharing this profile.
-            if (value == null || useXeFg) edits.Remove(key);
+            if (value == null || useExtraOverride) edits.Remove(key);
             else edits[key] = value;
 
-            if (key != FrameGenerationBackendKey) return;
-            if (value == null) xefgOverrides.Edits.Remove(key);
-            else xefgOverrides.Edits[key] = useXeFg ? value : "";
+            var extra = ExtraOverridesFor(key);
+            if (extra == null) return;
+            if (value == null) extra.Edits.Remove(key);
+            else extra.Edits[key] = useExtraOverride ? value : "";
         }
 
         private Control BuildActions()
@@ -359,7 +386,7 @@ internal static class StartupOptionsDialog
         {
             try
             {
-                startupOverrides.Save();
+                SaveDisplayOverrides();
                 directStorageOverrides.Save();
                 residencyOverrides.Save();
                 aliasSharingOverrides.Save();
@@ -369,6 +396,27 @@ internal static class StartupOptionsDialog
             }
             catch (IOException error) { ShowSaveError(error); }
             catch (UnauthorizedAccessException error) { ShowSaveError(error); }
+        }
+
+        private void SaveDisplayOverrides()
+        {
+            string size;
+            if (!ultrawideOverrides.Edits.TryGetValue(ResolutionKey, out size) &&
+                !ultrawideOverrides.Read().TryGetValue(ResolutionKey, out size))
+            {
+                startupOverrides.Read().TryGetValue(ResolutionKey, out size);
+                size = (size ?? "").ToLowerInvariant();
+                if (StartupOptionValues.IsNativeUltrawide(size))
+                    ultrawideOverrides.Edits[ResolutionKey] = size;
+            }
+
+            // Save a new ultrawide value before removing its old assignment.
+            // Keep any standard resolution for old releases.
+            bool wide = StartupOptionValues.IsNativeUltrawide((size ?? "").ToLowerInvariant());
+            if (wide) ultrawideOverrides.Save();
+            startupOverrides.Save((key, value) => key.Equals(ResolutionKey, StringComparison.OrdinalIgnoreCase)
+                && StartupOptionValues.IsNativeUltrawide(value.ToLowerInvariant()));
+            if (!wide) ultrawideOverrides.Save();
         }
 
         private void ShowSaveError(Exception error)

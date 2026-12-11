@@ -191,6 +191,15 @@ internal static class Probe
             "The Streamline guide should follow the bundled SDK.");
         Check(controls.Any(control => control.Name == "SaveGuide"), "Missing save-management help.");
         Check(controls.Any(control => control.Name == "ModsGuide"), "Missing mod-management help.");
+        var displayHelp = controls.OfType<Label>().Where(label => label.Text.Contains("3840 \u00d7 1200")).ToArray();
+        Check(displayHelp.Length == 1 && displayHelp[0].Text.Contains("3440 \u00d7 1440") &&
+              displayHelp[0].Text.Contains("5120 \u00d7 1440") && displayHelp[0].Text.Contains("SDR") &&
+              displayHelp[0].Text.Contains("F10"), "Missing native ultrawide settings in usage help.");
+        Check(controls.OfType<Label>().Any(label => label.Text.Contains("Alt + Enter") &&
+              label.Text.Contains("\u8bb0\u4f4f")), "Missing Alt+Enter persistence in usage help.");
+        foreach (var label in displayHelp)
+            Check(label.ClientSize.Height >= label.GetPreferredSize(new Size(label.ClientSize.Width, 0)).Height,
+                  "The ultrawide settings are clipped at " + page.ClientSize + ".");
         if (guide != null)
         {
             var labels = Descendants(guide).OfType<Label>().ToArray();
@@ -226,7 +235,7 @@ internal static class Probe
         return Descendants(dialog).OfType<ComboBox>().SingleOrDefault(item => item.Name == "LARP_FG_BACKEND");
     }
 
-    private static string BackendValue(object item)
+    private static string OptionValue(object item)
     {
         return (string)item.GetType().GetField("Value", Instance).GetValue(item);
     }
@@ -249,10 +258,10 @@ internal static class Probe
             var choices = new List<string> { "", "ngx" };
             if (streamline) choices.Add("streamline");
             if (xefg) choices.Add("xefg");
-            Check(backend.Items.Cast<object>().Select(BackendValue).SequenceEqual(choices), "Incorrect backend choices.");
-            Check(BackendValue(backend.SelectedItem) == legacyValue, "Legacy backend selection was not restored.");
+            Check(backend.Items.Cast<object>().Select(OptionValue).SequenceEqual(choices), "Incorrect backend choices.");
+            Check(OptionValue(backend.SelectedItem) == legacyValue, "Legacy backend selection was not restored.");
             if (!xefg) return;
-            backend.SelectedItem = backend.Items.Cast<object>().Single(item => BackendValue(item) == "xefg");
+            backend.SelectedItem = backend.Items.Cast<object>().Single(item => OptionValue(item) == "xefg");
             Click(ButtonOn(dialog, "StartupOptionsSave"));
             Check(dialog.DialogResult == DialogResult.OK, "Saving XeFG did not close the dialog.");
         }
@@ -261,8 +270,8 @@ internal static class Probe
         using (var dialog = open())
         {
             var backend = Backend(dialog);
-            Check(BackendValue(backend.SelectedItem) == "xefg", "XeFG was not restored over a legacy backend.");
-            backend.SelectedItem = backend.Items.Cast<object>().Single(item => BackendValue(item) == "ngx");
+            Check(OptionValue(backend.SelectedItem) == "xefg", "XeFG was not restored over a legacy backend.");
+            backend.SelectedItem = backend.Items.Cast<object>().Single(item => OptionValue(item) == "ngx");
             Click(ButtonOn(dialog, "StartupOptionsSave"));
         }
         Check(File.ReadAllLines(legacyPath).Contains("LARP_FG_BACKEND=ngx"), "Switching back to NGX was not saved.");
@@ -270,11 +279,153 @@ internal static class Probe
             "An obsolete XeFG override would shadow a new backend selection.");
         using (var dialog = open())
         {
-            Check(BackendValue(Backend(dialog).SelectedItem) == "ngx", "NGX selection was not restored.");
+            Check(OptionValue(Backend(dialog).SelectedItem) == "ngx", "NGX selection was not restored.");
             Click(ButtonOn(dialog, "StartupOptionsRestoreDefaults"));
             Click(ButtonOn(dialog, "StartupOptionsSave"));
         }
         Check(File.ReadAllText(legacyPath).Trim() == "# Existing profile", "Automatic backend should clear its override.");
+    }
+
+    private static void CheckResolutionOptions(Assembly exe, string profile)
+    {
+        var type = exe.GetType("StartupOptionsDialog+StartupOptionsForm", true);
+        Func<Form> open = () => (Form)Activator.CreateInstance(type, Instance, null, new object[] { profile, "" }, null);
+        Func<Form, ComboBox> output = dialog => Descendants(dialog).OfType<ComboBox>().Single(item => item.Name == "LARP_RESOLUTION");
+        string title = Directory.CreateDirectory(Path.Combine(profile, "data", "00000000")).FullName;
+        string settings = Path.Combine(title, "settings.ini");
+        string legacy = Path.Combine(profile, "startup-options.ini");
+        string ultrawide = Path.Combine(profile, "ultrawide-options.ini");
+        const string legacyText = "# Existing profile\r\nLARP_DISPLAY_MODE=borderless\r\nLARP_RESOLUTION=1920x1080\r\n";
+        string titleSettings = "[picture]\nresolution = " + ((3840 << 16) | 1200).ToString(System.Globalization.CultureInfo.InvariantCulture) + "\n";
+        File.WriteAllText(legacy, legacyText);
+        File.WriteAllText(settings, titleSettings);
+
+        string[] modes = { "3440x1440", "3840x1200", "5120x1440" };
+        string previous = "1920x1080";
+        foreach (string mode in modes)
+        {
+            using (var dialog = open())
+            {
+                var size = output(dialog);
+                Check(OptionValue(size.SelectedItem) == previous, previous + " was not restored.");
+                size.SelectedItem = size.Items.Cast<object>().Single(item => OptionValue(item) == mode);
+                Click(ButtonOn(dialog, "StartupOptionsSave"));
+                Check(dialog.DialogResult == DialogResult.OK, mode + " did not save.");
+            }
+            Check(File.ReadAllText(legacy) == legacyText, "Selecting " + mode + " changed the older launcher's settings.");
+            Check(File.ReadAllLines(ultrawide).Contains("LARP_RESOLUTION=" + mode), mode + " missing from the ultrawide options.");
+            previous = mode;
+        }
+        using (var dialog = open())
+        {
+            var size = output(dialog);
+            Check(OptionValue(size.SelectedItem) == previous, previous + " did not override the old profile.");
+            size.SelectedItem = size.Items.Cast<object>().Single(item => OptionValue(item) == "2560x1440");
+            Click(ButtonOn(dialog, "StartupOptionsSave"));
+        }
+        Check(File.ReadAllLines(legacy).Contains("LARP_RESOLUTION=2560x1440"), "Standard resolution did not save to the old profile.");
+        Check(!File.ReadAllLines(ultrawide).Any(line => line.StartsWith("LARP_RESOLUTION=", StringComparison.Ordinal)),
+            "An old ultrawide override would shadow the new standard resolution.");
+        using (var dialog = open())
+        {
+            var size = output(dialog);
+            var inherited = size.Items.Cast<object>().Single(item => OptionValue(item) == "");
+            Check(inherited.ToString().Contains("3840 \u00d7 1200"), "The inherited packed resolution was not recognized or labeled.");
+            size.SelectedItem = inherited;
+            Click(ButtonOn(dialog, "StartupOptionsSave"));
+        }
+        var saved = File.ReadAllLines(legacy);
+        Check(saved.Contains("LARP_DISPLAY_MODE=borderless") && !saved.Any(line => line.StartsWith("LARP_RESOLUTION=", StringComparison.Ordinal)),
+            "Selecting the inherited resolution should only clear the resolution override.");
+        Check(File.ReadAllText(settings) == titleSettings, "Launcher overrides changed the resolution saved from the game.");
+
+        const string handWritten = legacyText + " larp_resolution = 3840X1200 ; keep this note\r\n";
+        File.Delete(ultrawide);
+        File.WriteAllText(legacy, handWritten);
+        using (var dialog = open())
+        {
+            Check(OptionValue(output(dialog).SelectedItem) == "3840x1200", "The manually saved ultrawide choice was not restored.");
+            Click(ButtonOn(dialog, "StartupOptionsCancel"));
+        }
+        Check(File.ReadAllText(legacy) == handWritten && !File.Exists(ultrawide), "Opening and canceling migrated the legacy resolution.");
+        using (var dialog = open())
+        {
+            Click(ButtonOn(dialog, "StartupOptionsSave"));
+            Check(dialog.DialogResult == DialogResult.OK, "Saving did not migrate the manual ultrawide choice.");
+        }
+        Check(File.ReadAllText(legacy) == legacyText + "; keep this note\r\n",
+            "Migration removed the standard backup resolution or comments.");
+        Check(File.ReadAllLines(ultrawide).Contains("LARP_RESOLUTION=3840x1200"), "Manual resolution was not migrated into the new options file.");
+
+        File.WriteAllText(legacy, "LARP_RESOLUTION=3440x1440\r\n" + legacyText);
+        using (var dialog = open())
+        {
+            var size = output(dialog);
+            Check(OptionValue(size.SelectedItem) == "3840x1200", "The new file should override a manual legacy setting.");
+            size.SelectedItem = size.Items.Cast<object>().Single(item => OptionValue(item) == "5120x1440");
+            Click(ButtonOn(dialog, "StartupOptionsSave"));
+        }
+        Check(File.ReadAllText(legacy) == legacyText, "Switching ultrawide choices should only remove the legacy ultrawide line.");
+        Check(File.ReadAllLines(ultrawide).Contains("LARP_RESOLUTION=5120x1440"), "The new ultrawide choice should replace the migrated one.");
+
+        File.WriteAllText(legacy, "LARP_RESOLUTION=3440x1440\r\n" + legacyText);
+        using (var dialog = open())
+        {
+            var size = output(dialog);
+            size.SelectedItem = size.Items.Cast<object>().Single(item => OptionValue(item) == "1920x1080");
+            Click(ButtonOn(dialog, "StartupOptionsSave"));
+        }
+        Check(File.ReadAllText(legacy) == legacyText, "Selecting the existing standard choice left a legacy ultrawide line.");
+        Check(!File.ReadAllLines(ultrawide).Any(line => line.StartsWith("LARP_RESOLUTION=", StringComparison.Ordinal)),
+            "Selecting the existing standard choice did not clear the new ultrawide override.");
+
+        string style = Path.Combine(title, "menu_style.ini");
+        const string savedMode = "display_mode = borderless\n";
+        File.WriteAllText(style, savedMode);
+        using (var dialog = open())
+        {
+            var mode = Descendants(dialog).OfType<ComboBox>().Single(item => item.Name == "LARP_DISPLAY_MODE");
+            Check(OptionValue(mode.SelectedItem) == "borderless", "The explicit display mode was not restored.");
+            mode.SelectedItem = mode.Items.Cast<object>().Single(item => OptionValue(item) == "");
+            Click(ButtonOn(dialog, "StartupOptionsSave"));
+        }
+        Check(!File.ReadAllLines(legacy).Any(line => line.StartsWith("LARP_DISPLAY_MODE=", StringComparison.Ordinal)),
+            "Selecting the inherited display mode should clear the launcher override for Alt+Enter persistence.");
+        Check(File.ReadAllText(style) == savedMode, "Selecting the inherited display mode changed the saved game setting.");
+
+        const string alias = "DARNER_DISPLAY_MODE";
+        string originalAlias = Environment.GetEnvironmentVariable(alias);
+        try
+        {
+            Environment.SetEnvironmentVariable(alias, " WINDOWED ");
+            using (var dialog = open())
+            {
+                var mode = Descendants(dialog).OfType<ComboBox>().Single(item => item.Name == "LARP_DISPLAY_MODE");
+                Check(OptionValue(mode.SelectedItem) == "" && mode.SelectedItem.ToString().EndsWith("\u7a97\u53e3\uff09"),
+                    "A valid legacy windowed mode did not take precedence over the game's saved borderless mode.");
+                mode.SelectedItem = mode.Items.Cast<object>().Single(item => OptionValue(item) == "borderless");
+                Click(ButtonOn(dialog, "StartupOptionsSave"));
+            }
+            using (var dialog = open())
+            {
+                var mode = Descendants(dialog).OfType<ComboBox>().Single(item => item.Name == "LARP_DISPLAY_MODE");
+                Check(OptionValue(mode.SelectedItem) == "borderless", "The explicit launcher mode should win over the legacy alias.");
+                mode.SelectedItem = mode.Items.Cast<object>().Single(item => OptionValue(item) == "");
+                Click(ButtonOn(dialog, "StartupOptionsSave"));
+            }
+            foreach (string value in new[] { null, "", "unknown" })
+            {
+                Environment.SetEnvironmentVariable(alias, value);
+                using (var dialog = open())
+                {
+                    var mode = Descendants(dialog).OfType<ComboBox>().Single(item => item.Name == "LARP_DISPLAY_MODE");
+                    Check(OptionValue(mode.SelectedItem) == "" && mode.SelectedItem.ToString().EndsWith("\u65e0\u8fb9\u6846\u5168\u5c4f\uff09"),
+                        "An absent, empty, or unknown legacy alias hid the game's saved mode.");
+                }
+            }
+            Check(File.ReadAllText(style) == savedMode, "The display override checks changed the game's saved mode.");
+        }
+        finally { Environment.SetEnvironmentVariable(alias, originalAlias); }
     }
 
     [STAThread]
@@ -294,6 +445,7 @@ internal static class Probe
         string output = args[1];
         string home = Path.Combine(args[2], "launcher-profile");
         CheckBackendOptions(exe, Path.Combine(home, "startup-options"), hasStreamline, hasXeFG);
+        CheckResolutionOptions(exe, Path.Combine(home, "resolution-options"));
         string[] titles = (string[])launcher.GetField("Titles", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
         int help = Array.IndexOf(titles, "\u4f7f\u7528\u8bf4\u660e");
         int mods = Array.IndexOf(titles, "\u6a21\u7ec4\u7ba1\u7406");
@@ -364,7 +516,7 @@ internal static class Probe
             }
         }
         foreach (string failure in Failures) Console.Error.WriteLine(failure);
-        Console.WriteLine(Failures.Count == 0 ? "PASS both window sizes, help content and scrolling, bundled mod controls and backend option persistence" :
+        Console.WriteLine(Failures.Count == 0 ? "PASS both window sizes, help content and scrolling, bundled mod controls, backend and resolution option persistence" :
             "FAIL " + Failures.Count + " layout or persistence checks");
         return Failures.Count == 0 ? 0 : 1;
     }

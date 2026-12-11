@@ -329,6 +329,8 @@ try {
             $readme = @(
                 "Larp portable launcher v$version"
                 'Select an existing game directory before launching Series S or Series X.'
+                'On retail build 1.0.2.1, select 3440x1440, 3840x1200 or 5120x1440 for native SDR ultrawide output under Advanced Startup Settings > Display. Restart the game to use the new resolution.'
+                'Set Display Mode to follow the game to remember Alt+Enter switches between windowed and borderless. An explicit startup override takes priority.'
             )
             if ($bundleXeFG) {
                 $readme += '', 'Choose Intel XeFG (2x) under Advanced Startup Settings > NVIDIA Compatibility > Frame Generation Backend.'

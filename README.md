@@ -4,6 +4,8 @@
 
 本项目以 LarpCity v1.1.12 为底包，面向 Windows NVIDIA，包含现代 PC 键位、飞行控制、键盘提示、中文启动器，以及此前回移植的水面和块状阴影修复。上游开发和补丁评审已迁至 Forgejo。 [上游补丁](https://git.larpcity.xyz/larpcity/larp/pulls) · [底包源码](https://git.larpcity.xyz/larpcity/larp/commit/0890fd3009923a129944a3ae8eff21adc47c72c7)
 
+- 游戏版本 1.0.2.1 可在「设置 → 高级启动设置… → 显示 → 输出分辨率」选择 **3440×1440、3840×1200、5120×1440** 原生 SDR，重启游戏生效。使用居中 HUD 时，超宽屏过场的上下黑边会延伸到两侧。修复了高内部分辨率下间接光照未覆盖整幅画面的问题。[原生 32:10](https://git.larpcity.xyz/larpcity/larp/pulls/1117) · [过场黑边](https://git.larpcity.xyz/larpcity/larp/pulls/2668) · [间接光照](https://git.larpcity.xyz/larpcity/larp/pulls/716)
+- 在高级启动设置里让「显示模式」沿用游戏设置后，按 **Alt+Enter** 在窗口和无边框全屏之间切换，下一次启动会记住切换后的模式。[上游修复](https://git.larpcity.xyz/larpcity/larp/pulls/1422)
 - 完整版附带 Intel XeSS-SR。通过游戏 F10 的「超分辨率」选择 XeSS，使用 Intel D3D12 SDK 直接渲染。DLSS 和 XeSS 共用一个超分选项。[Intel XeSS SDK](https://github.com/intel/xess/releases/tag/v3.0.2)
 - 在「设置 → 高级启动设置… → NVIDIA 兼容性 → 帧生成后端」选择「Intel XeFG（2×）」并保存。下次启动游戏后，在 F10 选择 DLSS、FSR、DittoSR 或 XeSS-SR，再把「帧生成」设为 2×。按 **F9** 查看基础帧率、根据 Intel SDK 呈现计数计算的 XeFG 输出帧率，以及最近一次呈现帧数。`2` 表示含一帧插帧，`1` 表示基础帧，`-` 表示暂无 SDK 报告。XeFG 使用 XeLL 处理低延迟，HUD 随整帧一起插值。启动器也可选择 NVIDIA Streamline、NGX 或自动。[Intel XeSS SDK](https://github.com/intel/xess/releases/tag/v3.0.2) · [NVIDIA Streamline](https://github.com/NVIDIA-RTX/Streamline/releases/tag/v2.14.16)
 - 「存档管理」按当前数据目录显示槽位及其版本，支持导出和校验恢复。恢复时保留原存档副本。「设置 → 缓存管理」分别显示着色器和管线缓存的位置和大小，可单独清理。

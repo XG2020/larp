@@ -1,4 +1,5 @@
 # Runs the launcher script against a small process that reports its environment.
+param([string]$LauncherScript = (Join-Path $PSScriptRoot '../Launch.ps1'))
 $ErrorActionPreference = 'Stop'
 $tempRoot = (Resolve-Path -LiteralPath ([IO.Path]::GetTempPath())).ProviderPath
 $work = Join-Path $tempRoot ('LarpStreamlineLaunchTest-' + [Guid]::NewGuid().ToString('N'))
@@ -14,16 +15,18 @@ try {
     $profile = Join-Path $work 'profile'
     foreach ($dir in $bin, $game, $profile) { $null = [IO.Directory]::CreateDirectory($dir) }
     $launch = Join-Path $bin 'launch.ps1'
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../Launch.ps1') -Destination $launch
+    Copy-Item -LiteralPath $LauncherScript -Destination $launch
     [IO.File]::WriteAllText((Join-Path $game 'game_scarlett_master.exe'), 'title fixture')
     [IO.File]::WriteAllText((Join-Path $profile 'game-dir.txt'), $game)
     $source = Join-Path $work 'CheckEnvironment.cs'
     [IO.File]::WriteAllText($source, @'
 using System;
 internal static class CheckEnvironment {
-    public static void Main() {
+    public static void Main(string[] args) {
+        Console.WriteLine("CONSOLE=" + (Array.IndexOf(args, "series-s") >= 0 ? "series-s" : "series-x"));
         foreach (string key in new[] {
-            "LARP_FG_BACKEND", "LARP_STREAMLINE_DIR", "LARP_STREAMLINE_VERIFY", "LARP_XESS_PATH"
+            "LARP_FG_BACKEND", "LARP_STREAMLINE_DIR", "LARP_STREAMLINE_VERIFY", "LARP_XESS_PATH",
+            "LARP_DISPLAY_MODE", "LARP_RESOLUTION"
         }) {
             Console.WriteLine(key + "=" + (Environment.GetEnvironmentVariable(key) ?? "<unset>"));
         }
@@ -37,10 +40,12 @@ internal static class CheckEnvironment {
     $shell = Join-Path $env:WINDIR 'System32/WindowsPowerShell/v1.0/powershell.exe'
     $options = Join-Path $profile 'streamline-options.ini'
     $xefgOptions = Join-Path $profile 'xefg-options.ini'
+    $displayOptions = Join-Path $profile 'startup-options.ini'
+    $ultrawideOptions = Join-Path $profile 'ultrawide-options.ini'
     $log = Join-Path $profile 'logs/play.log'
     $runtime = Join-Path $bin 'streamline'
 
-    function Launch-ForTest([AllowNull()][string]$Option, [int]$ExpectedExit, [AllowNull()][string]$XeFGOption) {
+    function Launch-ForTest([AllowNull()][string]$Option, [int]$ExpectedExit, [AllowNull()][string]$XeFGOption, [switch]$SeriesS) {
         if ($Option) { [IO.File]::WriteAllText($options, $Option) }
         else { [IO.File]::Delete($options) }
         if ($XeFGOption) { [IO.File]::WriteAllText($xefgOptions, $XeFGOption) }
@@ -49,6 +54,7 @@ internal static class CheckEnvironment {
         $start = [Diagnostics.ProcessStartInfo]::new()
         $start.FileName = $shell
         $start.Arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$launch`" -StateDirectory `"$profile`""
+        if ($SeriesS) { $start.Arguments += ' -SeriesS' }
         $start.UseShellExecute = $false
         $start.CreateNoWindow = $true
         $start.RedirectStandardOutput = $true
@@ -57,6 +63,7 @@ internal static class CheckEnvironment {
         $start.EnvironmentVariables['LARP_STREAMLINE_VERIFY'] = '0'
         $start.EnvironmentVariables['LARP_STREAMLINE_DIR'] = (Join-Path $work 'unexpected')
         $start.EnvironmentVariables['LARP_XESS_PATH'] = (Join-Path $work 'unexpected-xess')
+        $start.EnvironmentVariables['LARP_RESOLUTION'] = '720p'
         $process = [Diagnostics.Process]::Start($start)
         try {
             $out = $process.StandardOutput.ReadToEndAsync()
@@ -122,7 +129,44 @@ internal static class CheckEnvironment {
     if (!$invalidXeFG.Contains('Invalid launcher startup option') -or [IO.File]::Exists($log)) {
         throw 'The XeFG option file accepted a legacy backend.'
     }
-    Write-Output 'Frame-generation launch automatic, NGX, Streamline, XeFG, missing-runtime, and validation tests passed.'
+
+    $inherited = @(Launch-ForTest $null 0)
+    if ($inherited -cnotcontains 'LARP_RESOLUTION=<unset>') { throw 'Ambient resolution hid the saved title setting.' }
+    [IO.File]::WriteAllText($displayOptions, "LARP_DISPLAY_MODE=borderless`nLARP_RESOLUTION=1920x1080`n")
+    $legacy = @(Launch-ForTest $null 0)
+    if ($legacy -cnotcontains 'LARP_RESOLUTION=1920x1080') { throw 'Standard resolution from the legacy profile was ignored.' }
+    foreach ($size in '3440x1440', '3840x1200', '5120x1440') {
+        [IO.File]::Delete($ultrawideOptions)
+        [IO.File]::WriteAllText($displayOptions, "LARP_DISPLAY_MODE=borderless`nLARP_RESOLUTION=1920x1080`nLARP_RESOLUTION=$size ; manually set`n")
+        $legacy = @(Launch-ForTest $null 0)
+        if ($legacy -cnotcontains "LARP_RESOLUTION=$size") { throw "A manually set $size was rejected in the legacy file." }
+        [IO.File]::WriteAllText($displayOptions, "LARP_DISPLAY_MODE=borderless`nLARP_RESOLUTION=3440x1440`n")
+        [IO.File]::WriteAllText($ultrawideOptions, "LARP_RESOLUTION=$size")
+        foreach ($seriesS in $false, $true) {
+            $chosen = @(Launch-ForTest $null 0 -SeriesS:$seriesS)
+            $console = if ($seriesS) { 'series-s' } else { 'series-x' }
+            if ($chosen -cnotcontains "CONSOLE=$console" -or $chosen -cnotcontains "LARP_RESOLUTION=$size" -or
+                $chosen -cnotcontains 'LARP_DISPLAY_MODE=borderless') {
+                throw "$size was not passed to the $console process with its display mode."
+            }
+        }
+    }
+    [IO.File]::WriteAllText($ultrawideOptions, 'LARP_RESOLUTION=2560x800')
+    $invalidSize = Launch-ForTest $null 1
+    if (!$invalidSize.Contains('Invalid launcher startup option') -or [IO.File]::Exists($log)) {
+        throw 'An unsupported ultrawide mode reached the game process.'
+    }
+    [IO.File]::Delete($ultrawideOptions)
+    [IO.File]::WriteAllText($displayOptions, "LARP_DISPLAY_MODE=borderless`nLARP_RESOLUTION=1920x1080`n")
+    $legacy = @(Launch-ForTest $null 0)
+    if ($legacy -cnotcontains 'LARP_RESOLUTION=1920x1080') { throw 'Removing the override did not restore the legacy resolution.' }
+    [IO.File]::WriteAllText($displayOptions, 'LARP_RESOLUTION=2560x800')
+    $invalidLegacySize = Launch-ForTest $null 1
+    if (!$invalidLegacySize.Contains('Invalid launcher startup option') -or [IO.File]::Exists($log)) {
+        throw 'The legacy file accepted an unsupported resolution.'
+    }
+
+    Write-Output 'Frame-generation and display launch tests passed, including all ultrawide choices and both console profiles.'
 } finally {
     $absolute = (Resolve-Path -LiteralPath $work).ProviderPath
     $prefix = Join-Path $tempRoot 'LarpStreamlineLaunchTest-'

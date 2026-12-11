@@ -14276,30 +14276,17 @@ impl Host {
             if let Err(e) = associated {
                 tracing::warn!(error = %e, "window: DXGI still handles Alt+Enter (its full-screen state shows nothing)");
             }
-            SHOWN_IN.store(hwnd.0 as usize, Ordering::Release);
+            let previous_hwnd = SHOWN_IN.swap(hwnd.0 as usize, Ordering::AcqRel);
             set_bundled_window_icon(hwnd);
-            // Apply startup display mode (`LARP_DISPLAY_MODE=borderless|fullscreen|windowed`)
-            // asynchronously via PostMessageW to the window thread so we never deadlock the
-            // Win32 message loop from the render thread (Issue #31 & Wine PR #23).
-            let display_mode = std::env::var("LARP_DISPLAY_MODE")
-                .or_else(|_| std::env::var("DARNER_DISPLAY_MODE"))
-                .unwrap_or_default()
-                .trim()
-                .to_ascii_lowercase();
-            match display_mode.as_str() {
-                "borderless" | "borderless-fullscreen" | "borderless_fullscreen" | "fullscreen" | "exclusive" => {
-                    let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
-                        Some(hwnd),
-                        WM_APP_BORDERLESS,
-                        windows::Win32::Foundation::WPARAM(0),
-                        windows::Win32::Foundation::LPARAM(0),
-                    );
-                    tracing::info!(
-                        mode = %display_mode,
-                        "display mode: borderless fullscreen queued on window thread"
-                    );
-                }
-                _ => {}
+            // Apply the display mode on the window's thread. A new swap
+            // chain for the same window leaves its current placement intact.
+            if previous_hwnd != hwnd.0 as usize {
+                let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                    Some(hwnd),
+                    WM_APP_RESTORE_DISPLAY_MODE,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
             }
             tracing::info!(
                 width,
@@ -15233,6 +15220,15 @@ extern "system" fn window_proc(
 const WM_APP_BORDERLESS: u32 = 0x8000 + 0x4C;
 /// The window back as it was, if it is borderless ([`set_borderless`]).
 const WM_APP_WINDOWED: u32 = 0x8000 + 0x4D;
+/// Give a new shown window the most recent mode or the startup mode.
+const WM_APP_RESTORE_DISPLAY_MODE: u32 = 0x8000 + 0x4E;
+
+static ON_ALT_ENTER: OnceLock<fn(bool)> = OnceLock::new();
+
+/// Calls `switched` with the mode after a successful Alt+Enter switch.
+pub fn on_alt_enter(switched: fn(bool)) {
+    let _ = ON_ALT_ENTER.set(switched);
+}
 
 /// Makes the shown window borderless over its monitor (`on`) or puts it
 /// back as it was, as Alt+Enter does, on the window's own thread. False if
@@ -15270,15 +15266,13 @@ pub fn alt_enter_held() -> Option<bool> {
 }
 
 pub fn alt_enter(hwnd: *mut std::ffi::c_void, message: u32, wparam: usize, lparam: isize) -> bool {
-    if message == WM_APP_BORDERLESS {
-        if WINDOWED.lock().unwrap_or_else(|e| e.into_inner()).is_none() {
-            switch_borderless(HWND(hwnd));
-        }
-        return true;
-    }
-    if message == WM_APP_WINDOWED {
-        if WINDOWED.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
-            switch_borderless(HWND(hwnd));
+    if matches!(message, WM_APP_BORDERLESS | WM_APP_WINDOWED | WM_APP_RESTORE_DISPLAY_MODE) {
+        if hwnd as usize == SHOWN_IN.load(Ordering::Acquire) {
+            let borderless = match message {
+                WM_APP_RESTORE_DISPLAY_MODE => preferred_display_mode(),
+                _ => message == WM_APP_BORDERLESS,
+            };
+            apply_display_mode(HWND(hwnd), borderless);
         }
         return true;
     }
@@ -15327,13 +15321,21 @@ pub fn alt_enter(hwnd: *mut std::ffi::c_void, message: u32, wparam: usize, lpara
             let shortcut = message == WM_SYSKEYDOWN && lparam & ALT != 0;
             ENTER_STATE.store(if shortcut { ENTER_SHORTCUT } else { ENTER_PLAIN }, Ordering::Release);
             if shortcut {
-                switch_borderless(HWND(hwnd));
+                switch_display_from_key(HWND(hwnd), ON_ALT_ENTER.get().copied());
             }
             shortcut
         }
         // Repeats can become regular characters once Alt is released first.
         WM_CHAR | WM_SYSCHAR => alt_enter_held() == Some(true) || (message == WM_SYSCHAR && lparam & ALT != 0),
         _ => false,
+    }
+}
+
+fn switch_display_from_key(hwnd: HWND, switched: Option<fn(bool)>) {
+    if let Some(borderless) = switch_borderless(hwnd)
+        && let Some(switched) = switched
+    {
+        switched(borderless);
     }
 }
 
@@ -15350,39 +15352,66 @@ struct Windowed {
 unsafe impl Send for Windowed {}
 
 static WINDOWED: Mutex<Option<Windowed>> = Mutex::new(None);
+/// The effective mode for the current run, even if its shown window dies.
+static DISPLAY_MODE: Mutex<Option<bool>> = Mutex::new(None);
+
+fn preferred_display_mode() -> bool {
+    DISPLAY_MODE.lock().unwrap_or_else(|e| e.into_inner()).unwrap_or_else(|| {
+        larp_core::config::display_mode_override().is_some_and(|(_, borderless)| borderless)
+    })
+}
+
+fn is_window_borderless(hwnd: HWND) -> bool {
+    WINDOWED.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|w| w.hwnd == hwnd.0 as usize)
+}
+
+fn apply_display_mode(hwnd: HWND, borderless: bool) {
+    if borderless != is_window_borderless(hwnd) {
+        let _ = switch_borderless(hwnd);
+    }
+}
 
 /// Makes `hwnd` a borderless window over the monitor it is on, or, if it
-/// is one, puts back its frame, place and size. On the window's thread.
-fn switch_borderless(hwnd: HWND) {
+/// is one, puts back its frame, place and size. Returns the new mode when
+/// it changed. On the window's thread.
+fn switch_borderless(hwnd: HWND) -> Option<bool> {
     use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow};
-    // Not held while the window is moved: that sends it messages.
-    let was = WINDOWED.lock().unwrap_or_else(|e| e.into_inner()).take();
     // SAFETY: our caller's window, on its own thread; plain calls on it.
     unsafe {
-        if let Some(was) = was.filter(|w| w.hwnd == hwnd.0 as usize) {
-            SetWindowLongPtrW(hwnd, GWL_STYLE, was.style);
-            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, was.ex_style);
-            let _ = SetWindowPlacement(hwnd, &was.placement);
-            // The frame put back is drawn; also drop HWND_TOPMOST if composed borderless set it.
-            let (after, flags) = if was.topmost {
-                (Some(HWND_NOTOPMOST), SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER | SWP_FRAMECHANGED)
-            } else {
-                (None, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED)
-            };
-            let _ = SetWindowPos(hwnd, after, 0, 0, 0, 0, flags);
-            tracing::debug!("Alt+Enter: the window is back as it was");
-            return;
-        }
         let mut placement = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
-        let mut monitor = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-        if GetWindowPlacement(hwnd, &mut placement).is_err()
-            || !GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut monitor).as_bool()
-        {
-            tracing::warn!("Alt+Enter: the window's place or its monitor is not known; the window stays as it is");
-            return;
+        if let Err(error) = GetWindowPlacement(hwnd, &mut placement) {
+            tracing::warn!(%error, "Alt+Enter: the window's place is unknown");
+            return None;
         }
         let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
         let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        // Not held while the window is moved: that sends it messages.
+        let was = WINDOWED.lock().unwrap_or_else(|e| e.into_inner()).take().filter(|w| w.hwnd == hwnd.0 as usize);
+        let restore = |style, ex_style, placement: &WINDOWPLACEMENT, after: Option<HWND>| {
+            SetWindowLongPtrW(hwnd, GWL_STYLE, style);
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex_style);
+            let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER | SWP_FRAMECHANGED
+                | if after.is_none() { SWP_NOZORDER } else { SET_WINDOW_POS_FLAGS(0) };
+            SetWindowPlacement(hwnd, placement).and_then(|_| SetWindowPos(hwnd, after, 0, 0, 0, 0, flags))
+        };
+        if let Some(was) = was {
+            // Drop HWND_TOPMOST if composed borderless set it.
+            if let Err(error) = restore(was.style, was.ex_style, &was.placement, was.topmost.then_some(HWND_NOTOPMOST)) {
+                let _ = restore(style, ex_style, &placement, was.topmost.then_some(HWND_TOPMOST));
+                *WINDOWED.lock().unwrap_or_else(|e| e.into_inner()) = Some(was);
+                tracing::warn!(%error, "Alt+Enter: the window's earlier placement could not be restored");
+                return None;
+            }
+            *DISPLAY_MODE.lock().unwrap_or_else(|e| e.into_inner()) = Some(false);
+            tracing::debug!("Alt+Enter: the window is back as it was");
+            return Some(false);
+        }
+
+        let mut monitor = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if !GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut monitor).as_bool() {
+            tracing::warn!("Alt+Enter: the window's monitor is unknown");
+            return None;
+        }
         let frame = WS_OVERLAPPEDWINDOW.0 as isize;
         let edges = (WS_EX_DLGMODALFRAME | WS_EX_WINDOWEDGE | WS_EX_CLIENTEDGE | WS_EX_STATICEDGE).0 as isize;
         SetWindowLongPtrW(hwnd, GWL_STYLE, style & !frame);
@@ -15405,7 +15434,7 @@ fn switch_borderless(hwnd: HWND) {
         // Windows Shell does not treat the window as fullscreen and leaves the taskbar on top.
         // Promote to HWND_TOPMOST while active (cleared on WM_ACTIVATE WA_INACTIVE for Alt+Tab).
         let z_after = if avoid_direct_flip { HWND_TOPMOST } else { HWND_TOP };
-        let _ = SetWindowPos(
+        if let Err(error) = SetWindowPos(
             hwnd,
             Some(z_after),
             m.left,
@@ -15413,9 +15442,14 @@ fn switch_borderless(hwnd: HWND) {
             m.right - m.left,
             borderless_h,
             SWP_NOOWNERZORDER | SWP_FRAMECHANGED,
-        );
+        ) {
+            let _ = restore(style, ex_style, &placement, None);
+            tracing::warn!(%error, "Alt+Enter: the window could not cover its monitor");
+            return None;
+        }
         *WINDOWED.lock().unwrap_or_else(|e| e.into_inner()) =
             Some(Windowed { hwnd: hwnd.0 as usize, style, ex_style, placement, topmost: avoid_direct_flip });
+        *DISPLAY_MODE.lock().unwrap_or_else(|e| e.into_inner()) = Some(true);
         tracing::debug!(
             left = m.left,
             top = m.top,
@@ -15423,6 +15457,65 @@ fn switch_borderless(hwnd: HWND) {
             height = m.bottom - m.top,
             "Alt+Enter: the window covers its monitor, without a frame"
         );
+        Some(true)
+    }
+}
+
+#[cfg(test)]
+mod alt_enter_tests {
+    use super::*;
+    use std::sync::atomic::AtomicU8;
+
+    static GIVEN: AtomicU8 = AtomicU8::new(0);
+
+    fn record(borderless: bool) {
+        GIVEN.store(if borderless { 2 } else { 1 }, Ordering::Relaxed);
+    }
+
+    fn hidden_window() -> HWND {
+        // SAFETY: a hidden top-level window of the system's STATIC class.
+        unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0), w!("STATIC"), w!("larp-display-test"), WS_OVERLAPPEDWINDOW,
+                80, 80, 320, 240, None, None, None, None,
+            )
+            .expect("a hidden Win32 window")
+        }
+    }
+
+    #[test]
+    fn alt_enter_reports_success_and_keeps_the_mode_on_a_replacement_window() {
+        let original = hidden_window();
+        let replacement = hidden_window();
+        let prior_windowed = WINDOWED.lock().unwrap().take();
+        let prior_mode = DISPLAY_MODE.lock().unwrap().take();
+
+        switch_display_from_key(original, Some(record));
+        let original_borderless = is_window_borderless(original);
+        let entered = GIVEN.swap(0, Ordering::Relaxed);
+        switch_display_from_key(HWND(std::ptr::null_mut()), Some(record));
+        let reported_failure = GIVEN.load(Ordering::Relaxed);
+
+        // SAFETY: the test created the windows on this thread.
+        unsafe { DestroyWindow(original).expect("destroy the first window") };
+        apply_display_mode(replacement, preferred_display_mode());
+        let replacement_borderless = is_window_borderless(replacement);
+        let reported_replacement = GIVEN.load(Ordering::Relaxed);
+        switch_display_from_key(replacement, Some(record));
+        let left = GIVEN.swap(0, Ordering::Relaxed);
+        let windowed = !is_window_borderless(replacement) && !preferred_display_mode();
+        // SAFETY: this test created the window on this thread.
+        unsafe { DestroyWindow(replacement).expect("destroy the replacement window") };
+        *WINDOWED.lock().unwrap() = prior_windowed;
+        *DISPLAY_MODE.lock().unwrap() = prior_mode;
+
+        assert!(original_borderless);
+        assert_eq!(entered, 2);
+        assert_eq!(reported_failure, 0);
+        assert!(replacement_borderless);
+        assert_eq!(reported_replacement, 0);
+        assert_eq!(left, 1);
+        assert!(windowed);
     }
 }
 

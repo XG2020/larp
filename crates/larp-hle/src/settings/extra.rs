@@ -185,6 +185,9 @@ pub(super) fn current(s: &State, i: usize) -> usize {
         return usize::from(performance_backup_available(s));
     }
     let o = &STARTS[i];
+    if o.key == "display_mode" && let Some((_, borderless)) = fixed_display_mode() {
+        return usize::from(borderless);
+    }
     if o.key == "fg_backend" && fixed(i) {
         if larp_gpu::xefg::requested() {
             return 2;
@@ -200,15 +203,31 @@ pub(super) fn current(s: &State, i: usize) -> usize {
 
 /// Whether what goes first (the environment, the command line) fixes the option.
 pub(super) fn fixed(i: usize) -> bool {
+    fixed_source(i).is_some()
+}
+
+/// The command-line option or environment variable that fixes a row.
+pub(super) fn fixed_source(i: usize) -> Option<&'static str> {
     match STARTS[i].first {
-        Some(first) if first.starts_with("--") => std::env::args().any(|a| a == first || a.starts_with(&format!("{first}="))),
-        Some(var) => std::env::var_os(var).is_some_and(|v| !v.is_empty()) && !SET_BY_MENU.lock().unwrap_or_else(|e| e.into_inner()).contains(&var),
-        None => false,
+        Some(first) if first.starts_with("--") => {
+            std::env::args().any(|a| a == first || a.starts_with(&format!("{first}="))).then_some(first)
+        }
+        Some("LARP_DISPLAY_MODE") => fixed_display_mode().map(|(var, _)| var),
+        Some(var) => (std::env::var_os(var).is_some_and(|v| !v.is_empty()) && !came_from_menu(var)).then_some(var),
+        None => None,
     }
+}
+
+fn fixed_display_mode() -> Option<(&'static str, bool)> {
+    larp_core::config::display_mode_override().filter(|(var, _)| !came_from_menu(var))
 }
 
 /// The variables `larp run` set from the menu's file (not fixed by the user).
 static SET_BY_MENU: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+
+fn came_from_menu(var: &str) -> bool {
+    SET_BY_MENU.lock().unwrap_or_else(|e| e.into_inner()).contains(&var)
+}
 
 /// Notes that `var` was set from the menu's file at the start.
 pub fn set_by_menu(var: &'static str) {
@@ -234,6 +253,22 @@ pub(super) fn set(s: &mut State, i: usize, to: usize) {
         return;
     }
     println!("settings       menu: {} at the next start -> {}", o.key, name(o.values[to].1));
+}
+
+/// Keeps the mode reached through Alt+Enter in the same file as the F10 row.
+pub(super) fn alt_enter_switched(s: &mut State, borderless: bool) {
+    if let Some(i) = start("display_mode") {
+        keep_display_mode(s, i, borderless, fixed(i));
+    }
+}
+
+fn keep_display_mode(s: &mut State, i: usize, borderless: bool, fixed: bool) {
+    let o = &STARTS[i];
+    let to = usize::from(borderless);
+    if !fixed && current(s, i) != to {
+        menu::set_value(s, o.key, borderless.then_some(o.values[to].0));
+        println!("settings       Alt+Enter: display_mode -> {}", name(o.values[to].1));
+    }
 }
 
 const PERFORMANCE_SETTINGS: &[(&str, &str)] = &[
@@ -463,6 +498,43 @@ mod tests {
         assert_eq!(made, "keyboard_driving = 1\r\n");
         assert!(refused.is_err());
         assert!(still_a_folder);
+    }
+
+    #[test]
+    fn alt_enter_keeps_unforced_display_modes_across_restarts() {
+        let dir = std::env::temp_dir().join(format!("larp-extra-alt-enter-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a scratch folder");
+        let settings = dir.join("settings.ini");
+        let menu_path = dir.join("menu_style.ini");
+        std::fs::write(&menu_path, "style = new\n").expect("a menu file");
+        let i = start("display_mode").unwrap();
+        let reload = || State {
+            path: settings.clone(),
+            file: super::super::file::File::parse(""),
+            opts: Vec::new(),
+            menu: menu::Menu::default(),
+            manager: None,
+            live: false,
+            applied: false,
+        };
+        let mut s = reload();
+        keep_display_mode(&mut s, i, true, false);
+        let mode_after_restart = current(&reload(), i);
+        let saved = std::fs::read_to_string(&menu_path).unwrap();
+
+        let mut s = reload();
+        keep_display_mode(&mut s, i, false, true);
+        let mode_with_override = current(&reload(), i);
+        keep_display_mode(&mut s, i, false, false);
+        let mode_after_second_restart = current(&reload(), i);
+        let restored = std::fs::read_to_string(&menu_path).unwrap();
+        let _ = std::fs::remove_file(&menu_path);
+        let _ = std::fs::remove_dir(&dir);
+        assert_eq!(mode_after_restart, 1);
+        assert_eq!(saved, "display_mode = borderless\nstyle = new\n");
+        assert_eq!(mode_with_override, 1);
+        assert_eq!(mode_after_second_restart, 0);
+        assert_eq!(restored, "style = new\n");
     }
 
     #[test]

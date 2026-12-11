@@ -49,7 +49,8 @@ The PC presets follow the game's **Default** controller layout. These keys send 
 | `[` / `]` | Lower or raise look sensitivity while the mouse is captured. |
 | `F9` | Cycle through the mini panel, the detailed panel, and Off. The mini panel shows base FPS, frame time, and 1% low. With XeFG, both panels show output FPS calculated from SDK reports and the last reported present count (2 includes one generated frame, 1 is a base frame, a dash means no report). The startup performance panel option opens the detailed panel. |
 | `F10` | Open or close Larp Settings. On a controller, press View + Menu (Create or Share + Options on PlayStation) or LB + RB + View. |
-| `Alt + Enter` / `Alt + F4` | Toggle borderless fullscreen or close the game window, respectively. |
+| `Alt + Enter` | Switch between windowed and borderless fullscreen. With the launcher's display mode set to follow the game, the F10 menu reflects the change and the next launch uses that mode. An explicit startup override takes priority. |
+| `Alt + F4` | Close the game window. |
 
 In the settings menu, use the arrows or the controller's D-pad/left stick to move, Enter or A to confirm, and Esc or B to go back. Use Q/E, Page Up/Down, or LB/RB to change tabs. Tab goes to the next tab. In the new settings layout, Space or X resets the current row. F or Y asks to reset the current tab.
 
