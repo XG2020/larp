@@ -690,6 +690,22 @@ static UNTAGGED: AtomicU64 = AtomicU64::new(0);
 static SHOWN: AtomicU64 = AtomicU64::new(0);
 static PRESENTS: AtomicU64 = AtomicU64::new(0);
 
+/// Turn the aspect-preserving viewport into the range of pixels it covers.
+fn picture_extent(bars: Option<D3D12_VIEWPORT>, size: [u32; 2]) -> abi::Extent {
+    let Some(viewport) = bars else {
+        return abi::Extent::sized(size);
+    };
+    let pixel_edge = |edge: f32| (edge - 0.5).ceil().max(0.0) as u32;
+    let left = pixel_edge(viewport.TopLeftX);
+    let top = pixel_edge(viewport.TopLeftY);
+    abi::Extent {
+        top,
+        left,
+        width: pixel_edge(viewport.TopLeftX + viewport.Width).saturating_sub(left),
+        height: pixel_edge(viewport.TopLeftY + viewport.Height).saturating_sub(top),
+    }
+}
+
 /// Before the present of frame `frame` (its Reflex number) of a picture of
 /// `size` (the back buffer's): the frame's constants and tags, and frame
 /// generation switched as the layer's setting asks. Call only on a swap
@@ -727,9 +743,12 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
             }
             let mut depth = abi::Resource::texture(f.depth.as_raw(), INPUT_STATE);
             let mut vectors = abi::Resource::texture(f.vectors.as_raw(), INPUT_STATE);
+            // DLSS-G maps depth and motion vectors to this part of the back buffer.
+            let picture = picture_extent(crate::planes::aspect_viewport(size), size);
             let tags = [
                 abi::ResourceTag::new(&mut depth, abi::BUFFER_DEPTH, abi::VALID_UNTIL_PRESENT, abi::Extent::sized(f.render)),
                 abi::ResourceTag::new(&mut vectors, abi::BUFFER_MOTION_VECTORS, abi::VALID_UNTIL_PRESENT, abi::Extent::sized(f.vectors_size)),
+                abi::ResourceTag::new(std::ptr::null_mut(), abi::BUFFER_BACKBUFFER, abi::VALID_UNTIL_PRESENT, picture),
             ];
             // SAFETY: tags of live textures of ours in their state of rest;
             // the lists that wrote them were submitted before this present.
@@ -742,6 +761,7 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
                 render = ?f.render,
                 motion_vectors = ?f.vectors_size,
                 back_buffer = ?size,
+                picture = ?picture,
                 camera = f.camera,
                 near = constants.camera_near,
                 far = constants.camera_far,
@@ -753,19 +773,16 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
             );
             code == 0
         }
-        None => {
-            if state.on {
-                tracing::debug!(frame, wanted, "Streamline: no upscaler inputs for this present");
-                // No upscaling this frame (a menu, a load): what was tagged
-                // may no longer hold what it did.
-                let tags = [abi::BUFFER_DEPTH, abi::BUFFER_MOTION_VECTORS]
-                    .map(|kind| abi::ResourceTag::new(std::ptr::null_mut(), kind, abi::VALID_UNTIL_PRESENT, abi::Extent::sized(size)));
-                // SAFETY: null tags.
-                unsafe { (sl.set_tag_for_frame)(token, &viewport, tags.as_ptr(), tags.len() as u32, std::ptr::null_mut()) };
-            }
-            false
-        }
+        None => false,
     };
+    if !tagged && state.on {
+        tracing::debug!(frame, wanted, "Streamline: no usable upscaler inputs for this present");
+        // Menus, loads and rejected inputs invalidate the previous frame's tags.
+        let tags = [abi::BUFFER_DEPTH, abi::BUFFER_MOTION_VECTORS, abi::BUFFER_BACKBUFFER]
+            .map(|kind| abi::ResourceTag::new(std::ptr::null_mut(), kind, abi::VALID_UNTIL_PRESENT, abi::Extent::sized(size)));
+        // SAFETY: null tags.
+        unsafe { (sl.set_tag_for_frame)(token, &viewport, tags.as_ptr(), tags.len() as u32, std::ptr::null_mut()) };
+    }
     if tagged { &TAGGED } else { &UNTAGGED }.fetch_add(1, Relaxed);
     if let Some(f) = inputs {
         state.kept.push(f.keep);
@@ -979,6 +996,34 @@ pub(crate) fn line(frames: f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn picture_extent_matches_the_displayed_pixels() {
+        let size = [2560, 1440];
+        let width = 2560.0 * (2560.0 / 1440.0) / (3440.0 / 1440.0);
+        let pillarbox = D3D12_VIEWPORT {
+            TopLeftX: (2560.0 - width) / 2.0,
+            Width: width,
+            Height: 1440.0,
+            ..Default::default()
+        };
+        assert_eq!(
+            picture_extent(Some(pillarbox), size),
+            abi::Extent { top: 0, left: 327, width: 1906, height: 1440 }
+        );
+
+        let letterbox = D3D12_VIEWPORT {
+            TopLeftY: 72.0,
+            Width: 2560.0,
+            Height: 1296.0,
+            ..Default::default()
+        };
+        assert_eq!(
+            picture_extent(Some(letterbox), size),
+            abi::Extent { top: 72, left: 0, width: 2560, height: 1296 }
+        );
+        assert_eq!(picture_extent(None, size), abi::Extent::sized(size));
+    }
 
     #[test]
     fn support_query_passes_the_selected_d3d12_luid() {
