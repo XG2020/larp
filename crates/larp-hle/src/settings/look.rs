@@ -1,441 +1,289 @@
-//! The settings menu's new look, as Darner's F1 menu draws it: the whole
-//! picture in a plum gradient, the tabs along the top, the rows of the tab
-//! on the left and what the row picked does on the right. The rows, their
-//! values and what changing them does are the menu's (`super::menu`); this
-//! file says which tab and section a row is in and how it all looks.
-//!
-//! Painted on the processor with GDI (Bahnschrift and Verdana) into a
-//! picture the size of the output only when something changes, and blended
-//! over the game by each pixel's alpha (`larp_gpu::overlay`): the
-//! background 20% see-through, the text and the controls solid. The layout
-//! is that of a 1920 x 1080 reference, scaled and kept in a 16:9 area in
-//! the middle. M switches to the classic panel; if the picture cannot be
-//! painted the classic panel is shown instead.
+//! The original Larp F10 plum menu, backed by Vodka's settings and MnK controls.
+//! The painter below is kept from the custom Larp launcher project.
 
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::sync::Arc;
-
 use larp_game::settings::{Page, When};
-
-use crate::modules::gameinput::mouse;
-
 use super::State;
 use super::menu::{self, BACK, CONFIRM, DOWN, LEFT, NEXT_PAGE, PREV_PAGE, RESET, RESET_ALL, RIGHT, UP};
+use crate::modules::gameinput::mnk;
 
-/// Where the cursor is in the new look.
 #[derive(Default)]
 pub(super) struct Place {
     tab: usize,
-    /// Per tab: the row picked (an index into the tab's rows).
     row: Vec<usize>,
-    /// Asking whether to reset the tab's options to their defaults.
     ask_reset: bool,
-    /// Choosing a value of the row from its list (Enter opened it): the
-    /// value the cursor is on.
     pub(super) choosing: Option<usize>,
-    /// The last input came from a pad: its buttons are shown at the foot.
     pub(super) pad: bool,
 }
 
-/// A row of a tab: an option (an index into the state's) or the menu's style.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum Item {
-    Opt(usize),
-    Style,
-    Console,
-    See,
-    /// The size of the new look's text.
-    Text,
-    /// NVIDIA's shader heap.
-    Heap,
-    /// One of `super::extra::STARTS`.
-    Start(usize),
-    /// Opens the keyboard and mouse binding editor.
-    KeyBindings,
-    /// Starts the game again (two presses).
-    Restart,
-    /// Keyboard driving (takes effect after a restart).
-    KeyboardDriving,
-}
+enum Item { Opt(usize), Style, See, Text, KeyBindings, KeyboardDriving, Heap, Console, Restart, Start(usize), Control(usize) }
+struct Section { title: &'static str, items: Vec<Item> }
+struct Tab { name: &'static str, sections: Vec<Section> }
 
-struct Section {
-    title: &'static str,
-    items: Vec<Item>,
-}
-
-struct Tab {
-    name: &'static str,
-    sections: Vec<Section>,
-}
-
-/// The tested options' places: tab, then its sections and their keys. A
-/// key that is not an option is passed over; `*style` is the menu's style.
+// The original tab and section order. Missing Vodka controls are omitted.
 const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
-    (
-        "look.tab.display",
-        &[
-            ("look.section.output", &["*console", "+display_mode", "resolution", "frame_rate", "sync_interval"]),
-            ("look.section.image", &["gamma", "exposure", "depth_of_field"]),
-            ("look.section.language", &["language"]),
-            ("look.section.output", &["+stretch"]),
-            ("look.section.menu", &["*style", "*see", "*text", "*restart"]),
-        ],
-    ),
-    (
-        "look.tab.controls",
-        &[
-            ("look.section.mouse", &["*key_bindings", "+sensitivity", "+invert_y", "+wheel_invert"]),
-            ("look.section.camera", &["first_person", "+vehicle_auto_center"]),
-            ("look.section.vehicle", &["*keyboard_driving"]),
-            ("look.section.pad", &["+controls", "+prompts", "+ds_triggers"]),
-        ],
-    ),
-    (
-        "look.tab.hud",
-        &[("look.section.indicators", &["+perf_overlay", "+advisor"])],
-    ),
-    (
-        "look.tab.memory",
-        &[("look.section.memory", &["+stream_budget", "+card_budget", "*heap", "nvapi_cvv"])],
-    ),
-    (
-        "look.tab.upscaling",
-        &[
-            ("look.section.upscaler", &["upscaler", "scaling_mode", "upscaler_mode", "upscaler_sharpening"]),
-            ("look.section.detail", &["taa", "texture_detail", "+graphics_preset"]),
-        ],
-    ),
-    (
-        "look.tab.frames",
-        &[
-            ("look.section.generation", &["frame_generation", "frame_generator", "+fg_backend"]),
-            ("look.section.compat", &["+mfg_unlocker"]),
-            ("look.section.latency", &["reflex"]),
-            ("look.section.blur", &["motion_blur", "motion_blur_limit", "motion_blur_scale"]),
-        ],
-    ),
+    ("look.tab.display", &[
+        ("look.section.output", &["*console", "display_mode", "resolution", "frame_rate", "sync_interval", "hdr"]),
+        ("look.section.image", &["gamma", "exposure", "depth_of_field", "vignette", "aim_vignette", "dark_edges", "heat_haze"]),
+        ("look.section.language", &["language"]),
+        ("look.section.menu", &["*style", "*see", "*text", "*restart"]),
+    ]),
+    ("look.tab.controls", &[
+        ("look.section.mouse", &["*key_bindings", "*control:0", "*control:1", "*control:2", "*control:7"]),
+        ("look.section.camera", &["first_person", "*control:5"]),
+        ("look.section.vehicle", &["*keyboard_driving"]),
+        ("look.section.pad", &["+controls", "+prompts", "+ds_triggers", "*control:3", "*control:6"]),
+    ]),
+    ("look.tab.hud", &[("look.section.indicators", &["+perf_overlay"])]),
+    ("look.tab.memory", &[("look.section.memory", &["+stream_budget", "+card_budget", "*heap"])]),
+    ("look.tab.upscaling", &[
+        ("look.section.upscaler", &["upscaler", "scaling_mode", "upscaler_mode", "upscaler_sharpening", "upscaler_sharpener", "ray_reconstruction"]),
+        ("look.section.detail", &["taa", "texture_detail", "draw_scale", "crowd_density", "traffic_density"]),
+    ]),
+    ("look.tab.frames", &[
+        ("look.section.generation", &["frame_generation", "frame_generator", "+fg_backend"]),
+        ("look.section.compat", &["+mfg_unlocker"]),
+        ("look.section.latency", &["reflex", "frame_warp"]),
+        ("look.section.blur", &["motion_blur", "motion_blur_limit", "motion_blur_scale"]),
+    ]),
 ];
-
-/// The untested options' tabs, by their keys.
 const UNTESTED_TABS: [&str; 4] = ["look.tab.quality", "look.tab.shadows", "look.tab.textures", "look.tab.water"];
-
 fn untested_tab(key: &str) -> usize {
-    if key.contains("shadow") || key.starts_with("rt_") {
-        1
-    } else if key.starts_with("water") || key.starts_with("volumetrics") {
-        3
-    } else if key.starts_with("tex_")
-        || key.contains("lod")
-        || key.contains("texture")
-        || key.contains("mip")
-        || key.contains("cull")
-        || key.contains("decoration")
-    {
-        2
-    } else {
-        0
-    }
+    if key.contains("shadow") || key.starts_with("rt_") { 1 }
+    else if key.starts_with("water") || key.starts_with("volumetrics") { 3 }
+    else if key.starts_with("tex_") || key.contains("lod") || key.contains("texture") || key.contains("mip") || key.contains("cull") || key.contains("decoration") { 2 }
+    else { 0 }
 }
-
-/// The tabs with the options there are, every option in one of them.
 fn tabs(s: &State) -> Vec<Tab> {
-    let find = |key: &str| s.opts.iter().position(|o| o.def.key == key);
     let mut placed = vec![false; s.opts.len()];
-    let mut tabs: Vec<Tab> = LAYOUT
-        .iter()
-        .map(|(name, sections)| Tab {
-            name,
-            sections: sections
-                .iter()
-                .map(|(title, keys)| Section {
-                    title,
-                    items: keys
-                        .iter()
-                        .filter_map(|&k| {
-                            if k == "*style" {
-                                return Some(Item::Style);
-                            }
-                            if k == "*see" {
-                                return Some(Item::See);
-                            }
-                            if k == "*text" {
-                                return Some(Item::Text);
-                            }
-                            if k == "*heap" {
-                                return Some(Item::Heap);
-                            }
-                            if k == "*restart" {
-                                return Some(Item::Restart);
-                            }
-                            if k == "*key_bindings" {
-                                return Some(Item::KeyBindings);
-                            }
-                            if k == "*keyboard_driving" {
-                                return Some(Item::KeyboardDriving);
-                            }
-                            if let Some(key) = k.strip_prefix('+') {
-                                return super::extra::start(key).map(Item::Start);
-                            }
-                            if k == "*console" {
-                                return Some(Item::Console);
-                            }
-                            let o = find(k).filter(|&o| s.opts[o].def.page == Page::Picture)?;
-                            placed[o] = true;
-                            Some(Item::Opt(o))
-                        })
-                        .collect(),
-                })
-                .collect(),
-        })
-        .collect();
-    // Tested options this layout does not name: under "Other" in the first tab.
-    let other: Vec<Item> = (0..s.opts.len())
-        .filter(|&o| !placed[o] && s.opts[o].def.page == Page::Picture)
-        .map(Item::Opt)
-        .collect();
-    tabs[0].sections.push(Section { title: "look.section.other", items: other });
-    let mut untested: Vec<Vec<Item>> = vec![Vec::new(); UNTESTED_TABS.len()];
-    for (o, opt) in s.opts.iter().enumerate() {
-        if opt.def.page == Page::Untested {
-            untested[untested_tab(opt.def.key)].push(Item::Opt(o));
-        }
-    }
-    for (name, items) in UNTESTED_TABS.iter().zip(untested) {
+    let mut tabs: Vec<Tab> = LAYOUT.iter().map(|(name, sections)| Tab {
+        name, sections: sections.iter().map(|(title, keys)| Section {
+            title, items: keys.iter().filter_map(|&key| {
+                match key {
+                    "*style" => return Some(Item::Style),
+                    "*see" => return Some(Item::See),
+                    "*text" => return Some(Item::Text),
+                    "*key_bindings" => return Some(Item::KeyBindings),
+                    "*keyboard_driving" => return Some(Item::KeyboardDriving),
+                    "*heap" => return Some(Item::Heap),
+                    "*console" => return Some(Item::Console),
+                    "*restart" => return Some(Item::Restart),
+                    _ => {}
+                }
+                if let Some(key) = key.strip_prefix('+') { return super::extra::start(key).map(Item::Start); }
+                if let Some(key) = key.strip_prefix("*control:") { return key.parse().ok().map(Item::Control); }
+                let i = s.opts.iter().position(|o| o.def.key == key && !o.def.ini_only())?;
+                placed[i] = true;
+                Some(Item::Opt(i))
+            }).collect(),
+        }).collect(),
+    }).collect();
+    tabs[0].sections.push(Section { title: "look.section.other", items: s.opts.iter().enumerate()
+        .filter(|(i, o)| !placed[*i] && o.def.page == Page::Picture && !o.def.ini_only())
+        .map(|(i, _)| Item::Opt(i)).collect() });
+    for (tab, name) in UNTESTED_TABS.into_iter().enumerate() {
+        let items = s.opts.iter().enumerate().filter(|(_, o)| o.def.page == Page::Untested && !o.def.ini_only() && untested_tab(o.def.key) == tab)
+            .map(|(i, _)| Item::Opt(i)).collect();
         tabs.push(Tab { name, sections: vec![Section { title: "look.section.untested", items }] });
     }
-    for t in &mut tabs {
-        t.sections.retain(|s| !s.items.is_empty());
-    }
-    tabs.retain(|t| !t.sections.is_empty());
+    for tab in &mut tabs { tab.sections.retain(|section| !section.items.is_empty()); }
+    tabs.retain(|tab| !tab.sections.is_empty());
     tabs
 }
-
-fn rows(tab: &Tab) -> Vec<Item> {
-    tab.sections.iter().flat_map(|s| s.items.iter().copied()).collect()
+fn rows(tab: &Tab) -> Vec<Item> { tab.sections.iter().flat_map(|s| s.items.iter().copied()).collect() }
+fn t(key: &str) -> &str { larp_core::i18n::text(key) }
+const TEXTS: [(&str, &str, f32); 4] = [("small", "look.text.small", 1.0), ("medium", "look.text.medium", 1.12), ("large", "look.text.large", 1.25), ("xlarge", "look.text.xlarge", 1.4)];
+fn text_size(s: &State) -> (&'static str, &'static str, f32) {
+    let kept = menu::value(s, "text");
+    TEXTS.iter().copied().find(|t| Some(t.0) == kept.as_deref()).unwrap_or(TEXTS[0])
 }
-
-fn t(key: &str) -> &str {
-    larp_core::i18n::text(key)
-}
-
-/// The new look's share of a press: `act`, the actions pressed or repeating.
-/// How many values a row has and the index of the one it has, in the order
-/// the help lists them; none for a row whose value is not chosen here.
-fn values_of(s: &State, item: &Item) -> Option<(usize, usize)> {
-    match *item {
-        Item::Opt(o) if s.opts[o].forced_value().is_none() => Some((s.opts[o].menu_choices().len() + 1, menu::index(s.opts[o].menu_pick()))),
-        Item::Style => Some((2, usize::from(menu::classic(s)))),
-        Item::Text => Some((TEXTS.len(), TEXTS.iter().position(|t| t.0 == text_size(s).0).unwrap_or(0))),
-        Item::Heap => {
-            let now = super::extra::asked().or(super::extra::heap().flatten());
-            Some((super::extra::HEAPS.len(), super::extra::HEAPS.iter().position(|&mb| Some(mb) == now).unwrap_or(0)))
+fn forced(s: &State, i: usize) -> Option<(&str, String)> {
+    let opt = &s.opts[i];
+    if larp_gpu::xefg::requested() {
+        match opt.def.key {
+            "frame_generation" => return Some(("LARP_FG_BACKEND", "2×".into())),
+            "frame_generator" => return Some(("LARP_FG_BACKEND", "Intel XeFG".into())),
+            "reflex" => return Some(("LARP_FG_BACKEND", "Intel XeLL".into())),
+            _ => {}
         }
-        Item::Start(i) if !super::extra::fixed(i) => Some((super::extra::STARTS[i].values.len(), super::extra::current(s, i))),
-        Item::See => Some((menu::SEES.len(), menu::SEES.iter().position(|&v| v == menu::see(s)).unwrap_or(0))),
-        Item::Console if !menu::console_fixed() => Some((2, usize::from(menu::series_s(s)))),
-        Item::KeyboardDriving => Some((2, usize::from(mouse::keyboard_driving_wanted()))),
-        _ => None,
     }
+    opt.env.as_ref().map(|(text, _)| (opt.def.env.unwrap_or("environment"), text.clone()))
 }
-
-/// The row given its value `to`, an index as [`values_of`] counts.
+fn values_of(s: &State, item: Item) -> Option<(usize, usize)> {
+    Some(match item {
+        Item::Opt(i) if forced(s, i).is_none() => (s.opts[i].def.choices.len() + 1, menu::index(s.opts[i].wanted)),
+        Item::Style => (2, usize::from(menu::classic(s))),
+        Item::See => (menu::SEES.len(), menu::SEES.iter().position(|&v| v == menu::see(s)).unwrap_or(2)),
+        Item::Text => (TEXTS.len(), TEXTS.iter().position(|t| t.0 == text_size(s).0).unwrap_or(0)),
+        Item::KeyboardDriving => (2, usize::from(mnk::keyboard_driving_setting())),
+        Item::Control(i) => (menu::look_control_count(i), menu::look_control_current(i)),
+        Item::Start(i) if super::extra::fixed_source(i).is_none() => (super::extra::STARTS[i].values.len(), super::extra::current(s, i)),
+        Item::Console if !menu::console_fixed() => (2, usize::from(menu::series_s(s))),
+        Item::Heap => (super::extra::HEAPS.len(), super::extra::asked().or(super::extra::heap().flatten()).and_then(|mb| super::extra::HEAPS.iter().position(|&v| v == mb)).unwrap_or(0)),
+        _ => return None,
+    })
+}
 fn set_to(s: &mut State, item: Item, to: usize) {
     match item {
-        Item::Opt(o) => {
-            if menu::index(s.opts[o].menu_pick()) != to {
-                menu::change(s, o, menu::pick(to));
-            }
+        Item::Opt(i) if forced(s, i).is_none() => {
+            if !menu::hidden(s.opts[i].def, to) { menu::change(s, i, menu::pick(to)); }
         }
-        Item::Style => {
-            if (to == 1) != menu::classic(s) {
-                menu::switch_style(s);
-            }
-        }
-        Item::Text => menu::set_value(s, "text", (to != 0).then_some(TEXTS[to].0)),
-        Item::Heap => {
-            let mb = super::extra::HEAPS[to];
-            let now = super::extra::asked().or(super::extra::heap().flatten());
-            if Some(mb) != now && !super::extra::set_heap(mb) {
-                s.menu.note = Some(t("look.heap.refused").to_owned());
-            }
-        }
-        Item::Start(i) => {
-            if super::extra::current(s, i) != to {
-                super::extra::set(s, i, to);
-            }
-        }
-        Item::See => menu::set_see(s, menu::SEES[to]),
-        Item::Console => {
-            if (to == 1) != menu::series_s(s) {
-                menu::switch_console(s);
-            }
-        }
+        Item::Style => if (to == 1) != menu::classic(s) { menu::switch_style(s); },
+        Item::See => menu::set_value(s, "see", Some(&menu::SEES[to].to_string())),
+        Item::Text => menu::set_value(s, "text", Some(TEXTS[to].0)),
         Item::KeyboardDriving => menu::set_keyboard_driving(s, to != 0),
-        Item::KeyBindings | Item::Restart => {}
+        Item::Control(i) => menu::look_control_set(s, i, to),
+        Item::Start(i) => super::extra::set(s, i, to),
+        Item::Console => if (to == 1) != menu::series_s(s) { menu::switch_console(s); },
+        Item::Heap => if !super::extra::set_heap(super::extra::HEAPS[to]) { s.menu.note = Some(t("look.heap.refused").into()); },
+        _ => {}
     }
 }
-
-/// The new look's share of a press: `act`, the actions pressed or repeating.
 pub(super) fn act_on(s: &mut State, act: u32) {
     let tabs = tabs(s);
-    let n = tabs.len();
-    s.menu.look.row.resize(n, 0);
-    s.menu.look.tab = s.menu.look.tab.min(n - 1);
+    s.menu.look.row.resize(tabs.len(), 0);
+    s.menu.look.tab = s.menu.look.tab.min(tabs.len() - 1);
     let tab = s.menu.look.tab;
     let list = rows(&tabs[tab]);
-    let at = s.menu.look.row[tab].min(list.len().saturating_sub(1));
+    let at = s.menu.look.row[tab].min(list.len() - 1);
     let armed = s.menu.note.as_deref() == Some(t("look.restart.again"));
     s.menu.note = None;
-    // Reset the tab? Yes or no, nothing else.
     if s.menu.look.ask_reset {
         if act & CONFIRM != 0 {
-            for item in &list {
-                if let Item::Opt(o) = *item
-                    && s.opts[o].forced_value().is_none()
-                {
-                    menu::change(s, o, None);
-                }
-            }
+            for item in list { if let Item::Opt(i) = item && forced(s, i).is_none() { menu::change(s, i, None); } }
             s.menu.look.ask_reset = false;
-        } else if act & BACK != 0 {
-            s.menu.look.ask_reset = false;
-        }
+        } else if act & BACK != 0 { s.menu.look.ask_reset = false; }
         return;
     }
-    // Choosing from the row's list: up and down move, Enter takes, back leaves.
     if let Some(k) = s.menu.look.choosing {
-        let Some((n, _)) = list.get(at).and_then(|i| values_of(s, i)) else {
-            s.menu.look.choosing = None;
-            return;
-        };
-        if act & UP != 0 {
-            s.menu.look.choosing = Some((k + n - 1) % n);
-        } else if act & DOWN != 0 {
-            s.menu.look.choosing = Some((k + 1) % n);
-        } else if act & CONFIRM != 0 {
-            s.menu.look.choosing = None;
-            set_to(s, list[at], k);
-        } else if act & BACK != 0 {
-            s.menu.look.choosing = None;
-        }
+        if let Some((n, _)) = values_of(s, list[at]) {
+            if act & (UP | LEFT) != 0 { s.menu.look.choosing = Some((k + n - 1) % n); }
+            else if act & (DOWN | RIGHT) != 0 { s.menu.look.choosing = Some((k + 1) % n); }
+            else if act & CONFIRM != 0 { s.menu.look.choosing = None; set_to(s, list[at], k); }
+            else if act & BACK != 0 { s.menu.look.choosing = None; }
+        } else { s.menu.look.choosing = None; }
         return;
     }
-    if act & UP != 0 {
-        s.menu.look.row[tab] = (at + list.len() - 1) % list.len();
-    } else if act & DOWN != 0 {
-        s.menu.look.row[tab] = (at + 1) % list.len();
-    } else if act & PREV_PAGE != 0 {
-        s.menu.look.tab = (tab + n - 1) % n;
-    } else if act & NEXT_PAGE != 0 {
-        s.menu.look.tab = (tab + 1) % n;
-    } else if act & RESET_ALL != 0 {
-        s.menu.look.ask_reset = true;
-    } else if act & CONFIRM != 0
-        && let Some((n, now)) = list.get(at).and_then(|i| values_of(s, i))
-        && n > 2
-    {
-        s.menu.look.choosing = Some(now);
-    } else if act & (LEFT | RIGHT | CONFIRM | RESET) != 0 {
-        let back = act & LEFT != 0;
-        match list.get(at) {
-            Some(Item::KeyBindings) => {
-                if act & CONFIRM != 0 {
-                    menu::open_key_bindings(s);
-                }
-            }
-            Some(Item::Restart) => {
-                if act & CONFIRM != 0 {
-                    if !armed {
-                        s.menu.note = Some(t("look.restart.again").to_owned());
-                    } else if !super::extra::restart() {
-                        s.menu.note = Some(t("look.restart.failed").to_owned());
-                    }
-                }
-            }
-            Some(Item::Style) => {
-                if act & RESET == 0 || menu::classic(s) {
-                    menu::switch_style(s);
-                }
-            }
-            Some(Item::Text) => {
-                let now = TEXTS.iter().position(|t| t.0 == text_size(s).0).unwrap_or(0);
-                let n = TEXTS.len();
-                let to = if act & RESET != 0 { 0 } else if back { (now + n - 1) % n } else { (now + 1) % n };
-                menu::set_value(s, "text", (to != 0).then_some(TEXTS[to].0));
-            }
-            Some(Item::Heap) => {
-                if act & RESET == 0 {
-                    let now = super::extra::asked().or(super::extra::heap().flatten());
-                    let to = match now {
-                        Some(1024) if !back => 2048,
-                        Some(2048) if back => 1024,
-                        Some(mb @ (1024 | 2048)) => mb,
-                        _ => if back { 2048 } else { 1024 },
-                    };
-                    if Some(to) != now && !super::extra::set_heap(to) {
-                        s.menu.note = Some(t("look.heap.refused").to_owned());
-                    }
-                }
-            }
-            Some(&Item::Start(i)) if super::extra::STARTS[i].key == "graphics_preset" => {
-                if act & CONFIRM != 0 {
-                    super::extra::toggle_performance_preset(s);
-                } else if act & RIGHT != 0 {
-                    super::extra::apply_performance_preset(s);
-                } else if act & (RESET | LEFT) != 0 {
-                    super::extra::restore_performance_preset(s);
-                }
-            }
-            Some(&Item::Start(i)) if super::extra::fixed(i) => {
-                s.menu.note = Some(t("look.start.fixed").to_owned());
-            }
-            Some(&Item::Start(i)) => {
-                let n = super::extra::STARTS[i].values.len();
-                let now = super::extra::current(s, i);
-                let to = if act & RESET != 0 { 0 } else if back { (now + n - 1) % n } else { (now + 1) % n };
-                super::extra::set(s, i, to);
-            }
-            Some(Item::See) => {
-                let now = menu::SEES.iter().position(|&v| v == menu::see(s)).unwrap_or(2);
-                let count = menu::SEES.len();
-                let to = if act & RESET != 0 {
-                    menu::SEE_DEFAULT
-                } else {
-                    menu::SEES[if back { (now + count - 1) % count } else { (now + 1) % count }]
-                };
-                menu::set_see(s, to);
-            }
-            Some(Item::Console) if menu::console_fixed() => {
-                s.menu.note = Some(t("look.console.cli").to_owned());
-            }
-            Some(Item::Console) => {
-                if act & RESET == 0 || menu::series_s(s) {
-                    menu::switch_console(s);
-                }
-            }
-            Some(Item::KeyboardDriving) => {
-                let now = usize::from(mouse::keyboard_driving_wanted());
-                let to = if act & RESET != 0 { 0 } else { 1 - now };
-                if to != now {
-                    menu::set_keyboard_driving(s, to != 0);
-                }
-            }
-            Some(&Item::Opt(o)) => match s.opts[o].forced_value() {
-                Some((var, _)) => s.menu.note = Some(larp_core::i18n::format("menu.note.fixed_by_env", &[&var])),
-                None if act & RESET != 0 => menu::change(s, o, None),
-                None => {
-                    let count = s.opts[o].menu_choices().len() + 1;
-                    let now = menu::index(s.opts[o].menu_pick());
-                    let next = if back { (now + count - 1) % count } else { (now + 1) % count };
-                    menu::change(s, o, menu::pick(next));
-                }
-            },
-            None => {}
+    if act & UP != 0 { s.menu.look.row[tab] = (at + list.len() - 1) % list.len(); }
+    else if act & DOWN != 0 { s.menu.look.row[tab] = (at + 1) % list.len(); }
+    else if act & PREV_PAGE != 0 { s.menu.look.tab = (tab + tabs.len() - 1) % tabs.len(); }
+    else if act & NEXT_PAGE != 0 { s.menu.look.tab = (tab + 1) % tabs.len(); }
+    else if act & RESET_ALL != 0 { s.menu.look.ask_reset = true; }
+    else if act & (LEFT | RIGHT | CONFIRM | RESET) != 0 {
+        let item = list[at];
+        if item == Item::KeyBindings { menu::open_key_bindings(s); }
+        else if item == Item::Restart {
+            if act & CONFIRM != 0 { if armed { if !super::extra::restart() { s.menu.note = Some(t("look.restart.failed").into()); } }
+                else { s.menu.note = Some(t("look.restart.again").into()); } }
         }
-    } else if act & BACK != 0 {
-        menu::close(s);
+        else if let Some((n, current)) = values_of(s, item) {
+            if act & CONFIRM != 0 { s.menu.look.choosing = Some(current); }
+            else {
+                let to = if act & RESET != 0 { 0 } else if act & LEFT != 0 { (current + n - 1) % n } else { (current + 1) % n };
+                let to = if let Item::Opt(i) = item { menu::step_choice(s.opts[i].def, current, if act & LEFT != 0 { n - 1 } else { 1 }, n) } else { to };
+                if act & RESET != 0 { set_to(s, item, 0); } else { set_to(s, item, to); }
+            }
+        } else if let Item::Opt(i) = item && let Some((var, _)) = forced(s, i) {
+            s.menu.note = Some(larp_core::i18n::format("menu.note.fixed_by_env", &[&var]));
+        }
+    } else if act & BACK != 0 { menu::close(s); }
+}
+fn item_view(s: &State, item: Item) -> (String, String, Vec<String>, String, Vec<String>, bool, bool) {
+    match item {
+        Item::Opt(i) => {
+            let opt = &s.opts[i];
+            let label = menu::setting_label(opt.def).to_owned();
+            let about = menu::setting_about(opt.def).to_owned();
+            if let Some((var, text)) = forced(s, i) {
+                return (label, text.clone(), vec![text.clone()], about,
+                    vec![larp_core::i18n::format("menu.effect.env", &[&var, &text])], true, false);
+            }
+            let values = std::iter::once(opt.display_text(None)).chain((0..opt.def.choices.len()).map(|i| opt.display_text(Some(i)))).collect();
+            let pending = opt.wanted != opt.running && matches!(opt.when(s.live), When::Start(_));
+            let mut notes = vec![super::file::when_localized(opt.when(s.live)), super::ours_status(opt.def.target)];
+            if s.manager.is_none() && opt.def.target.in_block() { notes.push(t("menu.status.no_hooks").into()); }
+            (label, opt.display_text(opt.wanted), values, about, notes, false, pending)
+        }
+        Item::Style => (t("look.menu_style.label").into(), t(if menu::classic(s) { "look.menu_style.classic" } else { "look.menu_style.new" }).into(),
+            vec![t("look.menu_style.new").into(), t("look.menu_style.classic").into()], t("look.menu_style.about").into(), vec![], false, false),
+        Item::See => (t("look.see.label").into(), format!("{} %", menu::see(s)), menu::SEES.iter().map(|v| format!("{v} %")).collect(), t("look.see.about").into(), vec![], false, false),
+        Item::Text => (t("look.text.label").into(), t(text_size(s).1).into(), TEXTS.iter().map(|v| t(v.1).into()).collect(), t("look.text.about").into(), vec![], false, false),
+        Item::KeyBindings => (t("controls.key_bindings").into(), t("controls.open").into(), vec![], t("controls.key_bindings.about").into(), vec![], false, false),
+        Item::KeyboardDriving => (t("controls.keyboard_driving.label").into(), t(if mnk::keyboard_driving_setting() { "menu.choice.on" } else { "menu.choice.off" }).into(),
+            vec![t("menu.choice.off").into(), t("menu.choice.on").into()], t("controls.about.keyboard_driving").into(), vec![], false, false),
+        Item::Control(i) => menu::look_control_view(i),
+        Item::Start(i) => {
+            let o = &super::extra::STARTS[i];
+            let values: Vec<String> = o.values.iter().map(|v| super::extra::name(v.1).into()).collect();
+            let fixed = super::extra::fixed_source(i);
+            let notes = fixed.map(|var| vec![larp_core::i18n::format("look.start.fixed_by", &[&var])]).unwrap_or_else(|| vec![t("look.console.next").into()]);
+            (t(&format!("look.start.{}.label", o.key)).into(), values[super::extra::current(s, i)].clone(), values,
+                t(&format!("look.start.{}.about", o.key)).into(), notes, fixed.is_some(), false)
+        }
+        Item::Console => {
+            let values: Vec<String> = vec!["Xbox Series X".into(), "Xbox Series S".into()];
+            (t("look.console.label").into(), values[usize::from(menu::series_s(s))].clone(), values,
+                t("look.console.about").into(), vec![t("look.console.next").into()], menu::console_fixed(),
+                menu::series_s(s) != (crate::console::current() == crate::console::Console::SeriesS))
+        }
+        Item::Heap => {
+            let read = super::extra::heap();
+            let shown = super::extra::asked().map(Some).or(read);
+            let heap_name = |mb: Option<u32>| mb.map_or_else(|| format!("512 MiB ({})", t("look.heap.driver_default")), |mb| format!("{mb} MiB"));
+            (t("look.heap.label").into(), shown.map_or_else(|| t("look.heap.unknown").into(), heap_name),
+                super::extra::HEAPS.iter().map(|&mb| heap_name(Some(mb))).collect(), t("look.heap.about").into(),
+                vec![t("look.heap.admin").into()], read.is_none(), super::extra::asked().is_some_and(|a| Some(Some(a)) != read))
+        }
+        Item::Restart => (t("look.restart.label").into(), t("controls.open").into(), vec![], t("look.restart.about").into(), vec![], false, false),
     }
+}
+fn view(s: &State) -> View {
+    let chinese = larp_core::i18n::language().starts_with("zh");
+    let tabs = tabs(s);
+    let tab = s.menu.look.tab.min(tabs.len() - 1);
+    let list = rows(&tabs[tab]);
+    let at = s.menu.look.row.get(tab).copied().unwrap_or(0).min(list.len() - 1);
+    let mut lines = Vec::new();
+    let mut picked = 0;
+    let mut count = 0;
+    let mut pending_any = false;
+    for section in &tabs[tab].sections {
+        lines.push(Line::Heading(upper(t(section.title), chinese)));
+        for &item in &section.items {
+            if count == at { picked = lines.len(); }
+            count += 1;
+            let (label, value, values, _, _, dim, pending) = item_view(s, item);
+            pending_any |= pending;
+            let control = if item == Item::KeyboardDriving { Control::Switch(mnk::keyboard_driving_setting()) }
+                else if let Item::Opt(i) = item && s.opts[i].def.choices.iter().map(|c| c.text).eq(["off", "on"]) && s.opts[i].wanted.is_some() { Control::Switch(s.opts[i].wanted == Some(1)) }
+                else { Control::Choice };
+            lines.push(Line::Row { label, value, values, control, dim, pending });
+        }
+    }
+    let (help_title, _, values, help_text, mut notes, _, _) = item_view(s, list[at]);
+    if tabs[tab].sections.iter().any(|s| s.title == "look.section.untested") { notes.push(t("menu.page_about.untested").into()); }
+    let current = values_of(s, list[at]).map(|v| v.1);
+    View { chinese, title: t("look.title").into(), tabs: tabs.iter().map(|tab| upper(t(tab.name), chinese)).collect(), tab,
+        lines, picked, help_title: upper(&help_title, chinese), help_text,
+        options: values.into_iter().enumerate().map(|(i, text)| (text, Some(i) == current)).collect(),
+        choosing: s.menu.look.choosing, notes,
+        foot_note: s.menu.note.clone().or_else(|| pending_any.then(|| t("look.pending_restart").into())),
+        pad: s.menu.look.pad, ask_reset: s.menu.look.ask_reset, see: menu::see(s), text: text_size(s).2,
+        words: Words { options: t("look.options").into(), buttons: [
+            (upper(t("look.foot.reset_all"), chinese), 'Y'), (upper(t("look.foot.reset_default"), chinese), 'X'),
+            (upper(t("look.foot.switch_tab"), chinese), 'T'), (upper(t("look.foot.select"), chinese), 'A'), (upper(t("look.foot.back"), chinese), 'B')],
+            reset_title: upper(t("look.reset.title"), chinese), reset_text: t("look.reset.text").into(), yes: upper(t("look.reset.yes"), chinese), no: upper(t("look.reset.no"), chinese) }
+    }
+}
+fn upper(text: &str, chinese: bool) -> String { if chinese { text.into() } else { text.to_uppercase() } }
+pub(super) fn show(s: &State) -> bool {
+    let v = view(s);
+    if paint(&v, 320, 180).is_none() { return false; }
+    larp_gpu::overlay::show_painted(Arc::new(move |w, h| paint(&v, w, h)));
+    true
 }
 
 /// A row's control at the right of the list.
@@ -488,446 +336,6 @@ struct Words {
     reset_text: String,
     yes: String,
     no: String,
-}
-
-fn upper(text: &str, chinese: bool) -> String {
-    if chinese { text.to_owned() } else { text.to_uppercase() }
-}
-
-/// The sizes of the new look's text: kept value, message key, scale (as Darner's).
-const TEXTS: [(&str, &str, f32); 4] =
-    [("small", "look.text.small", 1.0), ("medium", "look.text.medium", 1.12), ("large", "look.text.large", 1.25), ("xlarge", "look.text.xlarge", 1.4)];
-
-fn text_size(s: &State) -> (&'static str, &'static str, f32) {
-    let kept = menu::value(s, "text");
-    TEXTS.iter().copied().find(|t| Some(t.0) == kept.as_deref()).unwrap_or(TEXTS[0])
-}
-
-fn heap_name(mb: Option<u32>) -> String {
-    match mb {
-        Some(mb) => format!("{mb} MiB"),
-        None => format!("512 MiB ({})", t("look.heap.driver_default")),
-    }
-}
-
-fn console_name(series_s: bool) -> &'static str {
-    if series_s { "Xbox Series S" } else { "Xbox Series X" }
-}
-
-fn view(s: &State) -> View {
-    let chinese = larp_core::i18n::language().starts_with("zh");
-    let tabs = tabs(s);
-    let tab = s.menu.look.tab.min(tabs.len() - 1);
-    let list = rows(&tabs[tab]);
-    let at = s.menu.look.row.get(tab).copied().unwrap_or(0).min(list.len().saturating_sub(1));
-    let style_words = [t("look.menu_style.new").to_owned(), t("look.menu_style.classic").to_owned()];
-    let console_words = [console_name(false).to_owned(), console_name(true).to_owned()];
-    let mut lines = Vec::new();
-    let mut picked = 0;
-    let mut n = 0;
-    let mut pending_any = false;
-    for section in &tabs[tab].sections {
-        lines.push(Line::Heading(upper(t(section.title), chinese)));
-        for item in &section.items {
-            if n == at {
-                picked = lines.len();
-            }
-            n += 1;
-            lines.push(match *item {
-                Item::Style => Line::Row {
-                    label: t("look.menu_style.label").to_owned(),
-                    value: style_words[usize::from(menu::classic(s))].clone(),
-                    values: style_words.to_vec(),
-                    control: Control::Choice,
-                    dim: false,
-                    pending: false,
-                },
-                Item::KeyBindings => Line::Row {
-                    label: t("controls.key_bindings").to_owned(),
-                    value: t("controls.open").to_owned(),
-                    values: Vec::new(),
-                    control: Control::Choice,
-                    dim: false,
-                    pending: false,
-                },
-                Item::Restart => Line::Row {
-                    label: t("look.restart.label").to_owned(),
-                    value: t("look.restart.value").to_owned(),
-                    values: vec![t("look.restart.value").to_owned()],
-                    control: Control::Choice,
-                    dim: false,
-                    pending: false,
-                },
-                Item::KeyboardDriving => {
-                    let on = mouse::keyboard_driving_wanted();
-                    let pending = on != crate::vehicle::keyboard_driving();
-                    pending_any |= pending;
-                    Line::Row {
-                        label: t("controls.keyboard_driving.label").to_owned(),
-                        value: t(if on { "menu.choice.on" } else { "menu.choice.off" }).to_owned(),
-                        values: vec![t("menu.choice.off").to_owned(), t("menu.choice.on").to_owned()],
-                        control: Control::Switch(on),
-                        dim: false,
-                        pending,
-                    }
-                }
-                Item::Text => Line::Row {
-                    label: t("look.text.label").to_owned(),
-                    value: t(text_size(s).1).to_owned(),
-                    values: TEXTS.iter().map(|x| t(x.1).to_owned()).collect(),
-                    control: Control::Choice,
-                    dim: false,
-                    pending: false,
-                },
-                Item::Heap => {
-                    let read = super::extra::heap();
-                    let pending = super::extra::asked().is_some_and(|a| Some(Some(a)) != read);
-                    pending_any |= pending;
-                    let shown = super::extra::asked().map(Some).or(read);
-                    Line::Row {
-                        label: t("look.heap.label").to_owned(),
-                        value: shown.map_or_else(|| t("look.heap.unknown").to_owned(), heap_name),
-                        values: super::extra::HEAPS.iter().map(|&mb| heap_name(Some(mb))).collect(),
-                        control: Control::Choice,
-                        dim: read.is_none(),
-                        pending,
-                    }
-                }
-                Item::Start(i) => {
-                    let o = &super::extra::STARTS[i];
-                    let at = super::extra::current(s, i);
-                    let fixed = super::extra::fixed(i);
-                    let values: Vec<String> = o.values.iter().map(|v| super::extra::name(v.1).to_owned()).collect();
-                    let off_on = o.values.len() == 2 && o.values.iter().all(|v| v.1.starts_with("menu.choice.o"));
-                    Line::Row {
-                        label: t(&format!("look.start.{}.label", o.key)).to_owned(),
-                        value: values[at].clone(),
-                        control: if off_on { Control::Switch(o.values[at].0 == "1") } else { Control::Choice },
-                        values,
-                        dim: fixed,
-                        pending: false,
-                    }
-                }
-                Item::See => Line::Row {
-                    label: t("look.see.label").to_owned(),
-                    value: format!("{} %", menu::see(s)),
-                    values: menu::SEES.iter().map(|v| format!("{v} %")).collect(),
-                    control: Control::Choice,
-                    dim: false,
-                    pending: false,
-                },
-                Item::Console => {
-                    let chosen = menu::series_s(s);
-                    let running = crate::console::current() == crate::console::Console::SeriesS;
-                    let pending = !menu::console_fixed() && chosen != running;
-                    pending_any |= pending;
-                    Line::Row {
-                        label: t("look.console.label").to_owned(),
-                        value: console_words[usize::from(chosen)].clone(),
-                        values: console_words.to_vec(),
-                        control: Control::Choice,
-                        dim: menu::console_fixed(),
-                        pending,
-                    }
-                }
-                Item::Opt(o) => {
-                    let opt = &s.opts[o];
-                    let label = menu::setting_label(opt.def).to_owned();
-                    match opt.forced_value() {
-                        Some((_, text)) => Line::Row {
-                            label,
-                            value: text.to_owned(),
-                            values: vec![text.to_owned()],
-                            control: Control::Choice,
-                            dim: true,
-                            pending: false,
-                        },
-                        None => {
-                            let values: Vec<String> = std::iter::once(opt.display_text(None))
-                                .chain((0..opt.menu_choices().len()).map(|i| opt.display_text(Some(i))))
-                                .collect();
-                            let texts: Vec<&str> = opt.menu_choices().iter().map(|c| c.text).collect();
-                            let control = match opt.menu_pick() {
-                                Some(i) if texts == ["off", "on"] => Control::Switch(i == 1),
-                                _ => Control::Choice,
-                            };
-                            let pending = opt.wanted != opt.running && matches!(opt.when(s.live), When::Start(_));
-                            pending_any |= pending;
-                            let values: Vec<String> = values.into_iter().enumerate().map(|(j, v)| with_size(s, opt, j.checked_sub(1), v)).collect();
-                            let value = with_size(s, opt, opt.menu_pick(), opt.display_text(opt.menu_pick()));
-                            Line::Row { label, value, values, control, dim: unused(s, opt), pending }
-                        }
-                    }
-                }
-            });
-        }
-    }
-    let (help_title, help_text, options, mut notes) = match list.get(at) {
-        Some(Item::Style) => (
-            t("look.menu_style.label").to_owned(),
-            t("look.menu_style.about").to_owned(),
-            vec![(style_words[0].clone(), !menu::classic(s)), (style_words[1].clone(), menu::classic(s))],
-            Vec::new(),
-        ),
-        Some(Item::KeyBindings) => (
-            t("controls.key_bindings").to_owned(),
-            t("controls.key_bindings.about").to_owned(),
-            Vec::new(),
-            Vec::new(),
-        ),
-        Some(Item::Restart) => (
-            t("look.restart.label").to_owned(),
-            t("look.restart.about").to_owned(),
-            Vec::new(),
-            Vec::new(),
-        ),
-        Some(Item::KeyboardDriving) => (
-            t("controls.keyboard_driving.label").to_owned(),
-            t("controls.about.keyboard_driving").to_owned(),
-            vec![
-                (t("menu.choice.off").to_owned(), !mouse::keyboard_driving_wanted()),
-                (t("menu.choice.on").to_owned(), mouse::keyboard_driving_wanted()),
-            ],
-            Vec::new(),
-        ),
-        Some(Item::Text) => (
-            t("look.text.label").to_owned(),
-            t("look.text.about").to_owned(),
-            TEXTS.iter().map(|x| (t(x.1).to_owned(), x.0 == text_size(s).0)).collect(),
-            Vec::new(),
-        ),
-        Some(Item::Heap) => {
-            let read = super::extra::heap();
-            let mut notes = vec![t("look.heap.admin").to_owned()];
-            if read.is_none() {
-                notes.push(t("look.heap.unknown").to_owned());
-            }
-            if let Some(a) = super::extra::asked() {
-                notes.push(format!("\t{}", larp_core::i18n::format("look.heap.asked", &[&heap_name(Some(a))])));
-            }
-            (
-                t("look.heap.label").to_owned(),
-                t("look.heap.about").to_owned(),
-                super::extra::HEAPS.iter().map(|&mb| (heap_name(Some(mb)), read == Some(Some(mb)))).collect(),
-                notes,
-            )
-        }
-        Some(&Item::Start(i)) => {
-            let o = &super::extra::STARTS[i];
-            let at = super::extra::current(s, i);
-            let mut notes = if matches!(o.key, "display_mode" | "graphics_preset") {
-                Vec::new()
-            } else {
-                vec![t("look.console.next").to_owned()]
-            };
-            if let Some(var) = super::extra::fixed_source(i) {
-                notes.push(larp_core::i18n::format("look.start.fixed_by", &[&var]));
-            }
-            (
-                t(&format!("look.start.{}.label", o.key)).to_owned(),
-                t(&format!("look.start.{}.about", o.key)).to_owned(),
-                o.values.iter().enumerate().map(|(j, v)| (super::extra::name(v.1).to_owned(), j == at)).collect(),
-                notes,
-            )
-        }
-        Some(Item::See) => (
-            t("look.see.label").to_owned(),
-            t("look.see.about").to_owned(),
-            menu::SEES.iter().map(|&v| (format!("{v} %"), v == menu::see(s))).collect(),
-            Vec::new(),
-        ),
-        Some(Item::Console) => {
-            let chosen = menu::series_s(s);
-            let running = crate::console::current() == crate::console::Console::SeriesS;
-            let mut notes = vec![t("look.console.next").to_owned()];
-            if menu::console_fixed() {
-                notes.push(t("look.console.cli").to_owned());
-            }
-            notes.push(format!("\t{}", larp_core::i18n::format("menu.status.this_run", &[&console_name(running)])));
-            (
-                t("look.console.label").to_owned(),
-                t("look.console.about").to_owned(),
-                vec![(console_words[0].clone(), !chosen), (console_words[1].clone(), chosen)],
-                notes,
-            )
-        }
-        Some(&Item::Opt(o)) => {
-            let opt = &s.opts[o];
-            // The default named for whose it is: the game's or the layer's.
-            let layer = opt.def.target.layer_default().is_some();
-            let short = larp_core::i18n::text(if layer { "menu.value.default" } else { "menu.value.title" });
-            let shown = opt.display_text(None);
-            let whose = t(if layer { "look.default.layer_name" } else { "look.default.title_name" });
-            // "Default (Larp): DLSS ...", the value known after a colon.
-            let detail = shown.strip_prefix(short).map(str::trim).and_then(|d| d.strip_prefix('(')).and_then(|d| d.strip_suffix(')'));
-            let default_text = match detail {
-                Some(d) if !d.is_empty() => format!("{whose}: {d}"),
-                _ => whose.to_owned(),
-            };
-            let mut options = vec![(with_size(s, opt, None, default_text), opt.wanted.is_none())];
-            options.extend((0..opt.menu_choices().len()).map(|i| (with_size(s, opt, Some(i), opt.display_text(Some(i))), opt.menu_pick() == Some(i))));
-            let mut notes = Vec::new();
-            if matches!(opt.def.key, "scaling_mode" | "upscaler_mode") {
-                let (w, h) = output_size(s);
-                notes.push(larp_core::i18n::format("look.res.output", &[&format!("{w} × {h}")]));
-                if unused(s, opt) {
-                    notes.push(t(if opt.def.key == "scaling_mode" { "look.res.unused_upscaler" } else { "look.res.needs_upscaler" }).to_owned());
-                }
-            }
-            match opt.forced_value() {
-                Some((var, text)) => {
-                    notes.push(larp_core::i18n::format("menu.effect.env", &[&var, &text]));
-                    if opt.xefg_value().is_some() {
-                        options = vec![(text.to_owned(), true)];
-                        notes.push(format!("	{}", super::ours_status(opt.def.target)));
-                    }
-                }
-                _ => {
-                    let when = opt.when(s.live);
-                    let soon = matches!(when, When::Now | When::Reset);
-                    let running = if opt.wanted != opt.running && !soon {
-                        larp_core::i18n::format("menu.status.this_run", &[&opt.display_text(opt.running)])
-                    } else {
-                        super::ours_status(opt.def.target)
-                    };
-                    // A line after a tab: plain help under the pink note, in white.
-                    notes.push(format!("{}\t{running}", super::file::when_localized(when)));
-                }
-            }
-            if opt.forced_value().is_none() {
-                // What the first value, the default, is.
-                let key = if opt.def.target.layer_default().is_some() { "look.default.layer" } else { "look.default.title" };
-                notes.push(format!("	{}", t(key)));
-            }
-            if s.manager.is_none() && opt.def.target.in_block() {
-                notes.push(t("menu.status.no_hooks").to_owned());
-            }
-            (menu::setting_label(opt.def).to_owned(), menu::setting_about(opt.def).to_owned(), options, notes)
-        }
-        None => (String::new(), String::new(), Vec::new(), Vec::new()),
-    };
-    if tabs[tab].sections.iter().any(|s| s.title == "look.section.untested") {
-        notes.push(format!("\t{}", t("menu.page_about.untested")));
-    }
-    let foot_note = match &s.menu.note {
-        Some(note) => Some(note.clone()),
-        None if pending_any => Some(t("look.pending_restart").to_owned()),
-        None => None,
-    };
-    View {
-        chinese,
-        title: t("look.title").to_owned(),
-        tabs: tabs.iter().map(|t_| upper(t(t_.name), chinese)).collect(),
-        tab,
-        lines,
-        picked,
-        help_title: upper(&help_title, chinese),
-        help_text,
-        options,
-        choosing: s.menu.look.choosing,
-        notes,
-        foot_note,
-        pad: s.menu.look.pad,
-        ask_reset: s.menu.look.ask_reset,
-        see: menu::see(s),
-        text: text_size(s).2,
-        words: Words {
-            options: t("look.options").to_owned(),
-            buttons: [
-                (upper(t("look.foot.reset_all"), chinese), 'Y'),
-                (upper(t("look.foot.reset_default"), chinese), 'X'),
-                (upper(t("look.foot.switch_tab"), chinese), 'T'),
-                (upper(t("look.foot.select"), chinese), 'A'),
-                (upper(t("look.foot.back"), chinese), 'B'),
-            ],
-            reset_title: upper(t("look.reset.title"), chinese),
-            reset_text: t("look.reset.text").to_owned(),
-            yes: upper(t("look.reset.yes"), chinese),
-            no: upper(t("look.reset.no"), chinese),
-        },
-    }
-}
-
-fn opt_of<'a>(s: &'a State, key: &str) -> Option<&'a super::Opt> {
-    s.opts.iter().find(|o| o.def.key == key)
-}
-
-/// The value an option has in the file (the environment's first), if any.
-fn value_of(opt: &super::Opt) -> Option<f64> {
-    match &opt.env {
-        Some((_, v)) => Some(*v),
-        None => opt.wanted.map(|i| opt.def.choices[i].value),
-    }
-}
-
-/// The output size chosen (at the next start), else the console's default.
-fn output_size(s: &State) -> (u32, u32) {
-    match opt_of(s, "resolution").and_then(value_of) {
-        Some(v) => larp_game::settings::size_of(v),
-        None if crate::console::current() == crate::console::Console::SeriesS => (1920, 1080),
-        None => (3840, 2160),
-    }
-}
-
-/// Whether DLSS or FSR upscales (the default is the layer's DLSS or FSR).
-fn upscaler_on(s: &State) -> bool {
-    opt_of(s, "upscaler").and_then(value_of).is_none_or(|v| v != 0.0)
-}
-
-/// Whether the option does nothing as the others stand.
-fn unused(s: &State, opt: &super::Opt) -> bool {
-    match opt.def.key {
-        "scaling_mode" => upscaler_on(s),
-        "upscaler_mode" => !upscaler_on(s),
-        _ => false,
-    }
-}
-
-/// The render size of a value of the render scale or of the upscaler's mode,
-/// after its name: "2/3 · 1280 × 720".
-fn with_size(s: &State, opt: &super::Opt, pick: Option<usize>, text: String) -> String {
-    let (w, h) = output_size(s);
-    let size = match opt.def.key {
-        "scaling_mode" => {
-            let i = match pick {
-                Some(i) => Some(i),
-                None => opt.title.map(|v| v as usize),
-            };
-            i.and_then(|i| opt.def.choices.get(i)).and_then(|c| {
-                let (a, b) = c.text.split_once('/')?;
-                let (a, b): (f64, f64) = (a.parse().ok()?, b.parse().ok()?);
-                Some(((w as f64 * a / b).round() as u32, (h as f64 * a / b).round() as u32))
-            })
-        }
-        "upscaler_mode" => {
-            let r = match &opt.env {
-                Some((_, v)) => *v,
-                None => pick.map_or(0.5, |i| opt.def.choices[i].value),
-            };
-            let side = |x: u32| (((x as f64 * r) / 16.0).round() as u32 * 16).max(16);
-            Some((side(w), side(h)))
-        }
-        _ => None,
-    };
-    match size {
-        Some((a, b)) => format!("{text} · {a} × {b}"),
-        None => text,
-    }
-}
-
-/// Shows the menu as it stands in the new look, from the next present on.
-/// False if it cannot be (the caller shows the classic panel).
-pub(super) fn show(s: &State) -> bool {
-    if s.opts.is_empty() {
-        return false;
-    }
-    let v = view(s);
-    // A first painting here, small, tells whether GDI paints at all.
-    if paint(&v, 320, 180).is_none() {
-        return false;
-    }
-    larp_gpu::overlay::show_painted(Arc::new(move |w, h| paint(&v, w, h)));
-    true
 }
 
 // ---------------------------------------------------------------- painting
@@ -1695,6 +1103,62 @@ fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
 mod tests {
     use super::*;
 
+    fn state(path: std::path::PathBuf) -> State {
+        State {
+            path, file: super::super::file::File::parse(""),
+            opts: larp_game::settings::SETTINGS.iter().map(|def| super::super::Opt {
+                def, wanted: None, running: None, queued: None, title: None, env: None,
+            }).collect(), menu: menu::Menu::default(), manager: None, live: false, applied: false,
+        }
+    }
+
+    #[test]
+    fn every_real_option_is_placed_once_and_appearance_keeps_values() {
+        let root = std::env::temp_dir().join(format!("vodka-menu-style-test-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut s = state(root.join("settings.ini"));
+        let mut placed = vec![0; s.opts.len()];
+        for tab in tabs(&s) {
+            for item in rows(&tab) { if let Item::Opt(i) = item { placed[i] += 1; } }
+        }
+        for (i, opt) in s.opts.iter().enumerate() {
+            assert_eq!(placed[i], usize::from(!opt.def.ini_only()), "{}", opt.def.key);
+        }
+        menu::switch_style(&mut s);
+        menu::set_value(&mut s, "see", Some("50"));
+        menu::set_value(&mut s, "text", Some("large"));
+        assert!(!menu::classic(&s));
+        assert_eq!(menu::see(&s), 50);
+        assert_eq!(text_size(&s).2, 1.25);
+        assert!(s.opts.iter().all(|opt| opt.wanted.is_none()));
+        let reloaded = state(root.join("settings.ini"));
+        assert!(!menu::classic(&reloaded));
+        assert_eq!(menu::see(&reloaded), 50);
+        assert_eq!(text_size(&reloaded).2, 1.25);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn resolution_saved_for_restart_and_explicit_environment_is_locked() {
+        let root = std::env::temp_dir().join(format!("vodka-menu-resolution-test-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut s = state(root.join("settings.ini"));
+        let index = s.opts.iter().position(|o| o.def.key == "resolution").unwrap();
+        let pick = s.opts[index].def.choices.iter().position(|c| c.text == "3440x1440").unwrap();
+        menu::change(&mut s, index, Some(pick));
+        assert_eq!(s.opts[index].wanted, Some(pick));
+        assert_eq!(s.opts[index].running, None);
+        let text = std::fs::read_to_string(&s.path).unwrap();
+        let file = super::super::file::File::parse(&text);
+        let saved = file.entries().find(|e| e.key == "resolution").unwrap();
+        assert_eq!(super::super::parse(s.opts[index].def, saved.value), Some(Some(pick)));
+        s.opts[index].env = Some(("1920x1080".into(), larp_game::settings::size(1920, 1080)));
+        assert_eq!(values_of(&s, Item::Opt(index)), None);
+        set_to(&mut s, Item::Opt(index), 0);
+        assert_eq!(s.opts[index].wanted, Some(pick), "an environment override prevents edits");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn untested_tabs() {
         assert_eq!(untested_tab("shadow_soft_shadows"), 1);
@@ -1772,11 +1236,18 @@ mod tests {
     #[ignore = "writes a picture; run with LARP_MENU_SHOT"]
     fn look_picture() {
         let Some(path) = std::env::var_os("LARP_MENU_SHOT") else { return };
-        let (w, h, px) = paint(&sample(false), 1920, 1080).unwrap();
-        let mut ppm = format!("P6\n{w} {h}\n255\n").into_bytes();
-        for p in px {
-            ppm.extend_from_slice(&p[..3]);
+        larp_core::i18n::initialize(Some("zh-CN"));
+        let path = std::path::PathBuf::from(path);
+        std::fs::create_dir_all(&path).unwrap();
+        for (tab, name) in [(0, "display"), (1, "controls")] {
+            let mut ss = state(path.join("unused-settings.ini"));
+            ss.menu.look.tab = tab;
+            let v = view(&ss);
+            for (w, h) in [(1920, 1080), (1280, 720)] {
+                let (w, h, px) = paint(&v, w, h).unwrap();
+                let raw: Vec<u8> = px.into_iter().flatten().collect();
+                std::fs::write(path.join(format!("F10-{name}-{w}x{h}.rgba")), raw).unwrap();
+            }
         }
-        std::fs::write(path, ppm).unwrap();
     }
 }

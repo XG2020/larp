@@ -8,6 +8,9 @@ using System.Xml;
 internal sealed class StartupOptionValues
 {
     private readonly Dictionary<string, string> menu;
+    private readonly Dictionary<string, string> settings;
+    private readonly string bindingPrompts;
+    private readonly string savedStreamBudget;
     private string resolution;
     private string cvv = "0";
     internal readonly string SavedKeyboardDriving;
@@ -16,16 +19,32 @@ internal sealed class StartupOptionValues
     {
         string controlsPath = Path.Combine(stateDirectory, "controls.ini");
         var controls = ReadValues(ReadText(controlsPath), true, StringComparer.OrdinalIgnoreCase);
+        string bindingsPath = Path.Combine(stateDirectory, "bindings.ini");
+        bool nativeBindings = File.Exists(bindingsPath);
+        var bindings = ReadValues(ReadText(bindingsPath), true, StringComparer.OrdinalIgnoreCase);
+        string prompts;
+        bindingPrompts = bindings.TryGetValue("Prompts", out prompts) ? PromptChoice(prompts) : nativeBindings ? "auto" : null;
+        // Original controls.ini stores input bindings, while the imported native
+        // bindings.ini owns prompt style. With neither value, Vodka uses auto.
+        if (bindingPrompts == null && controls.TryGetValue("prompts", out prompts))
+            bindingPrompts = PromptChoice(prompts);
+        var options = ReadValues(ReadText(Path.Combine(stateDirectory, "options.ini")), true, StringComparer.OrdinalIgnoreCase);
+        string stream;
+        savedStreamBudget = options.TryGetValue("stream_budget", out stream) ? Budget(stream) : null;
         string driving;
-        if (controls.TryGetValue("keyboard_driving", out driving))
+        if (nativeBindings)
+            SavedKeyboardDriving = bindings.TryGetValue("KeyboardDriving", out driving) ? Enabled(driving) ? "1" : "0" : "1";
+        else if (controls.TryGetValue("keyboard_driving", out driving))
             SavedKeyboardDriving = Enabled(driving) ? "1" : "0";
         // The first launcher run seeds controls.ini, and the bundled template enables driving.
         else if (!File.Exists(controlsPath))
             SavedKeyboardDriving = "1";
 
         string title = Path.Combine(stateDirectory, "data", ReadTitleId(gameDirectory).ToString("X8", CultureInfo.InvariantCulture));
-        menu = ReadValues(ReadText(Path.Combine(title, "menu_style.ini")), false, StringComparer.Ordinal);
-        foreach (var entry in Entries(ReadText(Path.Combine(title, "settings.ini")), true))
+        menu = ReadValues(ReadText(Path.Combine(title, "menu_style.ini")), true, StringComparer.Ordinal);
+        string titleSettings = ReadText(Path.Combine(title, "settings.ini"));
+        settings = ReadValues(titleSettings, true, StringComparer.Ordinal);
+        foreach (var entry in Entries(titleSettings, true))
         {
             string text = entry.Value.ToLowerInvariant();
             if (entry.Key == "resolution")
@@ -61,13 +80,17 @@ internal sealed class StartupOptionValues
         switch (key)
         {
             case "LARP_DISPLAY_MODE":
-                string display = (Environment.GetEnvironmentVariable("DARNER_DISPLAY_MODE") ?? "").Trim().ToLowerInvariant();
-                if (display == "windowed") return "windowed";
-                if (display == "borderless" || display == "borderless-fullscreen" || display == "borderless_fullscreen"
-                    || display == "fullscreen" || display == "exclusive") return "borderless";
-                return Menu("display_mode") == "borderless" ? "borderless" : "windowed";
+                string savedDisplay;
+                return DisplayMode(Environment.GetEnvironmentVariable("DARNER_DISPLAY_MODE"))
+                    ?? (settings.TryGetValue("display_mode", out savedDisplay) ? SavedDisplayMode(savedDisplay) : null)
+                    ?? DisplayMode(Menu("display_mode")) ?? "borderless";
             case "LARP_RESOLUTION": return resolution;
-            case "LARP_HDR": return "0";
+            case "LARP_HDR": return SettingSwitch("hdr", "0");
+            case "LARP_DEPTH_OF_FIELD": return SettingSwitch("depth_of_field", "1");
+            case "LARP_VIGNETTE": return SettingSwitch("vignette", "1");
+            case "LARP_AIM_VIGNETTE": return SettingSwitch("aim_vignette", "1");
+            case "LARP_DARK_EDGES": return SettingSwitch("dark_edges", "1");
+            case "LARP_HEAT_HAZE": return SettingSwitch("heat_haze", "1");
             case "LARP_STRETCH": return Menu("stretch") == "1" ? "1" : "0";
             case "LARP_DARK_TITLE":
                 string theme = (Environment.GetEnvironmentVariable("DARNER_DARK_TITLE") ?? "").Trim();
@@ -82,18 +105,23 @@ internal sealed class StartupOptionValues
                     default: return "auto";
                 }
             case "LARP_PROMPTS":
-                string prompts = Menu("prompts");
-                return prompts == "xbox" || prompts == "playstation" || prompts == "keys" ? prompts : "auto";
+                string menuPrompts = PromptChoice(Menu("prompts"));
+                return menuPrompts != null && menuPrompts != "auto" ? menuPrompts : bindingPrompts ?? "auto";
             case "LARP_DS_TRIGGERS": return "1";
             case "LARP_KEYBOARD_DRIVING": return SavedKeyboardDriving ?? "1";
-            case "LARP_PERF_OVERLAY": return Menu("perf_overlay") == "1" ? "1" : "0";
+            case "LARP_PERF_OVERLAY":
+                return Menu("perf_overlay") == "mini" ? "mini" : Menu("perf_overlay") == "1" ? "1" : "0";
+            case "LARP_STREAM_BUDGET": return savedStreamBudget ?? Budget(Menu("stream_budget"));
+            case "LARP_CARD_BUDGET": return Budget(Menu("card_budget"));
             case "LARP_NO_ADVISOR": return Menu("advisor") == "0" ? "1" : "0";
             case "LARP_PRELOAD_THREADS": return "";
             case "LARP_DSTORAGE_WORKERS": return DirectStorageWorkers();
             case "LARP_PIPELINE_WAIT_MS": return "0";
             case "LARP_RESIDENCY_ALIAS_POOL": return "0";
             case "LARP_ALIAS_SHARE": return "";
-            case "LARP_FG_BACKEND": return "";
+            case "LARP_FG_BACKEND":
+                string backend = Menu("fg_backend").Trim().ToLowerInvariant();
+                return backend == "ngx" ? "streamline" : backend == "fsr" || backend == "streamline" || backend == "xefg" ? backend : "";
             case "LARP_MFG_UNLOCKER": return Menu("mfg_unlocker") == "1" ? "1" : "0";
             case "LARP_CVV": return cvv;
             default: throw new ArgumentException("Unknown startup option.", "key");
@@ -104,6 +132,77 @@ internal sealed class StartupOptionValues
     {
         string value;
         return menu.TryGetValue(key, out value) ? value : "";
+    }
+
+    private string SettingSwitch(string key, string fallback)
+    {
+        string value;
+        if (!settings.TryGetValue(key, out value)) return fallback;
+        switch (value.Trim().ToLowerInvariant())
+        {
+            case "off": case "0": return "0";
+            case "on": case "1": return "1";
+            case "default": return fallback;
+        }
+        double number;
+        if (Double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out number))
+        {
+            if (Math.Abs(number) < 0.0001) return "0";
+            if (Math.Abs(number - 1) < 0.0001) return "1";
+        }
+        return fallback;
+    }
+
+    private static string PromptChoice(string value)
+    {
+        switch ((value ?? "").Trim().ToLowerInvariant())
+        {
+            case "auto": return "auto";
+            case "xbox": return "xbox";
+            case "playstation": case "ps": case "dualsense": return "playstation";
+            case "keys": case "keycaps": case "keyboard": case "kb": return "keys";
+            default: return null;
+        }
+    }
+
+    private static string DisplayMode(string value)
+    {
+        switch ((value ?? "").Trim().ToLowerInvariant())
+        {
+            case "windowed": case "window": case "0": return "windowed";
+            case "borderless": case "borderless-fullscreen": case "borderless_fullscreen":
+            case "fullscreen": case "exclusive": case "1": return "borderless";
+            default: return null;
+        }
+    }
+
+    private static string SavedDisplayMode(string value)
+    {
+        string named = DisplayMode(value);
+        if (named != null) return named;
+        double number;
+        if (Double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out number))
+        {
+            if (Math.Abs(number) < 0.0001) return "windowed";
+            if (Math.Abs(number - 1) < 0.0001) return "borderless";
+        }
+        return null;
+    }
+
+    internal static void SaveKeyboardDriving(string stateDirectory, string value)
+    {
+        if (value != "0" && value != "1") throw new ArgumentException("Use a keyboard-driving switch.", "value");
+        string bindings = Path.Combine(stateDirectory, "bindings.ini");
+        if (File.Exists(bindings))
+            SaveOverrides(bindings, new Dictionary<string, string> { { "KeyboardDriving", value } });
+        SaveOverrides(Path.Combine(stateDirectory, "controls.ini"), new Dictionary<string, string> { { "keyboard_driving", value } });
+    }
+
+    internal static string Budget(string value)
+    {
+        ulong number;
+        return UInt64.TryParse((value ?? "").Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out number)
+            && number >= 1 && number <= 1048576 ? number.ToString(CultureInfo.InvariantCulture) : null;
     }
 
     private static bool Enabled(string value)
@@ -140,6 +239,7 @@ internal sealed class StartupOptionValues
             case "1080p": case "1920x1080": return "1920x1080";
             case "936p": case "1664x936": return "1664x936";
             case "720p": case "1280x720": return "1280x720";
+            case "3840x2400": case "2560x1600": case "1920x1200": case "1680x1050": case "1280x800": return value;
             default: return IsNativeUltrawide(value) ? value : null;
         }
     }
@@ -147,6 +247,22 @@ internal sealed class StartupOptionValues
     internal static bool IsNativeUltrawide(string value)
     {
         return value == "3440x1440" || value == "3840x1200" || value == "5120x1440";
+    }
+
+    // Keep values unknown to 1.1.19 out of its strictly validated startup file.
+    internal static bool IsExtendedValue(string key, string value)
+    {
+        switch (key.ToUpperInvariant())
+        {
+            case "LARP_DEPTH_OF_FIELD": case "LARP_VIGNETTE": case "LARP_AIM_VIGNETTE":
+            case "LARP_DARK_EDGES": case "LARP_HEAT_HAZE":
+            case "LARP_STREAM_BUDGET": case "LARP_CARD_BUDGET": return true;
+            case "LARP_PERF_OVERLAY": return value == "mini";
+            case "LARP_RESOLUTION":
+                return value == "1280x800" || value == "1680x1050" || value == "1920x1200"
+                    || value == "2560x1600" || value == "3840x2400";
+            default: return false;
+        }
     }
 
     private static uint ReadTitleId(string gameDirectory)

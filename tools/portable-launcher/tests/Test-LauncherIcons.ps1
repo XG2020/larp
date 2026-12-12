@@ -124,7 +124,7 @@ public static class LarpLauncherIconFixture {
 
 $verification = [LarpLauncherIconFixture]::Verify($exe, $launcher)
 Add-Type -AssemblyName System.IO.Compression
-$assembly = [Reflection.Assembly]::ReflectionOnlyLoadFrom($exe)
+$assembly = [Reflection.Assembly]::LoadFile($exe)
 $resource = $assembly.GetManifestResourceStream('LarpRuntime.zip')
 if (!$resource) { throw 'Launcher has no embedded runtime ZIP.' }
 try {

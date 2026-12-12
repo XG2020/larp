@@ -1,439 +1,686 @@
-//! Intel XeSS Super Resolution using the public D3D12 API from the XeSS SDK.
-//! The title's existing upscaler bridge supplies its colour, depth and motion
-//! textures and the host command list. XeSS is an explicit upscaler choice.
+//! Intel XeSS super resolution in place of the title's FidelityFX upscaler:
+//! the third answer of [`crate::dlss`], whose entry points pass a context
+//! made for XeSS here. XeSS takes what DLSS takes (colour, depth, motion
+//! vectors at the render size, the jitter in pixels, a reset), so a
+//! dispatch is the title's FidelityFX description read as the DLSS path
+//! reads it and recorded by Intel's runtime into the title's host list
+//! where the dispatch stands.
+//!
+//! The runtime is Intel's `libxess.dll` (XeSS SDK, `xess.h`,
+//! `xess_d3d12.h`), loaded by path from `xess\` beside `larp.exe`,
+//! `larp.exe`'s own folder, or the folder `LARP_XESS_PATH` names. It runs
+//! on any D3D12 card with shader model 6.4 (the DP4a path off Intel cards).
+//!
+//! What the SDK's guide (`xess_sr_developer_guide_english.md`) asks, and
+//! how the title's description gives it:
+//! - inputs in `NON_PIXEL_SHADER_RESOURCE`, the output in
+//!   `UNORDERED_ACCESS`: the states the DLSS path puts them in
+//!   ([`crate::dlss::input_resource`], [`crate::dlss::output_resource`]);
+//!   the runtime records no barriers of its own on them.
+//! - the jitter in pixels, in `[-0.5, 0.5]`, as applied to the projection
+//!   (`[2][0] += Jx * 2 / W`, `[2][1] -= Jy * 2 / H`): FidelityFX's
+//!   convention, passed as the title states it (`LARP_XESS_JITTER=negate`
+//!   flips it, to look for a sign slip).
+//! - motion vectors from the current frame to the last in pixels at the
+//!   render size, scaled by `xessSetVelocityScale`: the description's
+//!   motion vector scale.
+//! - pre-exposed colour: the inverse of the pre-exposure as the exposure
+//!   multiplier.
+//! - the input size within the quality preset's range: the preset is
+//!   picked from the title's largest render size against its output size
+//!   ([`preset`]), and each dispatch passes its render size.
+//!
+//! The context is initialised at the first dispatch, when it is known
+//! whether the title hands an exposure texture; its pipelines are built
+//! (blocking) when the title makes its context, at its start or reset.
 
-use std::ffi::{CStr, c_void};
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::ffi::c_void;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use windows::Win32::Graphics::Direct3D12::{
-    D3D_SHADER_MODEL_6_4, D3D12_FEATURE_DATA_SHADER_MODEL, D3D12_FEATURE_SHADER_MODEL, ID3D12Resource,
-};
-use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R16G16_FLOAT;
 use windows::core::Interface;
 
-use crate::ffx;
 use crate::object::This;
 
-const DLL: &str = "libxess.dll";
-type Status = i32;
-type RawContext = *mut c_void;
-type Dims = [u32; 2];
-const HIGH_RES_MV: u32 = 1 << 0;
-const INVERTED_DEPTH: u32 = 1 << 1;
-const LDR_INPUT_COLOR: u32 = 1 << 6;
-const JITTERED_MV: u32 = 1 << 7;
-const AUTO_EXPOSURE: u32 = 1 << 8;
+/// `xess_context_handle_t`.
+type Handle = *mut c_void;
 
-// Public ABI from XeSS SDK v3.0.2 inc/xess/{xess.h,xess_d3d12.h}.
+/// `xess_version_t`.
 #[repr(C)]
-struct Init {
-    output: Dims,
+#[derive(Default, Clone, Copy)]
+struct Version {
+    major: u16,
+    minor: u16,
+    patch: u16,
+    reserved: u16,
+}
+
+/// `xess_d3d12_init_params_t` (packed to 8, as `repr(C)` lays it out).
+#[repr(C)]
+struct InitParams {
+    output: [u32; 2],
     quality: i32,
     flags: u32,
-    creation_node: u32,
-    visible_node: u32,
-    buffers: *mut c_void,
-    buffer_offset: u64,
-    textures: *mut c_void,
-    texture_offset: u64,
+    creation_node_mask: u32,
+    visible_node_mask: u32,
+    temp_buffer_heap: *mut c_void,
+    buffer_heap_offset: u64,
+    temp_texture_heap: *mut c_void,
+    texture_heap_offset: u64,
     pipeline_library: *mut c_void,
 }
 
+/// `xess_d3d12_execute_params_t`.
 #[repr(C)]
-struct Execute {
+struct ExecuteParams {
     color: *mut c_void,
     velocity: *mut c_void,
     depth: *mut c_void,
-    exposure_texture: *mut c_void,
+    exposure_scale: *mut c_void,
     responsive_mask: *mut c_void,
     output: *mut c_void,
     jitter: [f32; 2],
-    exposure_scale: f32,
-    reset: u32,
-    input: Dims,
-    // Colour, motion, depth, responsive mask, reserved and output origins.
-    origins: [[u32; 2]; 6],
-    heap: *mut c_void,
-    heap_offset: u32,
+    exposure: f32,
+    reset_history: u32,
+    input: [u32; 2],
+    color_base: [u32; 2],
+    velocity_base: [u32; 2],
+    depth_base: [u32; 2],
+    responsive_mask_base: [u32; 2],
+    reserved0: [u32; 2],
+    output_base: [u32; 2],
+    descriptor_heap: *mut c_void,
+    descriptor_heap_offset: u32,
 }
 
 const _: () = {
-    assert!(std::mem::size_of::<Init>() == 64);
-    assert!(std::mem::size_of::<Execute>() == 136);
-    assert!(std::mem::offset_of!(Execute, heap) == 120);
+    assert!(std::mem::size_of::<InitParams>() == 64);
+    assert!(std::mem::offset_of!(InitParams, temp_buffer_heap) == 24);
+    assert!(std::mem::offset_of!(ExecuteParams, jitter) == 48);
+    assert!(std::mem::offset_of!(ExecuteParams, input) == 64);
+    assert!(std::mem::offset_of!(ExecuteParams, descriptor_heap) == 120);
+    assert!(std::mem::size_of::<ExecuteParams>() == 136);
 };
 
-type Create = unsafe extern "C" fn(device: *mut c_void, context: *mut RawContext) -> Status;
-type Destroy = unsafe extern "C" fn(context: RawContext) -> Status;
-type GetInput = unsafe extern "C" fn(context: RawContext, output: *const Dims, quality: i32, optimal: *mut Dims, min: *mut Dims, max: *mut Dims) -> Status;
-type Initialize = unsafe extern "C" fn(context: RawContext, params: *const Init) -> Status;
-type Evaluate = unsafe extern "C" fn(context: RawContext, list: *mut c_void, params: *const Execute) -> Status;
-type SetVelocity = unsafe extern "C" fn(context: RawContext, x: f32, y: f32) -> Status;
-type SetExposure = unsafe extern "C" fn(context: RawContext, multiplier: f32) -> Status;
+/// `xess_result_t`: success, and the warnings (above 0) that are not
+/// failures.
+const SUCCESS: i32 = 0;
 
+/// `xess_init_flags_t`.
+const HIGH_RES_MV: u32 = 1 << 0;
+const INVERTED_DEPTH: u32 = 1 << 1;
+const EXPOSURE_SCALE_TEXTURE: u32 = 1 << 2;
+const LDR_INPUT_COLOR: u32 = 1 << 6;
+const JITTERED_MV: u32 = 1 << 7;
+const ENABLE_AUTOEXPOSURE: u32 = 1 << 8;
+
+/// `FFX_UPSCALE_ENABLE_*` create flags of the title's description.
+const FFX_HDR: u32 = 1 << 0;
+const FFX_DISPLAY_RESOLUTION_MV: u32 = 1 << 1;
+const FFX_MV_JITTERED: u32 = 1 << 2;
+const FFX_DEPTH_INVERTED: u32 = 1 << 3;
+const FFX_AUTO_EXPOSURE: u32 = 1 << 5;
+
+/// `ffxReturnCode_t` values the title is answered with.
+const FFX_OK: u32 = 0;
+const FFX_ERROR: u32 = 1;
+
+type GetVersion = unsafe extern "C" fn(*mut Version) -> i32;
+type CreateContext = unsafe extern "C" fn(device: *mut c_void, context: *mut Handle) -> i32;
+type BuildPipelines = unsafe extern "C" fn(Handle, library: *mut c_void, blocking: bool, flags: u32) -> i32;
+type Init = unsafe extern "C" fn(Handle, *const InitParams) -> i32;
+type Execute = unsafe extern "C" fn(Handle, list: *mut c_void, *const ExecuteParams) -> i32;
+type DestroyContext = unsafe extern "C" fn(Handle) -> i32;
+type SetPair = unsafe extern "C" fn(Handle, f32, f32) -> i32;
+type SetOne = unsafe extern "C" fn(Handle, f32) -> i32;
+type LogCallback = unsafe extern "C" fn(message: *const std::ffi::c_char, level: i32);
+type SetLogging = unsafe extern "C" fn(Handle, level: i32, Option<LogCallback>) -> i32;
+
+/// The runtime's exports.
 struct Api {
-    create: Create,
-    destroy: Destroy,
-    get_input: GetInput,
-    init: Initialize,
-    execute: Evaluate,
-    set_velocity: SetVelocity,
-    set_exposure: SetExposure,
+    create: CreateContext,
+    build: BuildPipelines,
+    init: Init,
+    execute: Execute,
+    destroy: DestroyContext,
+    velocity_scale: SetPair,
+    exposure_multiplier: SetOne,
+    logging: SetLogging,
 }
 
-static LOCATION: OnceLock<Result<PathBuf, String>> = OnceLock::new();
-static API: OnceLock<Result<Api, String>> = OnceLock::new();
-static PROBE: OnceLock<Result<Mutex<Handle>, String>> = OnceLock::new();
-static FAILED: OnceLock<String> = OnceLock::new();
+static API: OnceLock<Api> = OnceLock::new();
 
-pub(crate) fn runtime_folder() -> Result<PathBuf, String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let parent = exe.parent().ok_or("no runtime directory")?;
-    Ok(std::env::var_os("LARP_XESS_PATH")
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| parent.join("xess")))
+/// The runtime's version, as `xessGetVersion` names it.
+static VERSION: OnceLock<String> = OnceLock::new();
+
+/// The version of the runtime [`prepare`] loaded, where it is ready.
+pub fn version() -> Option<String> {
+    if ready() { VERSION.get().cloned() } else { None }
 }
 
-fn location() -> Result<PathBuf, String> {
-    let path = runtime_folder()?.join(DLL);
-    if !path.is_absolute() || !path.is_file() {
-        return Err(format!("XeSS-SR runtime not found at {}", path.display()));
+/// Since the start: contexts made, refused, released; since the last
+/// report: executions, failed ones, ones with nothing recorded.
+static CREATED: AtomicU64 = AtomicU64::new(0);
+static REFUSED: AtomicU64 = AtomicU64::new(0);
+static DESTROYED: AtomicU64 = AtomicU64::new(0);
+static EVALUATED: AtomicU64 = AtomicU64::new(0);
+static FAILED: AtomicU64 = AtomicU64::new(0);
+static SKIPPED: AtomicU64 = AtomicU64::new(0);
+
+/// The library's file name.
+const LIBRARY: &str = "libxess.dll";
+
+/// The library to load: in the folder `LARP_XESS_PATH` names; without it,
+/// the first of `xess\` beside `larp.exe` and `larp.exe`'s own folder that
+/// holds one.
+fn library_path() -> Result<String, String> {
+    if let Some(folder) = std::env::var("LARP_XESS_PATH").ok().filter(|p| !p.trim().is_empty()) {
+        return Ok(format!(r"{}\{LIBRARY}", folder.trim_end_matches(['\\', '/'])));
     }
-    let host = crate::host::host().ok_or("D3D12 host device is unavailable")?;
-    let mut model = D3D12_FEATURE_DATA_SHADER_MODEL { HighestShaderModel: D3D_SHADER_MODEL_6_4 };
-    // SAFETY: correctly sized storage for this feature query on a live device.
-    unsafe {
-        host.device.CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, (&raw mut model).cast(), size_of::<D3D12_FEATURE_DATA_SHADER_MODEL>() as u32)
-    }
-    .map_err(|e| format!("D3D12 shader-model query failed: {e}"))?;
-    if model.HighestShaderModel.0 < D3D_SHADER_MODEL_6_4.0 {
-        return Err("XeSS-SR requires D3D12 Shader Model 6.4".into());
-    }
-    Ok(path)
+    let program = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf()));
+    [program.as_ref().map(|p| p.join("xess")), program]
+        .into_iter()
+        .flatten()
+        .map(|folder| folder.join(LIBRARY))
+        .find(|file| file.is_file())
+        .map(|file| file.display().to_string())
+        .ok_or_else(|| format!("no {LIBRARY} in xess\\ beside larp.exe or beside larp.exe, and LARP_XESS_PATH unset"))
 }
 
-/// Check the packaged SDK and adapter without loading XeSS until selected.
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(Some(0)).collect()
+}
+
+fn export(module: usize, name: &std::ffi::CStr) -> Result<usize, String> {
+    use windows_sys::Win32::System::LibraryLoader::GetProcAddress;
+    // SAFETY: a loaded module and a terminated name.
+    match unsafe { GetProcAddress(module as _, name.as_ptr().cast()) } {
+        Some(f) => Ok(f as usize),
+        None => Err(format!("{LIBRARY} has no {}", name.to_string_lossy())),
+    }
+}
+
+/// Loads the runtime once the host device is made and makes a context on
+/// it to see that the card takes XeSS. Ok: the line to print; Err: why
+/// XeSS is not used. Calling again returns the first answer.
 pub fn prepare() -> Result<String, String> {
-    LOCATION.get_or_init(location).as_ref().map(|p| p.display().to_string()).map_err(Clone::clone)
-}
-
-fn load(path: &Path) -> Result<Api, String> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Foundation::FreeLibrary;
-    use windows_sys::Win32::System::LibraryLoader::{
-        GetProcAddress, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
-    };
-
-    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
-    // SAFETY: full NUL-terminated path. Limit dependency search to this DLL's
-    // directory and System32, outside the title and current directories.
-    let dll = unsafe { LoadLibraryExW(wide.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32) };
-    if dll.is_null() {
-        return Err(format!("{} could not be loaded: {}", path.display(), std::io::Error::last_os_error()));
+    static ANSWER: OnceLock<Result<String, String>> = OnceLock::new();
+    // (asked before the host device is made: not answered for good, as
+    // the next ask may come once it is)
+    if ANSWER.get().is_none() && crate::host::host().is_none() {
+        return Err("no host D3D12 device yet".to_owned());
     }
-    let find = |name: &CStr| {
-        // SAFETY: the live module and a NUL-terminated official export name.
-        unsafe { GetProcAddress(dll, name.as_ptr().cast()) }.ok_or_else(|| format!("missing {}", name.to_string_lossy()))
-    };
-    // SAFETY: signatures from the XeSS SDK headers, with C layout above.
-    let result = (|| unsafe {
-        Ok(Api {
-            create: std::mem::transmute(find(c"xessD3D12CreateContext")?),
-            destroy: std::mem::transmute(find(c"xessDestroyContext")?),
-            get_input: std::mem::transmute(find(c"xessGetOptimalInputResolution")?),
-            init: std::mem::transmute(find(c"xessD3D12Init")?),
-            execute: std::mem::transmute(find(c"xessD3D12Execute")?),
-            set_velocity: std::mem::transmute(find(c"xessSetVelocityScale")?),
-            set_exposure: std::mem::transmute(find(c"xessSetExposureMultiplier")?),
-        })
-    })();
-    if result.is_err() {
-        // SAFETY: no function pointers escape if an export was unavailable.
-        unsafe { FreeLibrary(dll) };
+    ANSWER.get_or_init(load).clone()
+}
+
+/// XeSS can answer: [`prepare`] found the runtime and the card takes it.
+/// The first call loads it (larp loads XeSS only once it is asked for, so
+/// a run that never picks it never touches Intel's runtime).
+pub fn ready() -> bool {
+    prepare().is_ok()
+}
+
+/// The runtime is loaded (a [`prepare`] went well); never loads it.
+pub fn loaded() -> bool {
+    API.get().is_some()
+}
+
+fn load() -> Result<String, String> {
+    use windows_sys::Win32::System::LibraryLoader::{LOAD_WITH_ALTERED_SEARCH_PATH, LoadLibraryExW};
+    let host = crate::host::host().ok_or("no host D3D12 device")?;
+    let path = library_path()?;
+    let w = wide(&path);
+    // SAFETY: a terminated path.
+    let module = unsafe { LoadLibraryExW(w.as_ptr(), std::ptr::null_mut(), LOAD_WITH_ALTERED_SEARCH_PATH) };
+    if module.is_null() {
+        return Err(format!("{LIBRARY} at {path} did not load"));
     }
-    // On success the module stays loaded for the process, as does API.
-    result
-}
-
-fn api() -> Result<&'static Api, String> {
-    API.get_or_init(|| match LOCATION.get_or_init(location) {
-        Ok(path) => load(path),
-        Err(why) => Err(why.clone()),
-    })
-    .as_ref()
-    .map_err(Clone::clone)
-}
-
-fn check(operation: &str, result: Status) -> Result<(), String> {
-    if result < 0 { Err(format!("XeSS-SR {operation} failed ({result})")) } else { Ok(()) }
-}
-
-/// All calls on a shared context take its mutex. Each recorded list keeps the
-/// initialized context alive through execution, including after a mode switch.
-struct Handle {
-    api: &'static Api,
-    context: usize,
-}
-
-impl Handle {
-    fn create() -> Result<Self, String> {
-        let api = api()?;
-        let host = crate::host::host().ok_or("D3D12 host device is unavailable")?;
-        let mut context = std::ptr::null_mut();
-        // SAFETY: live D3D12 device and a slot for the new SDK context.
-        check("create context", unsafe { (api.create)(host.device.as_raw(), &mut context) })?;
-        if context.is_null() {
-            return Err("XeSS-SR returned no context".into());
+    let module = module as usize;
+    let get_version = export(module, c"xessGetVersion")?;
+    // SAFETY: the library's exports, of these signatures (`xess.h`,
+    // `xess_d3d12.h`).
+    let api = unsafe {
+        Api {
+            create: std::mem::transmute::<usize, CreateContext>(export(module, c"xessD3D12CreateContext")?),
+            build: std::mem::transmute::<usize, BuildPipelines>(export(module, c"xessD3D12BuildPipelines")?),
+            init: std::mem::transmute::<usize, Init>(export(module, c"xessD3D12Init")?),
+            execute: std::mem::transmute::<usize, Execute>(export(module, c"xessD3D12Execute")?),
+            destroy: std::mem::transmute::<usize, DestroyContext>(export(module, c"xessDestroyContext")?),
+            velocity_scale: std::mem::transmute::<usize, SetPair>(export(module, c"xessSetVelocityScale")?),
+            exposure_multiplier: std::mem::transmute::<usize, SetOne>(export(module, c"xessSetExposureMultiplier")?),
+            logging: std::mem::transmute::<usize, SetLogging>(export(module, c"xessSetLoggingCallback")?),
         }
-        Ok(Self { api, context: context as usize })
+    };
+    let mut version = Version::default();
+    // SAFETY: the export, of this signature; it writes the version.
+    let result = unsafe { std::mem::transmute::<usize, GetVersion>(get_version)(&mut version) };
+    let version = if result == SUCCESS {
+        format!("{}.{}.{}", version.major, version.minor, version.patch)
+    } else {
+        "?".to_owned()
+    };
+    // A context made and dropped: the runtime says here whether the card
+    // takes XeSS (an unsupported device or driver is refused at once).
+    let mut probe: Handle = std::ptr::null_mut();
+    // SAFETY: the host device and an out pointer.
+    let result = unsafe { (api.create)(host.device.as_raw(), &mut probe) };
+    if result < SUCCESS || probe.is_null() {
+        return Err(format!("XeSS {version} at {path} takes no context on this card ({})", result_name(result)));
     }
+    // SAFETY: the context just made.
+    unsafe { (api.destroy)(probe) };
+    let _ = API.set(api);
+    let _ = VERSION.set(version.clone());
+    Ok(format!("XeSS {version} at {path}"))
+}
 
-    fn raw(&self) -> RawContext {
-        self.context as RawContext
+fn result_name(result: i32) -> String {
+    let name = match result {
+        1 => "warning: nonexisting folder",
+        2 => "warning: old driver",
+        0 => "success",
+        -1 => "unsupported device",
+        -2 => "unsupported driver",
+        -3 => "uninitialized",
+        -4 => "invalid argument",
+        -5 => "device out of memory",
+        -6 => "device error",
+        -7 => "not implemented",
+        -8 => "invalid context",
+        -9 => "operation in progress",
+        -10 => "unsupported",
+        -11 => "cannot load library",
+        -12 => "wrong call order",
+        _ => "unknown",
+    };
+    format!("{result}, {name}")
+}
+
+/// The runtime's messages, warnings and errors, into the log.
+unsafe extern "C" fn log(message: *const std::ffi::c_char, level: i32) {
+    if message.is_null() {
+        return;
     }
-
-    fn input(&self, output: Dims, quality: i32) -> Result<Input, String> {
-        let mut range = Input { optimal: [0; 2], min: [0; 2], max: [0; 2] };
-        // SAFETY: live context, and size structures required by the public API.
-        check("query input resolution", unsafe {
-            (self.api.get_input)(self.raw(), &output, quality, &mut range.optimal, &mut range.min, &mut range.max)
-        })?;
-        Ok(range)
-    }
-}
-
-impl Drop for Handle {
-    fn drop(&mut self) {
-        // SAFETY: this owns the SDK context and all recorded lists have released it.
-        let result = unsafe { (self.api.destroy)(self.raw()) };
-        if let Err(why) = check("destroy context", result) {
-            tracing::warn!("{why}");
-        }
-    }
-}
-
-fn probe() -> Result<&'static Mutex<Handle>, &'static str> {
-    PROBE.get_or_init(|| Handle::create().map(Mutex::new)).as_ref().map_err(String::as_str)
-}
-
-pub(crate) fn ready() -> bool {
-    FAILED.get().is_none() && probe().is_ok()
-}
-
-pub(crate) fn reason() -> Option<&'static str> {
-    FAILED.get().map(String::as_str).or_else(|| probe().err())
-}
-
-pub(crate) fn disable(why: String) {
-    if FAILED.set(why.clone()).is_ok() {
-        tracing::warn!(reason = why, "XeSS-SR: choosing an available fallback upscaler");
-    }
-}
-
-/// The title's six presets use the corresponding XeSS 1.3+ fixed ratios. In
-/// particular LARP Quality (1.5x) is Intel's Ultra Quality, rather than 1.7x.
-fn quality(scale: f32) -> i32 {
-    match scale {
-        x if x >= 0.88 => 106, // native AA
-        x if x >= 0.72 => 105, // 1.3x
-        x if x >= 0.63 => 104, // 1.5x
-        x if x >= 0.55 => 103, // 1.7x
-        x if x >= 0.42 => 102, // 2.0x
-        _ => 100,             // 3.0x
-    }
-}
-
-#[derive(Clone, Copy)]
-struct Input {
-    optimal: Dims,
-    min: Dims,
-    max: Dims,
-}
-
-impl Input {
-    fn contains(self, size: Dims) -> bool {
-        (0..2).all(|i| size[i] != 0 && (self.min[i]..=self.max[i]).contains(&size[i]))
-    }
-
-    fn aligned(self) -> Option<Dims> {
-        let side = |i: usize| {
-            let low = self.min[i].max(1).div_ceil(16);
-            let high = self.max[i] / 16;
-            (low <= high).then(|| (self.optimal[i].saturating_add(8) / 16).clamp(low, high) * 16)
-        };
-        Some([side(0)?, side(1)?])
+    // SAFETY: a terminated string the runtime passes for the call.
+    let text = unsafe { std::ffi::CStr::from_ptr(message) }.to_string_lossy();
+    if level >= 3 {
+        tracing::error!("XeSS: {text}");
+    } else {
+        tracing::warn!("XeSS: {text}");
     }
 }
 
-pub(crate) fn render_size(output: Dims, scale: f32) -> Result<Dims, String> {
-    let handle = probe().map_err(str::to_owned)?.lock().unwrap_or_else(|e| e.into_inner());
-    handle.input(output, quality(scale))?.aligned()
-        .ok_or_else(|| "XeSS-SR input range cannot be aligned to the title's 16-pixel grid at this size".into())
+/// `xess_quality_settings_t` for a ratio of output to render size: the
+/// preset whose range of input sizes (`xess_sr_developer_guide`, "Dynamic
+/// Input Resolution", XeSS 1.3 and later) holds it, the tightest first.
+fn preset(ratio: f32) -> (i32, &'static str) {
+    match ratio {
+        r if r <= 1.01 => (106, "native anti-aliasing"),
+        r if r <= 1.51 => (104, "ultra quality"),
+        r if r <= 1.71 => (103, "quality"),
+        r if r <= 2.01 => (102, "balanced"),
+        r if r <= 2.31 => (101, "performance"),
+        _ => (100, "ultra performance"),
+    }
 }
 
-pub(crate) struct Context {
-    runtime: Arc<Mutex<Runtime>>,
-    dispatch_id: AtomicU64,
-    output: Dims,
-    input: Input,
-    high_res: bool,
-    hdr: bool,
-}
-
+/// A context of the runtime's, destroyed when the last list that recorded
+/// with it has run (each holds a share).
 struct Runtime {
     handle: Handle,
-    next_id: u64,
+    /// What the context runs with, once initialised: its init flags, and
+    /// the last velocity scale and exposure multiplier set.
+    state: Mutex<State>,
 }
 
-impl Context {
-    pub(crate) fn new(render: Dims, output: Dims, scale: f32, hdr: bool, high_res: bool, inverted: bool, jittered: bool) -> Result<Self, String> {
-        let handle = Handle::create()?;
-        let quality = quality(scale);
-        let input = handle.input(output, quality)?;
-        if !input.contains(render) {
-            return Err(format!("XeSS-SR input {render:?} is outside {:?}..={:?}", input.min, input.max));
+#[derive(Default)]
+struct State {
+    initialised: Option<u32>,
+    velocity_scale: [f32; 2],
+    exposure_multiplier: f32,
+    /// A dispatch since the context was initialised: the first resets the
+    /// history.
+    evaluated: bool,
+}
+
+// SAFETY: the runtime's context is used under `state`'s lock alone.
+unsafe impl Send for Runtime {}
+unsafe impl Sync for Runtime {}
+
+impl Drop for Runtime {
+    fn drop(&mut self) {
+        if let Some(api) = API.get() {
+            // SAFETY: a context the runtime made; no list that recorded
+            // with it is still to run (each held a share).
+            unsafe { (api.destroy)(self.handle) };
+            DESTROYED.fetch_add(1, Relaxed);
         }
-        let flags = if hdr { AUTO_EXPOSURE } else { LDR_INPUT_COLOR }
-            | if high_res { HIGH_RES_MV } else { 0 }
-            | if inverted { INVERTED_DEPTH } else { 0 }
-            | if jittered { JITTERED_MV } else { 0 };
-        let init = Init {
-            output, quality, flags, creation_node: 0, visible_node: 0,
-            buffers: std::ptr::null_mut(), buffer_offset: 0,
-            textures: std::ptr::null_mut(), texture_offset: 0, pipeline_library: std::ptr::null_mut(),
-        };
-        // SAFETY: a new context and parameters valid through the call. XeSS allocates its own storage.
-        check("initialize", unsafe { (handle.api.init)(handle.raw(), &init) })?;
-        tracing::info!(?render, ?output, quality, "XeSS-SR: initialized D3D12 upscaler");
-        Ok(Self {
-            runtime: Arc::new(Mutex::new(Runtime { handle, next_id: 0 })),
-            dispatch_id: AtomicU64::new(0), output, input, high_res, hdr,
-        })
     }
 }
 
-/// Main upscaler textures in colour, depth, vectors, output order. Reuse the
-/// same camera input as the other upscalers when feeding frame generation.
-pub(crate) struct Frame {
-    pub resources: [ffx::Resource; 4],
-    pub motion: crate::dlssfg::Dispatched,
+/// The XeSS side of a context the title made: none where the runtime
+/// refused it.
+pub(crate) struct Context {
+    runtime: Option<Arc<Runtime>>,
+    /// The title's create flags, largest render size and output size.
+    flags: u32,
+    max_render: [u32; 2],
+    output: [u32; 2],
+    quality: i32,
+}
+
+/// The init flags for the title's create flags, with or without the
+/// title's exposure texture.
+fn init_flags(ffx_flags: u32, exposure_texture: bool) -> u32 {
+    let mut flags = 0;
+    if ffx_flags & FFX_HDR == 0 {
+        flags |= LDR_INPUT_COLOR;
+    }
+    if ffx_flags & FFX_DISPLAY_RESOLUTION_MV != 0 {
+        flags |= HIGH_RES_MV;
+    }
+    if ffx_flags & FFX_MV_JITTERED != 0 {
+        flags |= JITTERED_MV;
+    }
+    if ffx_flags & FFX_DEPTH_INVERTED != 0 {
+        flags |= INVERTED_DEPTH;
+    }
+    if exposure_texture && ffx_flags & FFX_AUTO_EXPOSURE == 0 {
+        flags |= EXPOSURE_SCALE_TEXTURE;
+    } else {
+        flags |= ENABLE_AUTOEXPOSURE;
+    }
+    flags
+}
+
+/// `ffxCreateContext` for XeSS: a runtime context for the title's flags and
+/// sizes (`ffxCreateContextDescUpscale`: flags at 0x10, the largest render
+/// size at 0x14, the output size at 0x1C), its pipelines built now.
+pub(crate) fn create(desc: *const u8) -> (Context, u32) {
+    let read = |offset: usize| -> u32 {
+        // SAFETY: a field of the title's description.
+        unsafe { desc.add(offset).cast::<u32>().read_unaligned() }
+    };
+    let flags = read(0x10);
+    let max_render = [read(0x14), read(0x18)];
+    let output = [read(0x1C), read(0x20)];
+    let ratio = (output[0] as f32 / max_render[0].max(1) as f32).max(output[1] as f32 / max_render[1].max(1) as f32);
+    let (quality, quality_name) = preset(ratio);
+    let mut ctx = Context { runtime: None, flags, max_render, output, quality };
+    let refused = |why: String| {
+        REFUSED.fetch_add(1, Relaxed);
+        tracing::error!("XeSS: the title's upscaler context was not made: {why}; its dispatches record nothing");
+    };
+    let (Some(api), Some(host)) = (API.get(), crate::host::host()) else {
+        refused("no XeSS runtime or host device".to_owned());
+        return (ctx, FFX_ERROR);
+    };
+    let mut handle: Handle = std::ptr::null_mut();
+    // SAFETY: the host device and an out pointer.
+    let result = unsafe { (api.create)(host.device.as_raw(), &mut handle) };
+    if result < SUCCESS || handle.is_null() {
+        refused(format!("the runtime refused it ({})", result_name(result)));
+        return (ctx, FFX_ERROR);
+    }
+    // SAFETY: the context just made; a callback that lives for the program.
+    unsafe { (api.logging)(handle, 2, Some(log)) };
+    let runtime = Arc::new(Runtime { handle, state: Mutex::new(State::default()) });
+    CREATED.fetch_add(1, Relaxed);
+    // The pipelines for the flags the first dispatch most likely asks (no
+    // exposure texture where the title asks for auto exposure), built
+    // before the title's first frame needs them.
+    let predicted = init_flags(flags, flags & FFX_AUTO_EXPOSURE == 0);
+    let started = std::time::Instant::now();
+    // SAFETY: a context the runtime made, no pipeline library.
+    let built = unsafe { (api.build)(handle, std::ptr::null_mut(), true, predicted) };
+    tracing::info!(
+        flags = format_args!("{flags:#x}"),
+        max_render = format_args!("{}x{}", max_render[0], max_render[1]),
+        output = format_args!("{}x{}", output[0], output[1]),
+        preset = quality_name,
+        pipelines = %result_name(built),
+        build_ms = started.elapsed().as_millis() as u64,
+        "XeSS: the title's upscaler context made"
+    );
+    ctx.runtime = Some(runtime);
+    (ctx, FFX_OK)
+}
+
+fn once_failed(what: &str, result: i32) {
+    FAILED.fetch_add(1, Relaxed);
+    static SAID: AtomicBool = AtomicBool::new(false);
+    if !SAID.swap(true, Relaxed) {
+        tracing::error!(
+            what,
+            result = %result_name(result),
+            "XeSS: a call failed; the title's upscaled picture is not written (said once; counted)"
+        );
+    }
+}
+
+/// What a dispatch hands XeSS, read from the title's description by
+/// [`crate::dlss::dispatch`].
+pub(crate) struct Dispatch {
+    pub color: This,
+    pub depth: This,
+    pub vectors: This,
+    pub exposure: This,
+    pub output: This,
+    pub jitter: [f32; 2],
+    pub vectors_scale: [f32; 2],
+    pub render: [u32; 2],
+    pub upscale: [u32; 2],
     pub pre_exposure: f32,
+    pub reset: bool,
 }
 
-fn fits(desc: D3D12_RESOURCE_DESC, dims: Dims) -> bool {
-    desc.Width >= u64::from(dims[0]) && desc.Height >= dims[1]
+/// The jitter as passed: the title's, or flipped (`LARP_XESS_JITTER=negate`).
+fn negate_jitter() -> bool {
+    static NEGATE: OnceLock<bool> = OnceLock::new();
+    *NEGATE.get_or_init(|| std::env::var("LARP_XESS_JITTER").as_deref() == Ok("negate"))
 }
 
-use windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_DESC;
-
-/// True when the upscaled frame was recorded. False is a transient missing
-/// resource/list, while Err reports an incompatible description or SDK failure.
-pub(crate) fn dispatch(context: &Context, title_list: This, frame: Frame) -> Result<bool, String> {
-    if !context.input.contains(frame.motion.render) || frame.motion.upscale != context.output {
-        return Err("XeSS-SR dispatch dimensions changed outside its initialized input/output range".into());
+/// Records XeSS into the title's host list where its dispatch stands. Ok:
+/// recorded (the list then holds the context's share); the caller does the
+/// rest a recorded upscale is followed by.
+pub(crate) fn dispatch(
+    ctx: &Context,
+    list: &crate::host::HostList,
+    state: &mut crate::draw::State,
+    d: &Dispatch,
+) -> Result<(), ()> {
+    let _zone = larp_tracy::zone!("upscaler: XeSS execute");
+    let (Some(api), Some(runtime)) = (API.get(), ctx.runtime.as_ref()) else {
+        SKIPPED.fetch_add(1, Relaxed);
+        return Err(());
+    };
+    if d.upscale != ctx.output || d.render[0] > ctx.max_render[0] || d.render[1] > ctx.max_render[1] {
+        SKIPPED.fetch_add(1, Relaxed);
+        static SAID: AtomicBool = AtomicBool::new(false);
+        if !SAID.swap(true, Relaxed) {
+            tracing::warn!(
+                render = format_args!("{}x{}", d.render[0], d.render[1]),
+                upscale = format_args!("{}x{}", d.upscale[0], d.upscale[1]),
+                made_for = format_args!(
+                    "{}x{} to {}x{}",
+                    ctx.max_render[0], ctx.max_render[1], ctx.output[0], ctx.output[1]
+                ),
+                "XeSS: a dispatch asks sizes the context was not made for; nothing recorded (said once; counted)"
+            );
+        }
+        return Err(());
     }
-    let id = context.dispatch_id.fetch_add(1, Relaxed).wrapping_add(1);
-    let mut result = Ok(false);
-    crate::list::with_state(title_list, |list, state| {
-        let resources = frame.resources.map(|r| r.resource as This);
-        let found = resources.map(|r| if r.is_null() { None } else { crate::resource::host_resource(r) });
-        let [Some(color), depth, Some(vectors), Some(output)] = found else { return };
-        if !context.high_res && depth.is_none() {
-            return;
+    let found = (
+        crate::dlss::input_resource(list, d.color),
+        crate::dlss::input_resource(list, d.depth),
+        crate::dlss::input_resource(list, d.vectors),
+        crate::dlss::output_resource(list, d.output),
+    );
+    let (Some(color), Some(depth), Some(vectors), Some(output)) = found else {
+        SKIPPED.fetch_add(1, Relaxed);
+        static SAID: AtomicBool = AtomicBool::new(false);
+        if !SAID.swap(true, Relaxed) {
+            tracing::warn!(
+                colour = found.0.is_some(),
+                depth = found.1.is_some(),
+                motion_vectors = found.2.is_some(),
+                output = found.3.is_some(),
+                "XeSS: a dispatch recorded nothing; a resource the title named has no host copy (false), and the \
+                 output keeps what it had (said once; counted)"
+            );
         }
-        // SAFETY: the live host textures are held via its resource registry.
-        let (color_desc, vector_desc, output_desc) = unsafe { (color.GetDesc(), vectors.GetDesc(), output.GetDesc()) };
-        let render = frame.motion.render;
-        let mv_size = if context.high_res { context.output } else { render };
-        if color_desc.Format != output_desc.Format || vector_desc.Format != DXGI_FORMAT_R16G16_FLOAT
-            || !fits(color_desc, render) || !fits(vector_desc, mv_size) || !fits(output_desc, context.output)
-            || (!context.high_res && depth.is_some_and(|r| !fits(unsafe { r.GetDesc() }, render)))
-        {
-            result = Err(format!("XeSS-SR unsupported textures: colour {:?}, vectors {:?}, output {:?}", color_desc.Format, vector_desc.Format, output_desc.Format));
-            return;
+        return Err(());
+    };
+    let exposure = crate::dlss::input_resource(list, d.exposure);
+    let mut s = runtime.state.lock().unwrap_or_else(|e| e.into_inner());
+    let flags = match s.initialised {
+        Some(flags) => flags,
+        None => {
+            let flags = init_flags(ctx.flags, exposure.is_some());
+            let params = InitParams {
+                output: ctx.output,
+                quality: ctx.quality,
+                flags,
+                creation_node_mask: 1,
+                visible_node_mask: 1,
+                temp_buffer_heap: std::ptr::null_mut(),
+                buffer_heap_offset: 0,
+                temp_texture_heap: std::ptr::null_mut(),
+                texture_heap_offset: 0,
+                pipeline_library: std::ptr::null_mut(),
+            };
+            let memory = |when| {
+                if let Some(host) = crate::host::host() {
+                    host.log_video_memory(when);
+                }
+            };
+            memory("right before the XeSS context is initialised");
+            // SAFETY: a context the runtime made and parameters alive for
+            // the call.
+            let result = unsafe { (api.init)(runtime.handle, &params) };
+            memory("right after the XeSS context is initialised");
+            if result < SUCCESS {
+                once_failed("initialising", result);
+                return Err(());
+            }
+            tracing::info!(
+                init_flags = format_args!("{flags:#x}"),
+                exposure_texture = flags & EXPOSURE_SCALE_TEXTURE != 0,
+                auto_exposure = flags & ENABLE_AUTOEXPOSURE != 0,
+                result = %result_name(result),
+                "XeSS: context initialised"
+            );
+            s.initialised = Some(flags);
+            flags
         }
+    };
+    let scale = [
+        if d.vectors_scale[0] == 0.0 { 1.0 } else { d.vectors_scale[0] },
+        if d.vectors_scale[1] == 0.0 { 1.0 } else { d.vectors_scale[1] },
+    ];
+    if s.velocity_scale != scale {
+        // SAFETY: an initialised context.
+        unsafe { (api.velocity_scale)(runtime.handle, scale[0], scale[1]) };
+        s.velocity_scale = scale;
+    }
+    let multiplier =
+        if d.pre_exposure.is_finite() && d.pre_exposure > 0.0 { 1.0 / d.pre_exposure } else { 1.0 };
+    if s.exposure_multiplier != multiplier {
+        // SAFETY: an initialised context.
+        unsafe { (api.exposure_multiplier)(runtime.handle, multiplier) };
+        s.exposure_multiplier = multiplier;
+    }
+    let jitter = if negate_jitter() { [-d.jitter[0], -d.jitter[1]] } else { d.jitter };
+    let exposure_texture = if flags & EXPOSURE_SCALE_TEXTURE != 0 {
+        match exposure {
+            Some(e) => e.as_raw(),
+            None => {
+                SKIPPED.fetch_add(1, Relaxed);
+                static SAID: AtomicBool = AtomicBool::new(false);
+                if !SAID.swap(true, Relaxed) {
+                    tracing::warn!(
+                        "XeSS: a dispatch without the exposure texture the context was initialised for recorded \
+                         nothing (said once; counted)"
+                    );
+                }
+                return Err(());
+            }
+        }
+    } else {
+        std::ptr::null_mut()
+    };
+    let params = ExecuteParams {
+        color: color.as_raw(),
+        velocity: vectors.as_raw(),
+        depth: depth.as_raw(),
+        exposure_scale: exposure_texture,
+        responsive_mask: std::ptr::null_mut(),
+        output: output.as_raw(),
+        jitter,
+        exposure: 1.0,
+        reset_history: u32::from(d.reset || !s.evaluated),
+        input: d.render,
+        color_base: [0, 0],
+        velocity_base: [0, 0],
+        depth_base: [0, 0],
+        responsive_mask_base: [0, 0],
+        reserved0: [0, 0],
+        output_base: [0, 0],
+        descriptor_heap: std::ptr::null_mut(),
+        descriptor_heap_offset: 0,
+    };
+    crate::cardzones::own(list, "layer: upscaler (XeSS)");
+    // SAFETY: an initialised context, an open host list and live host
+    // resources in the states the runtime asks.
+    let result = unsafe { (api.execute)(runtime.handle, list.list.as_raw(), &params) };
+    drop(s);
+    // The runtime set its own heaps, root signature and pipeline.
+    state.after_foreign(list);
+    // The list's run needs the context: destroyed only after it.
+    list.hold(Box::new(runtime.clone()));
+    if result < SUCCESS {
+        once_failed("executing", result);
+        return Err(());
+    }
+    runtime.state.lock().unwrap_or_else(|e| e.into_inner()).evaluated = true;
+    EVALUATED.fetch_add(1, Relaxed);
+    Ok(())
+}
 
-        let needs = [ffx::STATE_COMPUTE_READ, ffx::STATE_COMPUTE_READ, ffx::STATE_COMPUTE_READ, ffx::STATE_UNORDERED_ACCESS];
-        let moved = std::array::from_fn::<_, 4, _>(|i| {
-            (found[i].is_some() && frame.resources[i].state & needs[i] == 0)
-                .then(|| (crate::fsr::legacy_state(frame.resources[i].state), crate::fsr::legacy_state(needs[i])))
-        });
-        for (i, transition) in moved.iter().enumerate() {
-            if let Some((from, to)) = *transition {
-                crate::barriers::title_transition(list, resources[i] as usize, u32::MAX, from, to);
-            }
-        }
-        let host = [
-            crate::dlss::input_resource(list, resources[0]),
-            crate::dlss::input_resource(list, resources[1]),
-            crate::dlss::input_resource(list, resources[2]),
-            crate::dlss::output_resource(list, resources[3]),
-        ];
-        if let [Some(color), depth, Some(vectors), Some(output)] = host
-            && (context.high_res || depth.is_some())
-        {
-            let mut runtime = context.runtime.lock().unwrap_or_else(|e| e.into_inner());
-            let raw = runtime.handle.raw();
-            let api = runtime.handle.api;
-            let velocity = frame.motion.vectors_scale.map(|v| if v.is_finite() && v != 0.0 { v } else { 1.0 });
-            let exposure = if context.hdr && frame.pre_exposure.is_finite() && frame.pre_exposure > 0.0 {
-                frame.pre_exposure.recip()
-            } else { 1.0 };
-            let params = Execute {
-                color: color.as_raw(), velocity: vectors.as_raw(),
-                depth: depth.map(ID3D12Resource::as_raw).unwrap_or(std::ptr::null_mut()),
-                exposure_texture: std::ptr::null_mut(), responsive_mask: std::ptr::null_mut(), output: output.as_raw(),
-                jitter: frame.motion.jitter, exposure_scale: 1.0,
-                reset: u32::from(frame.motion.reset || runtime.next_id != id),
-                input: render, origins: [[0; 2]; 6], heap: std::ptr::null_mut(), heap_offset: 0,
-            };
-            // SAFETY: SDK context serialized by the mutex. Execute sees an open
-            // host list and its tracked textures in the requested DX12 states.
-            let evaluated = unsafe {
-                check("set velocity scale", (api.set_velocity)(raw, velocity[0], velocity[1]))
-                    .and_then(|_| check("set exposure multiplier", (api.set_exposure)(raw, exposure)))
-                    .and_then(|_| check("record dispatch", (api.execute)(raw, list.list.as_raw(), &params)))
-            };
-            runtime.next_id = if evaluated.is_ok() { id.wrapping_add(1) } else { 0 };
-            drop(runtime);
-            state.after_foreign(list);
-            list.hold(Box::new(context.runtime.clone()));
-            if evaluated.is_ok() && id == 1 {
-                tracing::info!(?render, output = ?context.output, "XeSS-SR: recorded the first upscaled frame");
-            }
-            result = evaluated.map(|_| true);
-        }
-        for (i, transition) in moved.iter().enumerate() {
-            if let Some((from, to)) = *transition {
-                crate::barriers::title_transition(list, resources[i] as usize, u32::MAX, to, from);
-            }
-        }
-        if matches!(result, Ok(true)) {
-            crate::dlssfg::dispatched(list, title_list, &frame.motion);
-        }
-    });
-    result
+/// The XeSS part of the upscaler's report line (diagnostics builds).
+#[cfg(feature = "diagnostics")]
+pub(crate) fn report(frames: f64) -> String {
+    let per = |v: &AtomicU64| v.swap(0, Relaxed) as f64 / frames;
+    format!(
+        "XeSS {:.2} executed, {:.2} failed, {:.2} with nothing recorded; since the start {} contexts made, {} \
+         destroyed, {} refused",
+        per(&EVALUATED),
+        per(&FAILED),
+        per(&SKIPPED),
+        CREATED.load(Relaxed),
+        DESTROYED.load(Relaxed),
+        REFUSED.load(Relaxed),
+    )
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Input, quality};
+    use super::*;
 
     #[test]
-    fn presets_map_to_the_published_fixed_ratios() {
-        assert_eq!([1.0, 0.77, 0.667, 0.58, 0.5, 0.333].map(quality), [106, 105, 104, 103, 102, 100]);
+    fn presets_hold_the_title_ratios() {
+        assert_eq!(preset(1.0).0, 106);
+        assert_eq!(preset(1.5).0, 104); // quality, 2/3
+        assert_eq!(preset(1.0 / 0.58).0, 102); // balanced
+        assert_eq!(preset(2.0).0, 102); // performance, 1/2
+        assert_eq!(preset(3.0).0, 100); // ultra performance, 1/3
     }
 
     #[test]
-    fn align_input_only_within_the_sdk_range() {
-        let ranges = Input { optimal: [1707, 960], min: [1260, 700], max: [2560, 1440] };
-        assert_eq!(ranges.aligned(), Some([1712, 960]));
-        assert!(ranges.contains([1712, 960]));
-        assert!(!ranges.contains([1200, 960]));
-        let aa = Input { optimal: [1920, 1080], min: [1920, 1080], max: [1920, 1080] };
-        assert_eq!(aa.aligned(), None);
+    fn flags_follow_the_title() {
+        // The title's 0x29: HDR, inverted depth, auto exposure.
+        assert_eq!(init_flags(0x29, false), INVERTED_DEPTH | ENABLE_AUTOEXPOSURE);
+        assert_eq!(init_flags(0x29, true), INVERTED_DEPTH | ENABLE_AUTOEXPOSURE);
+        assert_eq!(init_flags(FFX_DEPTH_INVERTED, true), LDR_INPUT_COLOR | INVERTED_DEPTH | EXPOSURE_SCALE_TEXTURE);
     }
 }

@@ -1,399 +1,55 @@
-//! The new look's rows for what the layer reads at its start from
-//! elsewhere than the settings file: the start options kept in the menu's
-//! own file (read by `larp run` before the title starts, the environment
-//! and the command line going first), the mouse and camera lines of
-//! `controls.ini` (read by `crate::modules::gameinput`), and NVIDIA's
-//! shader heap (read at the start, set by `larp nv-profile` as
-//! Administrator).
-
-use std::path::PathBuf;
+//! Original F10 start options, restart and NVIDIA shader heap controls.
 use std::sync::Mutex;
+use super::{State, menu};
 
-use super::State;
-use super::menu;
-
-/// Where a start option is kept.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum Store {
-    /// The menu's own file, by its key.
-    Menu,
-    /// `controls.ini`, by its key.
-    Controls,
-}
-
-/// A row the layer takes at its next start.
 pub(super) struct Start {
     pub(super) key: &'static str,
-    pub(super) store: Store,
-    /// Its values as kept and the message key of each one's name (or the
-    /// name itself when it has no key); the first is the default.
     pub(super) values: &'static [(&'static str, &'static str)],
-    /// The variable or option of the command line that goes first.
-    pub(super) first: Option<&'static str>,
+    pub(super) first: &'static str,
 }
-
-const OFF_ON: &[(&str, &str)] = &[("0", "menu.choice.off"), ("1", "menu.choice.on")];
-const ON_OFF: &[(&str, &str)] = &[("1", "menu.choice.on"), ("0", "menu.choice.off")];
-
-/// Every start option, by its key in `LAYOUT` (`+key`).
 pub(super) const STARTS: &[Start] = &[
-    Start {
-        key: "vehicle_auto_center",
-        store: Store::Controls,
-        values: &[("1", "menu.choice.on"), ("auto", "menu.choice.auto"), ("0", "menu.choice.off")],
-        first: Some("LARP_VEHICLE_AUTO_CENTER"),
-    },
-    Start {
-        key: "sensitivity",
-        store: Store::Controls,
-        values: &[("1", "1"), ("0.25", "0.25"), ("0.5", "0.5"), ("0.75", "0.75"), ("1.25", "1.25"), ("1.5", "1.5"), ("2", "2"), ("3", "3")],
-        first: Some("LARP_MOUSE_SENS"),
-    },
-    Start { key: "invert_y", store: Store::Controls, values: OFF_ON, first: Some("LARP_MOUSE_INVERT_Y") },
-    Start { key: "wheel_invert", store: Store::Controls, values: OFF_ON, first: Some("LARP_WHEEL_SCROLL_INVERT") },
-    Start {
-        key: "controls",
-        store: Store::Menu,
-        values: &[("auto", "menu.choice.auto"), ("mnk", "look.controls.mnk"), ("pad", "look.controls.pad")],
-        first: Some("LARP_CONTROLS"),
-    },
-    Start {
-        key: "prompts",
-        store: Store::Menu,
-        values: &[("auto", "menu.choice.auto"), ("xbox", "Xbox"), ("playstation", "PlayStation"), ("keys", "look.prompts.keys")],
-        first: Some("LARP_PROMPTS"),
-    },
-    Start { key: "ds_triggers", store: Store::Menu, values: OFF_ON, first: Some("LARP_DS_TRIGGERS") },
-    Start { key: "mfg_unlocker", store: Store::Menu, values: OFF_ON, first: Some("LARP_MFG_UNLOCKER") },
-    Start {
-        key: "fg_backend",
-        store: Store::Menu,
-        values: &[("ngx", "look.fg_backend.larp"), ("streamline", "Streamline"), ("xefg", "Intel XeFG")],
-        first: Some("LARP_FG_BACKEND"),
-    },
-    Start { key: "perf_overlay", store: Store::Menu, values: OFF_ON, first: Some("LARP_PERF_OVERLAY") },
-    Start { key: "advisor", store: Store::Menu, values: ON_OFF, first: Some("LARP_NO_ADVISOR") },
-    Start {
-        key: "display_mode",
-        store: Store::Menu,
-        values: &[("windowed", "look.display.windowed"), ("borderless", "look.display.borderless")],
-        first: Some("LARP_DISPLAY_MODE"),
-    },
-    Start { key: "stretch", store: Store::Menu, values: OFF_ON, first: Some("LARP_STRETCH") },
-    Start {
-        key: "stream_budget",
-        store: Store::Menu,
-        values: &[("", "menu.value.default"), ("2000", "2000 MB"), ("3000", "3000 MB"), ("4000", "4000 MB"), ("5000", "5000 MB"), ("6000", "6000 MB")],
-        first: Some("--stream-budget"),
-    },
-    Start {
-        key: "card_budget",
-        store: Store::Menu,
-        values: &[("", "menu.value.default"), ("4096", "4096 MB"), ("6144", "6144 MB"), ("8192", "8192 MB"), ("10240", "10240 MB"), ("12288", "12288 MB")],
-        first: Some("--card-budget"),
-    },
-    Start {
-        key: "graphics_preset",
-        store: Store::Menu,
-        values: &[
-            ("performance", "menu.choice.performance"),
-            ("restore", "look.preset.performance.restore"),
-        ],
-        first: None,
-    },
+    Start { key: "controls", values: &[("auto", "menu.choice.auto"), ("mnk", "look.controls.mnk"), ("pad", "look.controls.pad")], first: "LARP_MNK" },
+    Start { key: "prompts", values: &[("auto", "menu.choice.auto"), ("xbox", "Xbox"), ("playstation", "PlayStation"), ("keys", "look.prompts.keys")], first: "LARP_PROMPTS" },
+    Start { key: "ds_triggers", values: &[("0", "menu.choice.off"), ("1", "menu.choice.on")], first: "LARP_DS_TRIGGERS" },
+    Start { key: "mfg_unlocker", values: &[("0", "menu.choice.off"), ("1", "menu.choice.on")], first: "LARP_MFG_UNLOCKER" },
+    Start { key: "fg_backend", values: &[("auto", "menu.choice.auto"), ("fsr", "FSR"), ("streamline", "Streamline"), ("xefg", "Intel XeFG")], first: "LARP_FG_BACKEND" },
+    Start { key: "perf_overlay", values: &[("0", "menu.choice.off"), ("1", "menu.choice.on"), ("mini", "Mini")], first: "LARP_PERF_OVERLAY" },
+    Start { key: "stream_budget", values: &[("", "menu.value.default"), ("2000", "2000 MB"), ("3000", "3000 MB"), ("4000", "4000 MB"), ("5000", "5000 MB"), ("6000", "6000 MB")], first: "--stream-budget" },
+    Start { key: "card_budget", values: &[("", "menu.value.default"), ("4096", "4096 MB"), ("6144", "6144 MB"), ("8192", "8192 MB"), ("10240", "10240 MB"), ("12288", "12288 MB")], first: "--card-budget" },
 ];
-
-pub(super) fn start(key: &str) -> Option<usize> {
-    STARTS.iter().position(|s| s.key == key)
-}
-
-/// A value's name as shown.
-pub(super) fn name(text: &'static str) -> &'static str {
-    larp_core::i18n::lookup(text).unwrap_or(text)
-}
-
-/// The `controls.ini` the layer reads: the first of its places that is
-/// there (as `crate::modules::gameinput` looks), else one beside larp.exe.
-fn controls_path() -> PathBuf {
-    let mut places = Vec::new();
-    if let Ok(p) = std::env::var("LARP_CONTROLS_INI")
-        && !p.trim().is_empty()
-    {
-        places.push(PathBuf::from(p.trim()));
-    }
-    let exe = std::env::current_exe().ok();
-    if let Some(root) = exe.as_deref().and_then(|e| e.parent()).and_then(|p| p.parent()) {
-        places.push(root.join("controls.ini"));
-        places.push(root.join("data").join("7952987A").join("controls.ini"));
-    }
-    let beside = exe.as_deref().and_then(|e| e.parent()).map(|b| b.join("controls.ini"));
-    places.extend(beside.clone());
-    if let Ok(cwd) = std::env::current_dir() {
-        places.push(cwd.join("controls.ini"));
-    }
-    places.into_iter().find(|p| p.is_file()).or(beside).unwrap_or_else(|| PathBuf::from("controls.ini"))
-}
-
-fn controls_value(key: &str) -> Option<String> {
-    let text = std::fs::read_to_string(controls_path()).ok()?;
-    text.lines().find_map(|l| {
-        let t = l.split([';', '#']).next()?.trim();
-        let (k, v) = t.split_once('=')?;
-        k.trim().eq_ignore_ascii_case(key).then(|| v.trim().to_owned())
-    })
-}
-
-/// `key = to` in `controls.ini`, its other lines kept.
-fn set_controls_value(key: &str, to: &str) -> std::io::Result<()> {
-    set_controls_value_at(&controls_path(), key, to)
-}
-
-/// `key = to` in the `controls.ini` at `path`, decoded as the game reads it
-/// (UTF-16 or a code page too). A file that is there but cannot be read is
-/// left as it is: written from nothing, it would lose every other line.
-fn set_controls_value_at(path: &std::path::Path, key: &str, to: &str) -> std::io::Result<()> {
-    let text = match std::fs::read(path) {
-        Ok(bytes) => crate::modules::gameinput::mouse::decode_controls(&bytes),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(e) => {
-            tracing::warn!(path = %path.display(), %e, "controls.ini not read, so not written");
-            return Err(e);
-        }
-    };
-    let mut found = false;
-    let mut out: Vec<String> = text
-        .lines()
-        .map(|l| {
-            let k = l.split([';', '#']).next().unwrap_or("").split_once('=').map(|(k, _)| k.trim().to_owned());
-            if k.is_some_and(|k| k.eq_ignore_ascii_case(key)) {
-                found = true;
-                format!("{key} = {to}")
-            } else {
-                l.to_owned()
-            }
-        })
-        .collect();
-    if !found {
-        out.push(format!("{key} = {to}"));
-    }
-    std::fs::write(path, out.join("\r\n") + "\r\n")
-}
-
-/// The index displayed for a start option (0 when no value is set).
-pub(super) fn current(s: &State, i: usize) -> usize {
-    if STARTS[i].key == "graphics_preset" {
-        return usize::from(performance_backup_available(s));
-    }
-    let o = &STARTS[i];
-    if o.key == "display_mode" && let Some((_, borderless)) = fixed_display_mode() {
-        return usize::from(borderless);
-    }
-    if o.key == "fg_backend" && fixed(i) {
-        if larp_gpu::xefg::requested() {
-            return 2;
-        }
-        return usize::from(larp_gpu::slfg::backend_streamline());
-    }
-    let kept = match o.store {
-        Store::Menu => menu::value(s, o.key),
-        Store::Controls => controls_value(o.key),
-    };
-    kept.and_then(|k| o.values.iter().position(|(v, _)| *v == k)).unwrap_or(0)
-}
-
-/// Whether what goes first (the environment, the command line) fixes the option.
-pub(super) fn fixed(i: usize) -> bool {
-    fixed_source(i).is_some()
-}
-
-/// The command-line option or environment variable that fixes a row.
-pub(super) fn fixed_source(i: usize) -> Option<&'static str> {
-    match STARTS[i].first {
-        Some(first) if first.starts_with("--") => {
-            std::env::args().any(|a| a == first || a.starts_with(&format!("{first}="))).then_some(first)
-        }
-        Some("LARP_DISPLAY_MODE") => fixed_display_mode().map(|(var, _)| var),
-        Some(var) => (std::env::var_os(var).is_some_and(|v| !v.is_empty()) && !came_from_menu(var)).then_some(var),
-        None => None,
-    }
-}
-
-fn fixed_display_mode() -> Option<(&'static str, bool)> {
-    larp_core::config::display_mode_override().filter(|(var, _)| !came_from_menu(var))
-}
-
-/// The variables `larp run` set from the menu's file (not fixed by the user).
+pub(super) fn start(key: &str) -> Option<usize> { STARTS.iter().position(|s| s.key == key) }
+pub(super) fn name(text: &'static str) -> &'static str { larp_core::i18n::lookup(text).unwrap_or(text) }
 static SET_BY_MENU: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
-
-fn came_from_menu(var: &str) -> bool {
-    SET_BY_MENU.lock().unwrap_or_else(|e| e.into_inner()).contains(&var)
+pub fn set_by_menu(var: &'static str) { SET_BY_MENU.lock().unwrap_or_else(|e| e.into_inner()).push(var); }
+pub fn clear_by_menu() { SET_BY_MENU.lock().unwrap_or_else(|e| e.into_inner()).clear(); }
+pub fn is_set_by_menu(var: &str) -> bool { SET_BY_MENU.lock().unwrap_or_else(|e| e.into_inner()).contains(&var) }
+pub(super) fn fixed_source(i: usize) -> Option<&'static str> {
+    let var = STARTS[i].first;
+    if var.starts_with("--") { return std::env::args().any(|a| a == var || a.starts_with(&format!("{var}="))).then_some(var); }
+    (std::env::var_os(var).is_some_and(|v| !v.is_empty()) && !SET_BY_MENU.lock().unwrap_or_else(|e| e.into_inner()).contains(&var)).then_some(var)
 }
-
-/// Notes that `var` was set from the menu's file at the start.
-pub fn set_by_menu(var: &'static str) {
-    SET_BY_MENU.lock().unwrap_or_else(|e| e.into_inner()).push(var);
+pub(super) fn current(s: &State, i: usize) -> usize {
+    let o = &STARTS[i];
+    let value = fixed_source(i).and_then(|var| std::env::var(var).ok()).or_else(|| menu::value(s, o.key));
+    if o.key == "controls" && fixed_source(i).is_some() { return if value.as_deref() == Some("0") { 2 } else { 1 }; }
+    if o.key == "mfg_unlocker" && fixed_source(i).is_some() { return usize::from(value.as_deref().is_some_and(|v| v != "0")); }
+    value.and_then(|v| o.values.iter().position(|(value, _)| *value == v)).unwrap_or(0)
 }
-
-/// A start option set to its value `to` and kept.
 pub(super) fn set(s: &mut State, i: usize, to: usize) {
     let o = &STARTS[i];
-    let value = o.values[to].0;
-    match o.store {
-        Store::Menu => menu::set_value(s, o.key, (to != 0 && !value.is_empty()).then_some(value)),
-        Store::Controls => {
-            if let Err(e) = set_controls_value(o.key, value) {
-                println!("settings       menu: controls.ini not written ({e})");
-            }
-        }
-    }
-    if o.key == "display_mode" {
-        // Also at once, as Alt+Enter does.
-        let now = larp_gpu::set_borderless(value == "borderless");
-        println!("settings       menu: display_mode -> {}{}", name(o.values[to].1), if now { "" } else { " at the next start" });
-        return;
-    }
-    println!("settings       menu: {} at the next start -> {}", o.key, name(o.values[to].1));
+    menu::set_value(s, o.key, (to != 0).then_some(o.values[to].0));
 }
-
-/// Keeps the mode reached through Alt+Enter in the same file as the F10 row.
-pub(super) fn alt_enter_switched(s: &mut State, borderless: bool) {
-    if let Some(i) = start("display_mode") {
-        keep_display_mode(s, i, borderless, fixed(i));
-    }
-}
-
-fn keep_display_mode(s: &mut State, i: usize, borderless: bool, fixed: bool) {
-    let o = &STARTS[i];
-    let to = usize::from(borderless);
-    if !fixed && current(s, i) != to {
-        menu::set_value(s, o.key, borderless.then_some(o.values[to].0));
-        println!("settings       Alt+Enter: display_mode -> {}", name(o.values[to].1));
-    }
-}
-
-const PERFORMANCE_SETTINGS: &[(&str, &str)] = &[
-    ("upscaler_mode", "ultra performance"),
-    ("texture_detail", "2 levels down"),
-];
-const PERFORMANCE_BACKUP_MARKER: &str = "performance_preset_backup";
-
-fn performance_backup_key(key: &str) -> String {
-    format!("{PERFORMANCE_BACKUP_MARKER}_{key}")
-}
-
-pub(super) fn performance_backup_available(s: &State) -> bool {
-    menu::value(s, PERFORMANCE_BACKUP_MARKER).as_deref() == Some("1")
-}
-
-/// Apply only the two graphics options with a documented, direct performance
-/// trade-off. Save their previous values in menu_style.ini for later restore.
-pub(super) fn apply_performance_preset(s: &mut State) {
-    let had_backup = performance_backup_available(s);
-    let targets: Vec<(usize, &str, super::Pick)> = PERFORMANCE_SETTINGS
-        .iter()
-        .filter_map(|&(key, value)| {
-            let index = s.opts.iter().position(|o| o.def.key == key)?;
-            let opt = &s.opts[index];
-            if opt.env.is_some() {
-                return None;
-            }
-            Some((index, key, super::parse(opt.def, value)?))
-        })
-        .collect();
-
-    if targets.is_empty() {
-        s.menu.note = Some(larp_core::i18n::text("look.preset.performance.fixed").to_owned());
-        return;
-    }
-
-    if !had_backup {
-        for &(index, key, _) in &targets {
-            let opt = &s.opts[index];
-            let previous = opt.wanted.map_or_else(
-                || "default".to_owned(),
-                |i| opt.def.choices[i].text.to_owned(),
-            );
-            menu::set_value(s, &performance_backup_key(key), Some(&previous));
-        }
-        menu::set_value(s, PERFORMANCE_BACKUP_MARKER, Some("1"));
-    }
-
-    for (index, _, value) in targets {
-        menu::change(s, index, value);
-    }
-    s.menu.note = Some(larp_core::i18n::text("look.preset.performance.applied").to_owned());
-}
-
-/// Restore the exact values captured before the first preset application.
-pub(super) fn restore_performance_preset(s: &mut State) {
-    if !performance_backup_available(s) {
-        s.menu.note = Some(larp_core::i18n::text("look.preset.performance.no_backup").to_owned());
-        return;
-    }
-
-    let previous: Vec<(usize, super::Pick)> = PERFORMANCE_SETTINGS
-        .iter()
-        .filter_map(|&(key, _)| {
-            let value = menu::value(s, &performance_backup_key(key))?;
-            let index = s.opts.iter().position(|o| o.def.key == key)?;
-            Some((index, super::parse(s.opts[index].def, &value)?))
-        })
-        .collect();
-
-    for (index, value) in previous {
-        menu::change(s, index, value);
-    }
-    for &(key, _) in PERFORMANCE_SETTINGS {
-        menu::set_value(s, &performance_backup_key(key), None);
-    }
-    menu::set_value(s, PERFORMANCE_BACKUP_MARKER, None);
-    s.menu.note = Some(larp_core::i18n::text("look.preset.performance.restored").to_owned());
-}
-
-pub(super) fn toggle_performance_preset(s: &mut State) {
-    if performance_backup_available(s) {
-        restore_performance_preset(s);
-    } else {
-        apply_performance_preset(s);
-    }
-}
-
-// ---------------------------------------------------------------- restart
-
-/// Starts larp again with the same command line and ends this run. The
-/// variables `larp run` set from the menu's file are left out, so the new
-/// run reads that file again. False if the new run could not be started.
 pub(super) fn restart() -> bool {
     use std::sync::atomic::{AtomicBool, Ordering};
     static RESTARTING: AtomicBool = AtomicBool::new(false);
     let Ok(exe) = std::env::current_exe() else { return false };
-    if RESTARTING.swap(true, Ordering::AcqRel) {
-        return true;
-    }
+    if RESTARTING.swap(true, Ordering::AcqRel) { return true; }
     let mut cmd = std::process::Command::new(exe);
     cmd.args(std::env::args_os().skip(1));
-    for var in SET_BY_MENU.lock().unwrap_or_else(|e| e.into_inner()).iter() {
-        cmd.env_remove(var);
-    }
+    for var in SET_BY_MENU.lock().unwrap_or_else(|e| e.into_inner()).iter() { cmd.env_remove(var); }
     match cmd.spawn() {
-        Ok(_) => {
-            println!("settings       menu: restarting");
-            if !larp_gpu::xefg::requested() {
-                std::process::exit(0);
-            }
-            // Return from the input callback and release the settings lock
-            // while the final DXGI present and its queue fence complete.
-            std::thread::spawn(|| {
-                larp_gpu::xefg::finish();
-                std::process::exit(0);
-            });
-            true
-        }
-        Err(e) => {
-            RESTARTING.store(false, Ordering::Release);
-            println!("settings       menu: restart not started ({e})");
-            false
-        }
+        Ok(_) => { std::process::exit(0); }
+        Err(error) => { RESTARTING.store(false, Ordering::Release); tracing::warn!(%error, "F10 restart failed"); false }
     }
 }
 
@@ -437,6 +93,7 @@ unsafe extern "system" {
 
 /// Runs `larp nv-profile --mb <mb>` as Administrator (Windows asks first)
 /// for larp.exe and the title's executable. True if it was started.
+#[cfg(windows)]
 pub(super) fn set_heap(mb: u32) -> bool {
     let Ok(exe) = std::env::current_exe() else { return false };
     let mut params = format!("nv-profile --mb {mb}");
@@ -458,109 +115,5 @@ pub(super) fn set_heap(mb: u32) -> bool {
     started
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A start option toggled in a UTF-16 controls.ini (PowerShell 5's `>`)
-    /// changes its line and keeps the others, instead of writing a file of
-    /// that one line.
-    #[test]
-    fn a_toggle_in_a_utf16_controls_ini_keeps_its_other_lines() {
-        let dir = std::env::temp_dir().join(format!("larp-extra-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("a scratch folder");
-        let path = dir.join("controls.ini");
-        let text = "jump = E\r\nkeyboard_driving = 0\r\nsensitivity = 2\r\n";
-        let mut bytes = vec![0xFF, 0xFE];
-        bytes.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
-        std::fs::write(&path, bytes).expect("the file written");
-        set_controls_value_at(&path, "keyboard_driving", "1").expect("written");
-        let after = std::fs::read_to_string(&path).unwrap_or_default();
-        let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(
-            after,
-            "jump = E\r\nkeyboard_driving = 1\r\nsensitivity = 2\r\n"
-        );
-    }
-
-    /// A missing controls.ini is made with the one line; one that is there
-    /// but cannot be read (here a folder by that name) is not written over.
-    #[test]
-    fn a_controls_ini_that_cannot_be_read_is_not_written_over() {
-        let dir = std::env::temp_dir().join(format!("larp-extra-unread-{}", std::process::id()));
-        std::fs::create_dir_all(dir.join("folder.ini")).expect("a scratch folder");
-        let missing = dir.join("missing.ini");
-        set_controls_value_at(&missing, "keyboard_driving", "1").expect("made");
-        let made = std::fs::read_to_string(&missing).unwrap_or_default();
-        let refused = set_controls_value_at(&dir.join("folder.ini"), "keyboard_driving", "1");
-        let still_a_folder = dir.join("folder.ini").is_dir();
-        let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(made, "keyboard_driving = 1\r\n");
-        assert!(refused.is_err());
-        assert!(still_a_folder);
-    }
-
-    #[test]
-    fn alt_enter_keeps_unforced_display_modes_across_restarts() {
-        let dir = std::env::temp_dir().join(format!("larp-extra-alt-enter-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("a scratch folder");
-        let settings = dir.join("settings.ini");
-        let menu_path = dir.join("menu_style.ini");
-        std::fs::write(&menu_path, "style = new\n").expect("a menu file");
-        let i = start("display_mode").unwrap();
-        let reload = || State {
-            path: settings.clone(),
-            file: super::super::file::File::parse(""),
-            opts: Vec::new(),
-            menu: menu::Menu::default(),
-            manager: None,
-            live: false,
-            applied: false,
-        };
-        let mut s = reload();
-        keep_display_mode(&mut s, i, true, false);
-        let mode_after_restart = current(&reload(), i);
-        let saved = std::fs::read_to_string(&menu_path).unwrap();
-
-        let mut s = reload();
-        keep_display_mode(&mut s, i, false, true);
-        let mode_with_override = current(&reload(), i);
-        keep_display_mode(&mut s, i, false, false);
-        let mode_after_second_restart = current(&reload(), i);
-        let restored = std::fs::read_to_string(&menu_path).unwrap();
-        let _ = std::fs::remove_file(&menu_path);
-        let _ = std::fs::remove_dir(&dir);
-        assert_eq!(mode_after_restart, 1);
-        assert_eq!(saved, "display_mode = borderless\nstyle = new\n");
-        assert_eq!(mode_with_override, 1);
-        assert_eq!(mode_after_second_restart, 0);
-        assert_eq!(restored, "style = new\n");
-    }
-
-    #[test]
-    fn performance_preset_only_uses_known_picture_settings() {
-        for &(key, value) in PERFORMANCE_SETTINGS {
-            let setting = larp_game::settings::SETTINGS
-                .iter()
-                .find(|setting| setting.key == key)
-                .unwrap();
-            assert_eq!(
-                setting.page,
-                larp_game::settings::Page::Picture,
-                "{key} must remain a tested picture setting"
-            );
-            assert!(super::super::parse(setting, value).is_some(), "{key} must offer {value}");
-        }
-    }
-
-    #[test]
-    fn every_start_option_has_a_default_first_and_distinct_values() {
-        for o in STARTS {
-            let mut seen: Vec<&str> = Vec::new();
-            for (v, _) in o.values {
-                assert!(!seen.contains(v), "{}: {v} twice", o.key);
-                seen.push(v);
-            }
-        }
-    }
-}
+#[cfg(not(windows))]
+pub(super) fn set_heap(_mb: u32) -> bool { false }

@@ -102,31 +102,58 @@ use windows::core::Interface;
 /// its first draw or dispatch there (clears, copies, barriers).
 pub(crate) const START: &str = "list start, before a draw or dispatch";
 
-fn card_times_enabled(value: &str) -> bool {
-    match value.trim().to_ascii_lowercase().as_str() {
-        "" | "0" | "off" | "false" | "no" => false,
-        "1" | "on" | "true" | "yes" => true,
-        _ => {
-            tracing::warn!(value, "LARP_CARD_TIMES: unrecognized switch value, enabling timestamps");
-            true
-        }
-    }
-}
-
-#[test]
-fn card_times_accepts_switch_words_and_cmd_whitespace() {
-    for off in ["", " ", "0 ", "OFF", "false", " No "] {
-        assert!(!card_times_enabled(off));
-    }
-    for on in ["1 ", "ON", "yes", "true", "other"] {
-        assert!(card_times_enabled(on));
-    }
-}
-
 /// Whether the card's time is summed by what ran (`LARP_CARD_TIMES`).
+#[inline(always)]
 pub(crate) fn times() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var("LARP_CARD_TIMES").is_ok_and(|value| card_times_enabled(&value)))
+    if let Some(&on) = ON.get() {
+        return on;
+    }
+    times_init(&ON)
+}
+
+#[cold]
+#[inline(never)]
+fn times_init(on: &OnceLock<bool>) -> bool {
+    *on.get_or_init(|| larp_core::switch::on("LARP_CARD_TIMES"))
+}
+
+#[cfg(test)]
+mod switch_tests {
+    #[test]
+    fn card_times_reads_switch_words_in_fresh_processes() {
+        const CHILD: &str = "LARP_CARD_TIMES_TEST_CHILD";
+        if let Ok(expected) = std::env::var(CHILD) {
+            assert_eq!(super::times(), expected == "on");
+            assert_eq!(super::times(), expected == "on");
+            return;
+        }
+        for (value, enabled) in [
+            (None, false),
+            (Some(""), false),
+            (Some(" "), false),
+            (Some("0 "), false),
+            (Some("OFF"), false),
+            (Some("false"), false),
+            (Some(" No "), false),
+            (Some("1 "), true),
+            (Some("ON"), true),
+            (Some("yes"), true),
+            (Some("true"), true),
+            (Some("other"), true),
+        ] {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child.args(["--exact", "cardzones::switch_tests::card_times_reads_switch_words_in_fresh_processes"]);
+            child.env(CHILD, if enabled { "on" } else { "off" });
+            if let Some(value) = value {
+                child.env("LARP_CARD_TIMES", value);
+            } else {
+                child.env_remove("LARP_CARD_TIMES");
+            }
+            let result = child.output().unwrap();
+            assert!(result.status.success(), "{value:?}: {}", String::from_utf8_lossy(&result.stdout));
+        }
+    }
 }
 
 /// Whether lists take timestamps at all in this run.
@@ -386,6 +413,9 @@ pub(crate) struct Layer {
     /// Sent to the graphics queue at once, ahead of its submission's
     /// lists; else among them, on the submission's queue.
     ahead: bool,
+    /// Coalesced onto the front of the submission's `ExecuteCommandLists`
+    /// batch (before title list 0's own sync/prelude lists).
+    prepended: bool,
     /// Among them: before the submission's title list of this place in
     /// the order they run (their number: behind all of them). Set by
     /// [`layers_before`].
@@ -425,11 +455,12 @@ pub(crate) fn layer(list: &ID3D12GraphicsCommandList, ahead: bool, name: &'stati
             };
             let zones = OnList::default();
             zones.marks().stamps = Some(stamps);
-            Layer { list: 0, zones, queue: 0, ahead: false, at: None, sent: Sending::default() }
+            Layer { list: 0, zones, queue: 0, ahead: false, prepended: false, at: None, sent: Sending::default() }
         }
     };
     layer.zones.reset();
-    (layer.list, layer.queue, layer.ahead, layer.at) = (list.as_raw() as usize, crate::queues::GRAPHICS, ahead, None);
+    (layer.list, layer.queue, layer.ahead, layer.prepended, layer.at) =
+        (list.as_raw() as usize, crate::queues::GRAPHICS, ahead, false, None);
     layer.sent = Sending::default();
     marked(list, &layer.zones, name.as_ptr() as u64 | 1, None, Cow::Borrowed(name));
     LAYERS.with(|l| l.borrow_mut().push(layer));
@@ -553,6 +584,34 @@ pub(crate) fn layers_before(run: usize, queue: usize) {
     });
 }
 
+/// Places `list` (recorded with `ahead = false`) onto the front of the
+/// submission's batch, ahead of title list 0 and its sync/prelude lists.
+pub(crate) fn layer_prepend(list: &ID3D12GraphicsCommandList, queue: usize) {
+    if !on() {
+        return;
+    }
+    let at = list.as_raw() as usize;
+    LAYERS.with(|layers| {
+        if let Some(layer) = layers.borrow_mut().iter_mut().rev().find(|x| x.list == at && !x.ahead) {
+            (layer.at, layer.queue, layer.prepended) = (Some(0), queue, true);
+        }
+    });
+}
+
+/// Upgrades any currently prepended layers to an immediate ahead-of-submission
+/// batch (used when coalesced sends must flush ahead of `card_before`).
+pub(crate) fn layers_flush_prepended(host: &crate::host::Host, queue: usize) {
+    if !on() {
+        return;
+    }
+    let sent = if times() { Sending::now(host, queue) } else { Sending::default() };
+    LAYERS.with(|layers| {
+        for layer in layers.borrow_mut().iter_mut().filter(|x| x.prepended) {
+            (layer.ahead, layer.prepended, layer.at, layer.queue, layer.sent) = (true, false, None, queue, sent);
+        }
+    });
+}
+
 /// At the end of a submission's preparing on host queue `queue`, with
 /// `runs` title lists: the lists of the layer's own it recorded, those not
 /// placed yet behind every title list, in the order the queues run them
@@ -564,7 +623,7 @@ pub(crate) fn layers_sent(runs: usize, queue: usize) -> Vec<Layer> {
     }
     layers_before(runs, queue);
     let mut layers = LAYERS.with(|l| std::mem::take(&mut *l.borrow_mut()));
-    layers.sort_by_key(|l| (l.at.unwrap_or(0), !l.ahead));
+    layers.sort_by_key(|l| (l.at.unwrap_or(0), if l.ahead { 0u8 } else if l.prepended { 1 } else { 2 }));
     layers
 }
 

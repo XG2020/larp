@@ -70,6 +70,7 @@ internal static class StartupOptionsDialog
         private const string FrameGenerationBackendKey = "LARP_FG_BACKEND";
 
         private readonly OptionOverrides startupOverrides;
+        private readonly OptionOverrides extendedOverrides;
         private readonly OptionOverrides ultrawideOverrides;
         private readonly OptionOverrides directStorageOverrides;
         private readonly OptionOverrides residencyOverrides;
@@ -77,18 +78,35 @@ internal static class StartupOptionsDialog
         private readonly OptionOverrides streamlineOverrides;
         private readonly OptionOverrides xefgOverrides;
         private readonly StartupOptionValues inherited;
+        private readonly string controlDirectory;
+        private string keyboardDrivingEdit;
+        private readonly bool migratedBackend;
         private readonly Dictionary<ComboBox, Choice> fields = new Dictionary<ComboBox, Choice>();
         private readonly Label guideTitle = TextLabel("");
         private readonly Label guideText = TextLabel("");
 
         internal StartupOptionsForm(string stateDirectory, string gameDirectory) : base(true, false)
         {
+            controlDirectory = stateDirectory;
             startupOverrides = new OptionOverrides(stateDirectory, "startup-options.ini");
+            extendedOverrides = new OptionOverrides(stateDirectory, "startup-extra.ini");
+            foreach (var option in startupOverrides.Values)
+                if (StartupOptionValues.IsExtendedValue(option.Key, option.Value)
+                    && !extendedOverrides.Values.ContainsKey(option.Key))
+                    extendedOverrides.Values[option.Key] = option.Value;
             ultrawideOverrides = new OptionOverrides(stateDirectory, "ultrawide-options.ini");
             directStorageOverrides = new OptionOverrides(stateDirectory, "directstorage-options.ini");
             residencyOverrides = new OptionOverrides(stateDirectory, "residency-options.ini");
             aliasSharingOverrides = new OptionOverrides(stateDirectory, "alias-sharing-options.ini");
             streamlineOverrides = new OptionOverrides(stateDirectory, "streamline-options.ini");
+            string legacyBackend;
+            if (streamlineOverrides.Values.TryGetValue(FrameGenerationBackendKey, out legacyBackend)
+                && String.Equals(legacyBackend, "ngx", StringComparison.OrdinalIgnoreCase))
+            {
+                streamlineOverrides.Values[FrameGenerationBackendKey] = "streamline";
+                streamlineOverrides.Edits[FrameGenerationBackendKey] = "streamline";
+                migratedBackend = true;
+            }
             xefgOverrides = new OptionOverrides(stateDirectory, "xefg-options.ini");
             inherited = new StartupOptionValues(stateDirectory, gameDirectory);
 
@@ -118,7 +136,8 @@ internal static class StartupOptionsDialog
             var title = TextLabel("启动选项");
             title.Font = new Font(Font.FontFamily, 17F, FontStyle.Bold);
             header.Controls.Add(title, 0, 0);
-            var hint = TextLabel("指向或选中一项即可看说明。保存后，下次启动生效。");
+            var hint = TextLabel(migratedBackend ? "旧 NGX 选择已迁移为 Streamline。保存后，下次启动游戏时生效。" :
+                "指向或选中一项即可看说明。保存后，下次启动游戏时生效。");
             hint.ForeColor = Muted;
             header.Controls.Add(hint, 0, 1);
             layout.Controls.Add(header, 0, 0);
@@ -149,15 +168,19 @@ internal static class StartupOptionsDialog
                 new Choice("1280x720", "1280 × 720"), new Choice("1664x936", "1664 × 936"),
                 new Choice("1920x1080", "1920 × 1080"), new Choice("2560x1440", "2560 × 1440"),
                 new Choice("3840x2160", "3840 × 2160"), new Choice("3440x1440", "3440 × 1440"),
-                new Choice("3840x1200", "3840 × 1200"), new Choice("5120x1440", "5120 × 1440"));
+                new Choice("3840x1200", "3840 × 1200"), new Choice("5120x1440", "5120 × 1440"),
+                new Choice("1280x800", "1280 × 800"), new Choice("1680x1050", "1680 × 1050"),
+                new Choice("1920x1200", "1920 × 1200"), new Choice("2560x1600", "2560 × 1600"),
+                new Choice("3840x2400", "3840 × 2400"));
             AddField(options, "LARP_HDR", Switches);
-            AddField(options, "LARP_STRETCH", Switches);
-            AddField(options, "LARP_DARK_TITLE",
-                new Choice("auto", "系统主题"), new Choice("0", "窗口原主题"), new Choice("1", "深色"));
+
+            AddHeading(options, "画面效果（实验，需重启游戏）");
+            foreach (string key in new[] { "LARP_DEPTH_OF_FIELD", "LARP_VIGNETTE", "LARP_AIM_VIGNETTE", "LARP_DARK_EDGES", "LARP_HEAT_HAZE" })
+                AddField(options, key, Switches);
 
             AddHeading(options, "输入");
             AddField(options, "LARP_CONTROLS",
-                new Choice("auto", "自动切换"), new Choice("mnk", "键盘和鼠标"), new Choice("pad", "手柄"));
+                new Choice("auto", "默认输入"), new Choice("mnk", "启用键鼠模拟"), new Choice("pad", "禁用键鼠模拟"));
             AddField(options, "LARP_PROMPTS",
                 new Choice("auto", "自动识别"), new Choice("xbox", "Xbox"),
                 new Choice("playstation", "PlayStation"), new Choice("keys", "键盘（显示实际绑定）"));
@@ -165,26 +188,26 @@ internal static class StartupOptionsDialog
             AddField(options, "LARP_KEYBOARD_DRIVING", Switches);
 
             AddHeading(options, "性能与加载");
-            AddField(options, "LARP_PERF_OVERLAY", Switches);
-            AddField(options, "LARP_NO_ADVISOR",
-                new Choice("0", "开启"), new Choice("1", "关闭"));
+            AddField(options, "LARP_PERF_OVERLAY", new Choice("0", "隐藏"),
+                new Choice("mini", "迷你（半透明底）"), new Choice("1", "详细"));
+            AddField(options, "LARP_STREAM_BUDGET", new Choice("default", "自动"),
+                new Choice("2000", "2000 MB"), new Choice("3000", "3000 MB"), new Choice("4000", "4000 MB"),
+                new Choice("5000", "5000 MB"), new Choice("6000", "6000 MB"));
+            AddField(options, "LARP_CARD_BUDGET", new Choice("default", "自动"),
+                new Choice("4096", "4096 MB"), new Choice("6144", "6144 MB"), new Choice("8192", "8192 MB"),
+                new Choice("10240", "10240 MB"), new Choice("12288", "12288 MB"));
             AddField(options, "LARP_PRELOAD_THREADS", ThreadChoices(32,
                 new Choice("low", "低"), new Choice("medium", "中"),
                 new Choice("high", "高"), new Choice("max", "最大")));
             AddField(options, DirectStorageKey,
                 ThreadChoices(64, new Choice("auto", "自动（按可用逻辑处理器）")));
-            AddField(options, "LARP_PIPELINE_WAIT_MS",
-                new Choice("0", "默认等待方式"), new Choice("4", "4 毫秒"), new Choice("8", "8 毫秒"),
-                new Choice("16", "16 毫秒"), new Choice("32", "32 毫秒"));
 
             AddHeading(options, "NVIDIA 兼容性");
-            if (StandaloneRuntime.HasBundledStreamline || StandaloneRuntime.HasBundledXeFG
-                || xefgOverrides.Values.ContainsKey(FrameGenerationBackendKey))
             {
                 var backends = new List<Choice> {
-                    new Choice("", "自动（保持现有设置）"), new Choice("ngx", "NGX（默认后端）")
+                    new Choice("", "自动"), new Choice("fsr", "AMD FSR")
                 };
-                if (StandaloneRuntime.HasBundledStreamline)
+                if (StandaloneRuntime.HasBundledStreamline || migratedBackend)
                     backends.Add(new Choice("streamline", "NVIDIA Streamline"));
                 if (StandaloneRuntime.HasBundledXeFG)
                     backends.Add(new Choice("xefg", "Intel XeFG（2×）"));
@@ -194,7 +217,6 @@ internal static class StartupOptionsDialog
             AddField(options, AliasSharingKey,
                 new Choice("", "自动"), new Choice("0", "独立分配"));
             AddField(options, "LARP_MFG_UNLOCKER", Switches);
-            AddField(options, "LARP_CVV", Switches);
         }
 
         private Control BuildGuide()
@@ -253,13 +275,13 @@ internal static class StartupOptionsDialog
             int row = options.RowCount++;
             options.RowStyles.Add(new RowStyle(SizeType.Absolute, 36));
             LaunchOptionHelp.Entry help = LaunchOptionHelp.For(key);
-            bool fileControlsDriving = key == "LARP_KEYBOARD_DRIVING" && inherited.SavedKeyboardDriving != null;
-            var label = TextLabel(fileControlsDriving ? help.Title + "（控制配置）" : help.Title);
+            bool fileControlsDriving = key == "LARP_KEYBOARD_DRIVING";
+            var label = TextLabel(help.Title);
             label.Padding = new Padding(10, 0, 0, 0);
             options.Controls.Add(label, 0, row);
 
             var field = new StyledComboBox {
-                Name = key, AccessibleName = help.Title, Enabled = !fileControlsDriving,
+                Name = key, AccessibleName = help.Title,
                 AccessibleDescription = help.Description,
                 Anchor = AnchorStyles.Left | AnchorStyles.Right,
                 Margin = new Padding(5, 0, 6, 0), MaxDropDownItems = 11,
@@ -273,14 +295,16 @@ internal static class StartupOptionsDialog
             Choice inheritedChoice = Array.Find(choices, choice => choice.Value == effective);
             bool displayOption = key == DisplayModeKey || key == ResolutionKey;
             Choice defaultChoice = displayOption ? null : inheritedChoice;
+            if (effective == null && (key == "LARP_STREAM_BUDGET" || key == "LARP_CARD_BUDGET"))
+                defaultChoice = Array.Find(choices, choice => choice.Value == "default");
             if (defaultChoice == null)
             {
                 // Both buttons can still use a game-selected resolution or
                 // its own console preset. A worker count can stay automatic.
                 string description = key == "LARP_PRELOAD_THREADS" ? "自动检测" :
-                    effective == null ? "游戏主机预设" : effective.Replace("x", " × ");
+                    effective == null ? "自动" : effective.Replace("x", " × ");
                 if (displayOption && effective != null)
-                    description = "沿用游戏设置（" + (inheritedChoice == null ? description : inheritedChoice.ToString()) + "）";
+                    description = "自动（" + (inheritedChoice == null ? description : inheritedChoice.ToString()) + "）";
                 defaultChoice = new Choice("", description);
                 field.Items.Add(defaultChoice);
             }
@@ -290,12 +314,15 @@ internal static class StartupOptionsDialog
             var extra = ExtraOverridesFor(key);
             var savedValues = extra != null && extra.Values.ContainsKey(key)
                 ? extra.Values : OverridesFor(key).Values;
+            if (extendedOverrides.Values.ContainsKey(key)) savedValues = extendedOverrides.Values;
             if (!fileControlsDriving && savedValues.TryGetValue(key, out saved))
             {
                 selected = Array.Find(choices, choice => choice.Value.Equals(saved, StringComparison.OrdinalIgnoreCase));
                 if (selected == null)
                 {
-                    selected = new Choice(saved, "不支持的已保存值");
+                    bool customBudget = (key == "LARP_STREAM_BUDGET" || key == "LARP_CARD_BUDGET")
+                        && StartupOptionValues.Budget(saved) != null;
+                    selected = new Choice(saved, customBudget ? saved + " MB（自定义）" : "不支持的已保存值");
                     field.Items.Add(selected);
                 }
             }
@@ -312,6 +339,7 @@ internal static class StartupOptionsDialog
 
         private OptionOverrides OverridesFor(string key)
         {
+            if (StartupOptionValues.IsExtendedValue(key, "")) return extendedOverrides;
             switch (key)
             {
                 case DirectStorageKey: return directStorageOverrides;
@@ -328,15 +356,32 @@ internal static class StartupOptionsDialog
             {
                 case ResolutionKey: return ultrawideOverrides;
                 case FrameGenerationBackendKey: return xefgOverrides;
+                case "LARP_PERF_OVERLAY": return extendedOverrides;
                 default: return null;
             }
         }
 
         private void RecordEdit(string key, string value)
         {
+            if (key == "LARP_KEYBOARD_DRIVING") {
+                keyboardDrivingEdit = value == null ? null : value.Length == 0 ? "1" : value;
+                return;
+            }
             var edits = OverridesFor(key).Edits;
+            if (key == ResolutionKey)
+            {
+                if (value == null) extendedOverrides.Edits.Remove(key);
+                else extendedOverrides.Edits[key] = StartupOptionValues.IsExtendedValue(key, value) ? value : "";
+                if (value != null && StartupOptionValues.IsExtendedValue(key, value))
+                {
+                    edits.Remove(key);
+                    ultrawideOverrides.Edits.Remove(key);
+                    return;
+                }
+            }
             bool useExtraOverride = (key == ResolutionKey && StartupOptionValues.IsNativeUltrawide(value))
-                || (key == FrameGenerationBackendKey && value == "xefg");
+                || (key == FrameGenerationBackendKey && value == "xefg")
+                || (key == "LARP_PERF_OVERLAY" && value == "mini");
             // Keep the legacy option file readable by older launchers sharing this profile.
             if (value == null || useExtraOverride) edits.Remove(key);
             else edits[key] = value;
@@ -363,7 +408,8 @@ internal static class StartupOptionsDialog
             {
                 foreach (var field in fields)
                 {
-                    field.Key.SelectedItem = field.Value;
+                    field.Key.SelectedItem = field.Key.Name == "LARP_KEYBOARD_DRIVING"
+                        ? Array.Find(Switches, choice => choice.Value == "1") : field.Value;
                     RecordEdit(field.Key.Name, "");
                 }
             };
@@ -386,6 +432,15 @@ internal static class StartupOptionsDialog
         {
             try
             {
+                if (keyboardDrivingEdit != null) StartupOptionValues.SaveKeyboardDriving(controlDirectory, keyboardDrivingEdit);
+                // Write the new file before removing intermediate 1.1.20 values
+                // from the old file. Cancelling the dialog never migrates data.
+                var existingExtended = extendedOverrides.Read();
+                foreach (var option in startupOverrides.Read())
+                    if (StartupOptionValues.IsExtendedValue(option.Key, option.Value)
+                        && !existingExtended.ContainsKey(option.Key) && !extendedOverrides.Edits.ContainsKey(option.Key))
+                        extendedOverrides.Edits[option.Key] = option.Value;
+                extendedOverrides.Save();
                 SaveDisplayOverrides();
                 directStorageOverrides.Save();
                 residencyOverrides.Save();
@@ -414,8 +469,9 @@ internal static class StartupOptionsDialog
             // Keep any standard resolution for old releases.
             bool wide = StartupOptionValues.IsNativeUltrawide((size ?? "").ToLowerInvariant());
             if (wide) ultrawideOverrides.Save();
-            startupOverrides.Save((key, value) => key.Equals(ResolutionKey, StringComparison.OrdinalIgnoreCase)
-                && StartupOptionValues.IsNativeUltrawide(value.ToLowerInvariant()));
+            startupOverrides.Save((key, value) => StartupOptionValues.IsExtendedValue(key, value.ToLowerInvariant())
+                || (key.Equals(ResolutionKey, StringComparison.OrdinalIgnoreCase)
+                    && StartupOptionValues.IsNativeUltrawide(value.ToLowerInvariant())));
             if (!wide) ultrawideOverrides.Save();
         }
 

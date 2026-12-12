@@ -23,7 +23,7 @@ internal sealed partial class Launcher
         {
             bundledTrainer = new CheckBox {
                 Name = "BundledTrainer", Text = "启用内置修改器（F4）",
-                AccessibleDescription = "下次启动时加载 Kerosene。进入游戏后按 F4 打开修改器。",
+                AccessibleDescription = "下次启动游戏时加载 Kerosene。进入游戏后按 F4 打开修改器。",
                 Checked = preferences.BundledTrainerEnabled, Dock = DockStyle.Fill, Margin = Padding.Empty
             };
             tips.SetToolTip(bundledTrainer, bundledTrainer.AccessibleDescription);
@@ -122,7 +122,7 @@ internal sealed partial class Launcher
         try
         {
             preferences.SetBundledTrainer(enabled);
-            SetStatus(enabled ? "下次启动将加载修改器，进入游戏后按 F4 打开。" : "下次启动将停用内置修改器。");
+            SetStatus(enabled ? "下次启动游戏将加载修改器，进入游戏后按 F4 打开。" : "下次启动游戏将停用内置修改器。");
         }
         catch (Exception error)
         {
@@ -195,7 +195,7 @@ internal sealed partial class Launcher
             if (remove) modLibrary.Remove(selected.Name, selected.Enabled);
             else modLibrary.SetEnabled(selected.Name, !selected.Enabled);
             RefreshExtensions(remove ? null : selected.Name);
-            SetStatus(remove ? "模组已移除。" : selected.Enabled ? "下次启动将停用该模组。" : "下次启动将加载该模组。");
+            SetStatus(remove ? "模组已移除。" : selected.Enabled ? "下次启动游戏将停用该模组。" : "下次启动游戏将加载该模组。");
         }
         catch (Exception error)
         {

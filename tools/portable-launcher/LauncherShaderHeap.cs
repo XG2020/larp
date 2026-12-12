@@ -16,9 +16,9 @@ internal static class LauncherShaderHeap
         if (heapMiB != 1024 && heapMiB != 2048)
             throw new IOException("NVIDIA 着色器堆请选择 1024 MiB 或 2048 MiB。");
 
-        string executable = Path.Combine(Path.GetFullPath(runtime), "bin", "larp.exe");
+        string executable = Path.Combine(Path.GetFullPath(runtime), "bin", "vodka.exe");
         if (!File.Exists(executable))
-            throw new IOException("运行目录缺少 bin\\larp.exe。请重新准备便携版运行文件。");
+            throw new IOException("游戏运行文件缺失。请重新准备启动器运行文件。");
         if (Query(executable) == heapMiB) return;
 
         SetElevated(executable, heapMiB);
@@ -32,7 +32,7 @@ internal static class LauncherShaderHeap
         if (applied != heapMiB)
             throw new IOException(String.Format(CultureInfo.InvariantCulture,
                 "NVIDIA 驱动仍报告 {0} MiB，预期为 {1} MiB。\r\n"
-                + "请在运行目录的 bin 下执行 .\\larp.exe nv-profile 核对驱动配置。",
+                + "请核对 NVIDIA 驱动配置，并保留当前日志。",
                 applied, heapMiB));
     }
 
@@ -90,8 +90,8 @@ internal static class LauncherShaderHeap
                 if (process.ExitCode != 0)
                     throw new IOException(String.Format(CultureInfo.InvariantCulture,
                         "NVIDIA 着色器堆设置失败（退出代码 {0}）。\r\n"
-                        + "请在运行目录的 bin 下用管理员 PowerShell 执行 .\\larp.exe {1} 查看详情。",
-                        process.ExitCode, arguments));
+                        + "请核对 NVIDIA 驱动和管理员权限，并保留当前日志。",
+                        process.ExitCode));
             }
         }
         catch (Win32Exception error)

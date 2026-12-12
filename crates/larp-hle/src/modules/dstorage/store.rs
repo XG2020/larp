@@ -61,18 +61,16 @@ const RECORD_HEAD: usize = 4 + 4 + KEY;
 /// Decoded bytes waiting for the writer.
 const QUEUE_BYTES: u64 = 256 << 20;
 const DEFAULT_CAP_GB: u64 = 256;
-/// What the store leaves free on its drive: the rest of the cache, the
-/// logs and a page file on the same drive need room too, and a full drive
-/// fails far from the store (#5223).
+/// Room left for the rest of the cache, logs and the page file.
 const KEEP_FREE: u64 = 10 << 30;
-/// Bytes stored between two looks at the drive's free space.
+/// Bytes stored between two checks of the drive's free space.
 const LOOK_EVERY: u64 = 256 << 20;
 /// Largest thread-local read/write scratch buffer retained between requests.
 const SCRATCH_RETAIN_CAP: usize = 8 << 20;
 /// Payloads up to this size are merged with their record header into one write.
 const WRITE_MERGE_MAX: usize = 16 << 10;
 /// Records read per chunk when loading `index.bin` at startup (~64 KiB).
-const INDEX_CHUNK_RECORDS: usize = 910;
+const INDEX_CHUNK_RECORDS: usize = (64 << 10) / INDEX_RECORD;
 
 const FILE_SHARE_READ: u32 = 1;
 const FILE_SHARE_WRITE: u32 = 2;
@@ -271,27 +269,21 @@ struct Files {
     index_end: u64,
 }
 
-/// How far the data may grow and still leave [`KEEP_FREE`] on the drive,
-/// as of the last look at its free space; looked at again once
-/// [`LOOK_EVERY`] more is stored. A drive whose free space cannot be
-/// asked takes nothing more.
+/// How far data may grow while leaving [`KEEP_FREE`] according to the
+/// last drive query; refreshed after [`LOOK_EVERY`] more data. An unknown
+/// amount of free space permits no growth.
 struct Room {
-    /// Where the data may end.
     limit: u64,
-    /// Where the data ends when the free space is looked at again.
     look_at: u64,
 }
 
 impl Room {
-    /// Nothing looked at yet: the first entry looks.
     fn new() -> Self {
         Self { limit: 0, look_at: 0 }
     }
 
-    /// Whether `len` more bytes after `end` leave the drive [`KEEP_FREE`],
-    /// with `free` asked when it is time to look.
     fn allows(&mut self, end: u64, len: u64, free: impl FnOnce() -> Option<u64>) -> bool {
-        let after = end.saturating_add(len);
+        let Some(after) = end.checked_add(len) else { return false };
         if after > self.look_at {
             self.limit = free().map_or(end, |free| end.saturating_add(free.saturating_sub(KEEP_FREE)));
             self.look_at = end.saturating_add(LOOK_EVERY);
@@ -526,18 +518,25 @@ fn write(store: &Store, mut files: Files) {
                 }
             }
         };
-        let len = (RECORD_HEAD + entry.path.len() + entry.bytes.0.len()) as u64;
-        if !room.allows(files.data_end, len, || crate::modules::storage::disk_free_known(&dir)) {
+        let len = (RECORD_HEAD as u64)
+            .checked_add(entry.path.len() as u64)
+            .and_then(|len| len.checked_add(entry.bytes.0.len() as u64));
+        // A failed disk query returns zero, which permits no positive growth.
+        let allowed = len.is_some_and(|len| room.allows(files.data_end, len, || {
+            Some(crate::modules::storage::disk_free(&dir))
+        }));
+        if !allowed {
             if !FULL.swap(true, Relaxed) {
                 tracing::warn!(
                     dir = %dir.display(),
                     gb = files.data_end >> 30,
                     keep_free_gb = KEEP_FREE >> 30,
-                    "dstorage store: its drive is nearly full; nothing more is stored"
+                    "dstorage store: its drive has no room for more cached results"
                 );
             }
             OVER_CAP.fetch_add(1, Relaxed);
-            continue;
+            stop_writing_with(store, &WRITING);
+            return;
         }
         match append_entry(store, &mut files, &entry, &mut write_buf) {
             Ok(WriteOutcome::Stored) => {}
@@ -905,23 +904,29 @@ pub(crate) fn report() {
 mod tests {
     use super::*;
 
-    const GB: u64 = 1 << 30;
-
     #[test]
-    fn the_store_leaves_its_drive_keep_free() {
-        // 12 GB free with 3 GB stored: 2 GB more may go, the rest stays free.
+    fn disk_headroom_reserves_space_and_rejects_unknown_or_overflowing_growth() {
+        const GB: u64 = 1 << 30;
         let mut room = Room::new();
         assert!(room.allows(3 * GB, GB, || Some(12 * GB)));
-        assert!(room.allows(3 * GB + (64 << 20), 128 << 20, || unreachable!("looked again too soon")));
-        let mut room = Room::new();
-        assert!(!room.allows(3 * GB, 2 * GB + 1, || Some(12 * GB)));
-        // Already short of KEEP_FREE: nothing more.
-        let mut room = Room::new();
-        assert!(!room.allows(0, 1, || Some(KEEP_FREE - 1)));
+        assert!(room.allows(3 * GB + (64 << 20), 128 << 20, || {
+            unreachable!("queried again before the refresh threshold")
+        }));
+        assert!(!Room::new().allows(3 * GB, 2 * GB + 1, || Some(12 * GB)));
+        assert!(!Room::new().allows(0, 1, || Some(KEEP_FREE - 1)));
+        assert!(!Room::new().allows(0, 1, || Some(KEEP_FREE)));
+        assert!(Room::new().allows(0, 1, || Some(KEEP_FREE + 1)));
+        assert!(!Room::new().allows(5 * GB, 1, || None));
+        assert!(!Room::new().allows(5 * GB, 1, || Some(0)));
+        assert!(!Room::new().allows(u64::MAX - 1, 2, || {
+            unreachable!("overflow must reject before querying")
+        }));
+        assert!(Room::new().allows(u64::MAX - 1, 1, || Some(KEEP_FREE + 1)));
     }
 
     #[test]
-    fn free_space_is_looked_at_again_after_look_every() {
+    fn disk_headroom_refreshes_only_after_the_growth_threshold() {
+        const GB: u64 = 1 << 30;
         let mut room = Room::new();
         let mut looks = 0;
         let mut free = |gb: u64| {
@@ -929,17 +934,9 @@ mod tests {
             Some(gb * GB)
         };
         assert!(room.allows(0, 1 << 20, || free(100)));
-        // Within LOOK_EVERY of the last look: the limit then still holds.
         assert!(room.allows(LOOK_EVERY - (1 << 20), 1 << 20, || free(0)));
-        // Past it: the drive has filled up from elsewhere since.
         assert!(!room.allows(LOOK_EVERY, 1 << 20, || free(KEEP_FREE / GB)));
         assert_eq!(looks, 2);
-    }
-
-    #[test]
-    fn a_drive_whose_free_space_is_unknown_takes_nothing_more() {
-        let mut room = Room::new();
-        assert!(!room.allows(5 * GB, 1, || None));
     }
 
     struct TempDir(PathBuf);
@@ -1191,176 +1188,6 @@ mod tests {
             let got = w.get_from(&reloaded).expect("entry present");
             assert_eq!(got.bytes(), vec![(idx & 0xff) as u8; 64].as_slice());
         }
-    }
-
-    #[test]
-    #[ignore = "benchmark"]
-    fn benchmark_read_and_write_throughput() {
-        use std::time::Instant;
-
-        let dir = TempDir::new("bench");
-        let store = Store::new(&dir.0, 256 << 20);
-        let mut files = load(&store, &dir.0).expect("load store");
-        let file = fake_file("G:\\data\\bench.rpf");
-
-        // 1. Read benchmark: 512 KiB entry, 1,000 hits (512 MiB total).
-        let payload_len = 512 << 10;
-        let payload: Vec<u8> = (0..payload_len).map(|i| ((i * 73 + 11) & 0xff) as u8).collect();
-        let entry = make_entry(&file, 0x1000, payload);
-        let mut write_buf = Vec::new();
-        append_entry(&store, &mut files, &entry, &mut write_buf).expect("seed");
-        let loc = store.index.read().unwrap()[&entry.key];
-        let wanted = Wanted { key: entry.key, file: &file };
-        let iters = 1000usize;
-
-        // Baseline read (old implementation: fresh `vec![0u8; need]` every hit).
-        let reader_file = OpenOptions::new()
-            .read(true)
-            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
-            .open(&store.data)
-            .expect("open data");
-        let start = RECORD_HEAD + loc.path_len as usize;
-        let need = loc.record_len() as usize;
-        let t0 = Instant::now();
-        let mut sink = 0u64;
-        for _ in 0..iters {
-            let mut record = vec![0u8; need];
-            read_all_at(&reader_file, &mut record, loc.offset).unwrap();
-            assert_eq!(zlib_rs::crc32::crc32(0, &record[start..]), loc.crc);
-            sink = sink.wrapping_add(u64::from(record[start]));
-        }
-        let old_read = t0.elapsed();
-
-        // Optimized read (reused thread-local scratch buffer).
-        let _ = wanted.get_from(&store).expect("warmup");
-        let t1 = Instant::now();
-        for _ in 0..iters {
-            let s = wanted.get_from(&store).expect("hit");
-            sink = sink.wrapping_add(u64::from(s.bytes()[0]));
-        }
-        let new_read = t1.elapsed();
-
-        // 1b. Concurrent read benchmark: 8 worker threads x 250 hits x 512 KiB (1000 MiB total).
-        let threads = 8usize;
-        let per_thread = 250usize;
-        let t_mt_old = Instant::now();
-        std::thread::scope(|s| {
-            for _ in 0..threads {
-                s.spawn(|| {
-                    let f = OpenOptions::new()
-                        .read(true)
-                        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
-                        .open(&store.data)
-                        .expect("open data");
-                    let mut local = 0u64;
-                    for _ in 0..per_thread {
-                        let mut record = vec![0u8; need];
-                        read_all_at(&f, &mut record, loc.offset).unwrap();
-                        assert_eq!(zlib_rs::crc32::crc32(0, &record[start..]), loc.crc);
-                        local = local.wrapping_add(u64::from(record[start]));
-                    }
-                    std::hint::black_box(local);
-                });
-            }
-        });
-        let old_mt_read = t_mt_old.elapsed();
-
-        let t_mt_new = Instant::now();
-        std::thread::scope(|s| {
-            for _ in 0..threads {
-                s.spawn(|| {
-                    let w = Wanted { key: entry.key, file: &file };
-                    let mut local = 0u64;
-                    for _ in 0..per_thread {
-                        let st = w.get_from(&store).expect("hit");
-                        local = local.wrapping_add(u64::from(st.bytes()[0]));
-                    }
-                    std::hint::black_box(local);
-                });
-            }
-        });
-        let new_mt_read = t_mt_new.elapsed();
-
-        // 2. Fair write benchmark (including index insert in both): 500 x 64 KiB + 1000 x 4 KiB.
-        let run_write_bench = |label: &str, count: usize, bytes_len: usize| {
-            let chunk = vec![0x42u8; bytes_len];
-            let dir_old = TempDir::new(&format!("bench-old-{label}"));
-            let store_old = Store::new(&dir_old.0, 256 << 20);
-            let mut files_old = load(&store_old, &dir_old.0).expect("load old");
-            let mut old_index: HashMap<u64, Loc> = HashMap::new();
-            let t2 = Instant::now();
-            for i in 0..count {
-                let key = fake_key(&file, (i as u64 + 1) * 0x10000, chunk.len() as u32);
-                let h = fnv(&key.0);
-                let loc = Loc {
-                    offset: files_old.data_end,
-                    path_len: file.path.len() as u32,
-                    len: chunk.len() as u32,
-                    crc: zlib_rs::crc32::crc32(0, &chunk),
-                };
-                let mut head = Vec::with_capacity(RECORD_HEAD + file.path.len());
-                head.extend_from_slice(&RECORD_MAGIC.to_le_bytes());
-                head.extend_from_slice(&loc.path_len.to_le_bytes());
-                head.extend_from_slice(&key.0);
-                head.extend_from_slice(file.path.as_bytes());
-                let mut rec = Vec::with_capacity(INDEX_RECORD);
-                rec.extend_from_slice(&key.0);
-                rec.extend_from_slice(&loc.offset.to_le_bytes());
-                for w in [loc.path_len, loc.len, loc.crc] {
-                    rec.extend_from_slice(&w.to_le_bytes());
-                }
-                rec.extend_from_slice(&zlib_rs::crc32::crc32(0, &rec).to_le_bytes());
-                write_all_at(&files_old.data, &head, loc.offset).unwrap();
-                write_all_at(&files_old.data, &chunk, loc.offset + head.len() as u64).unwrap();
-                write_all_at(&files_old.index, &rec, files_old.index_end).unwrap();
-                files_old.data_end += loc.record_len();
-                files_old.index_end += INDEX_RECORD as u64;
-                old_index.insert(h, loc);
-            }
-            let old_write = t2.elapsed();
-
-            let dir_new = TempDir::new(&format!("bench-new-{label}"));
-            let store_new = Store::new(&dir_new.0, 256 << 20);
-            let mut files_new = load(&store_new, &dir_new.0).expect("load new");
-            let entries_new: Vec<Entry> = (0..count)
-                .map(|i| make_entry(&file, (i as u64 + 1) * 0x10000, chunk.clone()))
-                .collect();
-            let mut wbuf = Vec::new();
-            let t3 = Instant::now();
-            for e in &entries_new {
-                append_entry(&store_new, &mut files_new, e, &mut wbuf).unwrap();
-            }
-            let new_write = t3.elapsed();
-            let mb = (count * bytes_len) as f64 / (1024.0 * 1024.0);
-            eprintln!(
-                "write {label} ({mb:.1} MiB): old={:.2} ms ({:.0} MiB/s) -> new={:.2} ms ({:.0} MiB/s), speedup={:.2}x",
-                old_write.as_secs_f64() * 1e3,
-                mb / old_write.as_secs_f64(),
-                new_write.as_secs_f64() * 1e3,
-                mb / new_write.as_secs_f64(),
-                old_write.as_secs_f64() / new_write.as_secs_f64(),
-            );
-        };
-
-        let read_mb = (iters * payload_len) as f64 / (1024.0 * 1024.0);
-        let mt_read_mb = (threads * per_thread * payload_len) as f64 / (1024.0 * 1024.0);
-        eprintln!(
-            "sink={sink}\n\
-             read 1T ({read_mb:.0} MiB): old={:.2} ms ({:.0} MiB/s) -> new={:.2} ms ({:.0} MiB/s), speedup={:.2}x\n\
-             read 8T ({mt_read_mb:.0} MiB): old={:.2} ms ({:.0} MiB/s) -> new={:.2} ms ({:.0} MiB/s), speedup={:.2}x",
-            old_read.as_secs_f64() * 1e3,
-            read_mb / old_read.as_secs_f64(),
-            new_read.as_secs_f64() * 1e3,
-            read_mb / new_read.as_secs_f64(),
-            old_read.as_secs_f64() / new_read.as_secs_f64(),
-            old_mt_read.as_secs_f64() * 1e3,
-            mt_read_mb / old_mt_read.as_secs_f64(),
-            new_mt_read.as_secs_f64() * 1e3,
-            mt_read_mb / new_mt_read.as_secs_f64(),
-            old_mt_read.as_secs_f64() / new_mt_read.as_secs_f64(),
-        );
-        run_write_bench("4K", 1000, 4 << 10);
-        run_write_bench("64K", 500, 64 << 10);
     }
 
     #[test]

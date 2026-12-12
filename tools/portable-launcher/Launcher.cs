@@ -41,7 +41,7 @@ internal sealed partial class Launcher : NavyWindow
         "选择游戏目录、着色器堆和主机模式。",
         "管理存档与配置所在的目录、开场动画和窗口行为。",
         "启动器各项设置及游戏内快捷键。",
-        "管理内置组件，以及通过 LARP 模组目录加载的扩展。",
+        "管理内置组件和其他扩展模组。",
         "选择本地曲库和游戏内显示的电台名称。",
         "查看此数据目录中的游戏存档，并导出或恢复完整备份。"
     };
@@ -224,7 +224,7 @@ internal sealed partial class Launcher : NavyWindow
             Name = "ShaderHeap", AccessibleName = "NVIDIA 着色器堆",
             Dock = DockStyle.Fill, DropDownStyle = ComboBoxStyle.DropDownList, Margin = Padding.Empty
         };
-        shaderHeapDropdown.Items.Add("沿用驱动设置");
+        shaderHeapDropdown.Items.Add("驱动当前设置");
         foreach (int size in ShaderHeapSizes)
             if (size != 0) shaderHeapDropdown.Items.Add(size + " MiB");
         shaderHeapDropdown.SelectedIndex = Math.Max(0, Array.IndexOf(ShaderHeapSizes, preferences.ShaderHeapMiB));
@@ -401,15 +401,15 @@ internal sealed partial class Launcher : NavyWindow
 
         if (StandaloneRuntime.HasBundledXeFG)
             AddHelpCard(content, "Intel XeFG（2×）", new[,] {
-                { "启动器", "在「设置 → 高级启动设置… → NVIDIA 兼容性」中，将「帧生成后端」选为「Intel XeFG（2×）」，点「保存」。下次启动游戏生效。" },
-                { "游戏内 F10", "将「超分辨率」选为 DLSS、FSR、DittoSR 或 XeSS-SR，再将「帧生成」设为 2×。" },
+                { "启动器", "在「设置 → 高级启动设置… → NVIDIA 兼容性」中，将「帧生成后端」选为「Intel XeFG（2×）」，点「保存」。下次启动游戏时生效。" },
+                { "启动时启用", "选择 Intel XeFG 后，下次启动游戏时启用固定 2×。更改后端或倍数需重启游戏；F10 可调整超分辨率。" },
                 { "游戏内 F9", "按 F9 切到迷你或详细性能面板，查看 XeFG 输出帧率和 Intel SDK 报告的最近一次呈现帧数。" },
                 { "读数", "2 帧表示含一帧插帧，1 帧表示只呈现基础帧。短横线（-）表示暂无 SDK 报告。" },
                 { "回退与画面", "缺少画面数据或后端不可用时继续呈现基础帧。XeFG 使用 XeLL 降低延迟，HUD 随整张画面插值。" }
             }, 66).Name = "XeFGGuide";
         if (StandaloneRuntime.HasBundledStreamline)
             AddHelpCard(content, "NVIDIA 帧生成后端", new[,] {
-                { "帧生成后端", "在「高级启动设置… → NVIDIA 兼容性」选择。「NGX（默认后端）」走原生呈现路径，「NVIDIA Streamline」使用 Streamline DLSS-G。" },
+                { "帧生成后端", "在「高级启动设置… → NVIDIA 兼容性」选择「NVIDIA Streamline」使用 DLSS-G。旧 NGX 选择会自动迁移为 Streamline；也可选择 AMD FSR。" },
                 { "切换后端", "保存后重新启动游戏，再用 F10 调整「超分辨率」和「帧生成」。" }
             }, 66).Name = "StreamlineGuide";
 
@@ -433,22 +433,22 @@ internal sealed partial class Launcher : NavyWindow
             { "恢复备份", "点「恢复备份…」，选择启动器导出的整个备份目录。启动器会校验备份，并把原有存档保留为副本。" }
         }, 66).Name = "SaveGuide";
         AddHelpCard(content, "模组管理", new[,] {
-            { "导入模组", "点「导入模组…」添加适用于 LARP 的 .asi 或 .dll。新导入的模组默认停用，选中后点「启用」，下次启动时加载。" },
+            { "导入模组", "点「导入模组…」添加兼容的 .asi 或 .dll 模组。新导入的模组默认停用，选中后点「启用」，下次启动游戏时加载。" },
             { "内置修改器", StandaloneRuntime.HasBundledTrainer
                 ? "勾选「启用内置修改器（F4）」，下次进游戏后按 F4。"
                 : "带有内置修改器的启动包会显示「启用内置修改器（F4）」。" },
             { "个人电台", StandaloneRuntime.HasBundledRadio
-                ? "勾选「启用个人电台」，在「电台设置」选择歌曲文件夹，填写名称后点「保存电台设置」。下次启动时生效。"
+                ? "勾选「启用个人电台」，在「电台设置」选择歌曲文件夹，填写名称后点「保存电台设置」。下次启动游戏时生效。"
                 : "个人电台设置随带有该组件的启动包提供。" }
         }, 66).Name = "ModsGuide";
         AddHelpCard(content, "高级启动 · 显示", LaunchOptionHelp.Rows(
-            "LARP_DISPLAY_MODE", "LARP_RESOLUTION", "LARP_HDR", "LARP_STRETCH", "LARP_DARK_TITLE"), 66, 150);
+            "LARP_DISPLAY_MODE", "LARP_RESOLUTION", "LARP_HDR"), 66, 150);
         AddHelpCard(content, "高级启动 · 输入", LaunchOptionHelp.Rows(
-            "LARP_CONTROLS", "LARP_PROMPTS", "LARP_DS_TRIGGERS", "LARP_KEYBOARD_DRIVING"), 66, 150);
+            "LARP_CONTROLS", "LARP_PROMPTS", "LARP_DS_TRIGGERS"), 66, 150);
         AddHelpCard(content, "高级启动 · 性能与加载", LaunchOptionHelp.Rows(
-            "LARP_PERF_OVERLAY", "LARP_NO_ADVISOR", "LARP_PRELOAD_THREADS", "LARP_DSTORAGE_WORKERS", "LARP_PIPELINE_WAIT_MS"), 66, 150);
+            "LARP_PERF_OVERLAY", "LARP_PRELOAD_THREADS", "LARP_DSTORAGE_WORKERS"), 66, 150);
         AddHelpCard(content, "高级启动 · NVIDIA 兼容性", LaunchOptionHelp.Rows(
-            "LARP_RESIDENCY_ALIAS_POOL", "LARP_ALIAS_SHARE", "LARP_MFG_UNLOCKER", "LARP_CVV"), 66, 150);
+            "LARP_RESIDENCY_ALIAS_POOL", "LARP_ALIAS_SHARE", "LARP_MFG_UNLOCKER"), 66, 150);
 
         AddHelpCard(content, "游戏内快捷键", new[,] {
             { "F4 / Alt + F4", StandaloneRuntime.HasBundledTrainer
@@ -754,6 +754,8 @@ internal sealed partial class Launcher : NavyWindow
                 Arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "
                     + LauncherFiles.QuoteArgument(Path.Combine(runtime, "bin", "launch.ps1"))
                     + " -StateDirectory " + LauncherFiles.QuoteArgument(state)
+                    + " -ModsDirectory " + LauncherFiles.QuoteArgument(modLibrary.DirectoryPath)
+                    + " -GameTitle " + LauncherFiles.QuoteArgument(LauncherBranding.Title)
                     + (useSeriesS ? " -SeriesS" : "") + (playIntro ? " -Intro" : ""),
                 WorkingDirectory = state,
                 UseShellExecute = false,

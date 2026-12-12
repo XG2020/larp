@@ -74,7 +74,7 @@ internal sealed partial class Launcher
 
         var help = Card(22, 22, 32);
         help.Controls.Add(LabelText("游戏内操作", 10, FontStyle.Bold), 0, 0);
-        help.Controls.Add(RadioNote("支持 MP3、FLAC、WAV、OGG、M4A，包含子文件夹。下次启动时扫描。"), 0, 1);
+        help.Controls.Add(RadioNote("支持 MP3、FLAC、WAV、OGG、M4A，包含子文件夹。下次启动游戏时扫描。"), 0, 1);
         help.Controls.Add(RadioNote("选中个人电台并打开电台轮盘后，Page Up 上一首，Page Down 下一首，− / + 调音量。"), 0, 2);
         content.Controls.Add(help, 0, 4);
         return content;
@@ -165,7 +165,7 @@ internal sealed partial class Launcher
             settings.Save();
             radioSavedEnabled = settings.Enabled;
             UpdateRadioActions();
-            SetStatus(enabled ? "下次启动将加载个人电台。" : "下次启动将停用个人电台。");
+            SetStatus(enabled ? "下次启动游戏将加载个人电台。" : "下次启动游戏将停用个人电台。");
         }
         catch (Exception error)
         {

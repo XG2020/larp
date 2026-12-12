@@ -12,7 +12,8 @@
 //! (`CopyTextureRegion`), on either path a picture reaches the swap chain
 //! by (`Host::present`, and frame generation's own presents). With none
 //! shown, the present reads one flag and nothing else is done; nothing runs
-//! on the recording threads.
+//! on the recording threads. The performance panel is rasterized and
+//! uploaded by its own worker, so a present only records the copy.
 
 mod font;
 pub mod perf;
@@ -159,18 +160,6 @@ struct Slot {
     panel: Mutex<Option<(u64, Content)>>,
 }
 
-/// Paints a picture for an output `width` x `height`: its size and its
-/// pixels (RGBA in display values, rows top to bottom; the alpha is how
-/// solid each pixel is over the frame), or none if it does not fit.
-pub type Painter = std::sync::Arc<dyn Fn(u32, u32) -> Option<(u32, u32, Vec<[u8; 4]>)> + Send + Sync>;
-
-/// What a place shows: a panel of text, or a picture painted by its owner.
-#[derive(Clone)]
-enum Content {
-    Panel(Panel),
-    Painted(Painter),
-}
-
 static SLOTS: [Slot; 3] = [const { Slot { shown: AtomicBool::new(false), panel: Mutex::new(None) } }; 3];
 /// Whether any panel shows: the one thing the present reads while none does.
 static SHOWN: AtomicBool = AtomicBool::new(false);
@@ -178,6 +167,15 @@ static SHOWN: AtomicBool = AtomicBool::new(false);
 /// place hiding does not clear [`SHOWN`] while the other is being shown.
 static CHANGING: Mutex<()> = Mutex::new(());
 static NUMBER: AtomicU64 = AtomicU64::new(0);
+
+/// An output-sized picture supplied by the menu, with straight RGBA alpha.
+pub type Painter = std::sync::Arc<dyn Fn(u32, u32) -> Option<(u32, u32, Vec<[u8; 4]>)> + Send + Sync>;
+
+#[derive(Clone)]
+enum Content {
+    Panel(Panel),
+    Painted(Painter),
+}
 
 fn put(place: Place, panel: Panel) {
     put_content(place, Content::Panel(panel));
@@ -187,6 +185,11 @@ fn put_content(place: Place, panel: Content) {
     let slot = &SLOTS[place as usize];
     let number = NUMBER.fetch_add(1, Ordering::Relaxed) + 1;
     *slot.panel.lock().unwrap_or_else(|e| e.into_inner()) = Some((number, panel));
+    mark_shown(place);
+}
+
+fn mark_shown(place: Place) {
+    let slot = &SLOTS[place as usize];
     let _changing = CHANGING.lock().unwrap_or_else(|e| e.into_inner());
     slot.shown.store(true, Ordering::Release);
     SHOWN.store(true, Ordering::Release);
@@ -204,8 +207,7 @@ pub fn show(panel: Panel) {
     put(Place::Middle, panel);
 }
 
-/// Shows in the middle, from the next present on, the picture `painter`
-/// paints for the output (called again on each show and output change).
+/// Shows the menu's output-sized RGBA picture over the game.
 pub fn show_painted(painter: Painter) {
     put_content(Place::Middle, Content::Painted(painter));
 }
@@ -213,6 +215,35 @@ pub fn show_painted(painter: Painter) {
 /// Shows no panel in the middle from the next present on.
 pub fn hide() {
     take_away(Place::Middle);
+}
+
+/// Rasterize the current middle panel for previews without creating a GPU.
+pub fn preview_middle(width: u32, height: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
+    let draw = |panel: &Panel| {
+        let scale = scale(panel, width, height);
+        (scale > 0).then(|| (raster(panel, Look::menu(scale)), 0))
+    };
+    let (_, picture, _) = picture(Place::Middle, 0, (width, height), draw)?;
+    let rgba = picture.rgba.unwrap_or_else(|| picture.pixels.into_iter()
+        .map(|[r, g, b]| [r, g, b, 255]).collect());
+    Some((picture.width, picture.height, rgba))
+}
+
+/// Center a classic menu on a transparent output-sized preview canvas.
+pub fn raster_menu_preview(panel: &Panel, width: u32, height: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
+    let scale = scale(panel, width, height);
+    if scale == 0 { return None; }
+    let picture = raster(panel, Look::menu(scale));
+    let count = width.checked_mul(height)? as usize;
+    let mut canvas = vec![[0; 4]; count];
+    let (left, top) = ((width - picture.width) / 2, (height - picture.height) / 2);
+    for y in 0..picture.height {
+        for x in 0..picture.width {
+            let [r, g, b] = picture.pixels[(y * picture.width + x) as usize];
+            canvas[((top + y) * width + left + x) as usize] = [r, g, b, 255];
+        }
+    }
+    Some((width, height, canvas))
 }
 
 /// Shows `panel` in the top left corner from the next present on, in place
@@ -272,7 +303,7 @@ impl Look {
         Look { scale: scale as f32, margin: MARGIN, row: ROW_H, border: true }
     }
 
-    /// The corner panel's: closer set, with no line around it.
+    /// The corner and top banner panels: closer set, with a crisp launcher card border.
     fn corner(scale: f32) -> Look {
         Look { scale, margin: 12, row: 22, border: false }
     }
@@ -303,6 +334,7 @@ fn tone(tone: Tone) -> [u8; 3] {
     }
 }
 
+pub(crate) fn accent_rgb() -> [u8; 3] { [146, 210, 255] }
 fn row_height(band: &Band, look: &Look) -> u32 {
     match band {
         Band::Title => TITLE_H,
@@ -342,9 +374,7 @@ pub(crate) struct Picture {
     pub(crate) width: u32,
     pub(crate) height: u32,
     pub(crate) pixels: Vec<[u8; 3]>,
-    /// A painted picture's own pixels with their alpha: blended over the
-    /// frame where the pass for it can be made (`blend`).
-    pub(crate) rgba: Option<Vec<[u8; 4]>>,
+    rgba: Option<Vec<[u8; 4]>>,
 }
 
 /// Draws `panel` as `look` has it. An edge is its place before scaling
@@ -353,17 +383,31 @@ pub(crate) struct Picture {
 /// text keeps its shape at a scale that is not whole; at a whole scale
 /// every pixel is covered wholly or not at all.
 fn raster(panel: &Panel, look: Look) -> Picture {
+    raster_alpha(panel, look, 255)
+}
+
+/// Only F9's single-line miniature has a see-through background.
+fn corner_raster(panel: &Panel, look: Look) -> Picture {
+    raster_alpha(panel, look, if panel.rows.len() == 1 { 128 } else { 255 })
+}
+
+fn raster_alpha(panel: &Panel, look: Look, background_alpha: u8) -> Picture {
     let (w, h) = size(panel, &look);
     let px = |v: u32| look.px(v);
     let (width, height) = (px(w).max(1), px(h).max(1));
     let one = px(1).max(1);
     let mut pixels = vec![BACKGROUND; (width * height) as usize];
+    let mut rgba = (background_alpha < 255)
+        .then(|| vec![[BACKGROUND[0], BACKGROUND[1], BACKGROUND[2], background_alpha]; pixels.len()]);
     let mut fill = |x0: u32, y0: u32, x1: u32, y1: u32, colour: [u8; 3]| {
         let (x0, x1) = (x0.min(width), x1.min(width));
         for y in y0..y1.min(height) {
             let row = (y * width) as usize;
             if x0 < x1 {
                 pixels[row + x0 as usize..row + x1 as usize].fill(colour);
+                if let Some(rgba) = &mut rgba {
+                    rgba[row + x0 as usize..row + x1 as usize].fill([colour[0], colour[1], colour[2], 255]);
+                }
             }
         }
     };
@@ -479,6 +523,10 @@ fn raster(panel: &Panel, look: Look) -> Picture {
                             pixels[at] = std::array::from_fn(|n| {
                                 (f32::from(under[n]) + (f32::from(colour[n]) - f32::from(under[n])) * cover).round() as u8
                             });
+                            if let Some(rgba) = &mut rgba {
+                                let [r, g, b] = pixels[at];
+                                rgba[at] = [r, g, b, 255];
+                            }
                         }
                     }
                 }
@@ -503,6 +551,10 @@ fn raster(panel: &Panel, look: Look) -> Picture {
                                     (f32::from(under[n]) + (f32::from(colour[n]) - f32::from(under[n])) * cover).round()
                                         as u8
                                 });
+                                if let Some(rgba) = &mut rgba {
+                                    let [r, g, b] = pixels[at];
+                                    rgba[at] = [r, g, b, 255];
+                                }
                             }
                         }
                     }
@@ -515,7 +567,7 @@ fn raster(panel: &Panel, look: Look) -> Picture {
         width,
         height,
         pixels,
-        rgba: None,
+        rgba,
     }
 }
 
@@ -557,6 +609,8 @@ fn half(v: f32) -> u16 {
 /// `to` must be writable for `pitch * picture.height` bytes, and `pitch`
 /// at least `picture.width * texel.bytes()`.
 pub(crate) unsafe fn encode(picture: &Picture, texel: Texel, to: *mut u8, pitch: usize) {
+    let pq = (texel == Texel::Rgb10a2 && crate::hdr::hdr_active()).then(crate::hdr::paper_white);
+    let mut pq_cache: std::collections::HashMap<[u8; 3], u32> = std::collections::HashMap::new();
     let linear = |v: u8| {
         let c = f32::from(v) / 255.0;
         if c <= 0.04045 {
@@ -583,7 +637,12 @@ pub(crate) unsafe fn encode(picture: &Picture, texel: Texel, to: *mut u8, pitch:
                         .write_unaligned([b, g, r, 255]),
                     Texel::Rgb10a2 => {
                         let ten = |v: u8| u32::from(v) * 1023 / 255;
-                        let v = ten(r) | ten(g) << 10 | ten(b) << 20 | 3 << 30;
+                        let v = match pq {
+                            Some(white) => *pq_cache
+                                .entry([r, g, b])
+                                .or_insert_with(|| crate::hdr::pq_word([r, g, b], white)),
+                            None => ten(r) | ten(g) << 10 | ten(b) << 20 | 3 << 30,
+                        };
                         out.add(4 * x).cast::<u32>().write_unaligned(v);
                     }
                     Texel::Rgba16f => {
@@ -604,7 +663,6 @@ fn picture(
     place: Place,
     drawn: u64,
     output: (u32, u32),
-    squeeze_by: (f32, f32),
     draw: impl FnOnce(&Panel) -> Option<(Picture, u32)>,
 ) -> Option<(u64, Picture, u32)> {
     let (number, panel) = {
@@ -622,94 +680,19 @@ fn picture(
         }
         Content::Painted(paint) => {
             let (width, height, pixels) = paint(output.0, output.1)?;
-            if width == 0 || height == 0 || pixels.len() != (width * height) as usize {
+            if width == 0 || height == 0 || width > output.0 || height > output.1
+                || width.checked_mul(height).map(|n| n as usize) != Some(pixels.len()) {
                 return None;
             }
             let rgb = pixels.iter().map(|&[r, g, b, _]| [r, g, b]).collect();
             let picture = Picture { width, height, pixels: rgb, rgba: Some(pixels) };
-            Some((number, squeeze(picture, squeeze_by.0, squeeze_by.1), 0))
+            Some((number, picture, 0))
         }
-    }
-}
-
-/// `picture` made `fx` as wide and `fy` as high, each pixel the mean of what it covers:
-/// the window stretches the swap chain's buffer to another shape (a monitor wider than
-/// 16:9), and the title's picture is drawn narrower to make up for it
-/// (`planes::aspect_viewport`); so is a panel, or the window would stretch it.
-fn squeeze(picture: Picture, fx: f32, fy: f32) -> Picture {
-    let (w, h) = (picture.width as usize, picture.height as usize);
-    let nw = ((w as f32 * fx).round() as usize).clamp(1, w.max(1));
-    let nh = ((h as f32 * fy).round() as usize).clamp(1, h.max(1));
-    if nw == w && nh == h {
-        return picture;
-    }
-    // Each of `to` taking the mean of the `from` it covers, along one axis.
-    fn weights(from: usize, to: usize) -> Vec<Vec<(usize, f32)>> {
-        let step = from as f32 / to as f32;
-        (0..to)
-            .map(|i| {
-                let (a, b) = (i as f32 * step, (i + 1) as f32 * step);
-                (a.floor() as usize..(b.ceil() as usize).min(from))
-                    .map(|j| (j, ((j + 1) as f32).min(b) - (j as f32).max(a)))
-                    .filter(|&(_, wt)| wt > 0.0)
-                    .map(|(j, wt)| (j, wt / step))
-                    .collect()
-            })
-            .collect()
-    }
-    // The pixels of `N` channels, `w` x `h`, made `nw` x `nh`.
-    fn resample<const N: usize>(from: &[[u8; N]], (w, h): (usize, usize), (nw, nh): (usize, usize)) -> Vec<[u8; N]> {
-        let (wx, wy) = (weights(w, nw), weights(h, nh));
-        let mut across = vec![[0f32; N]; nw * h];
-        for y in 0..h {
-            for (x, taps) in wx.iter().enumerate() {
-                let mut sum = [0f32; N];
-                for &(j, wt) in taps {
-                    let p = from[y * w + j];
-                    for n in 0..N {
-                        sum[n] += f32::from(p[n]) * wt;
-                    }
-                }
-                across[y * nw + x] = sum;
-            }
-        }
-        let mut pixels = vec![[0u8; N]; nw * nh];
-        for (y, taps) in wy.iter().enumerate() {
-            for x in 0..nw {
-                let mut sum = [0f32; N];
-                for &(j, wt) in taps {
-                    let p = across[j * nw + x];
-                    for n in 0..N {
-                        sum[n] += p[n] * wt;
-                    }
-                }
-                pixels[y * nw + x] = sum.map(|v| v.round().clamp(0.0, 255.0) as u8);
-            }
-        }
-        pixels
-    }
-    let rgba = picture.rgba.as_deref().map(|p| resample(p, (w, h), (nw, nh)));
-    let pixels = match &rgba {
-        Some(rgba) => rgba.iter().map(|&[r, g, b, _]| [r, g, b]).collect(),
-        None => resample(&picture.pixels, (w, h), (nw, nh)),
-    };
-    Picture { width: nw as u32, height: nh as u32, pixels, rgba }
-}
-
-/// How much narrower (or lower) a panel is drawn on an output `width` x `height`, so that
-/// the window's stretch gives it back its shape, in 4096ths: `(4096, 4096)` when the
-/// window has the buffer's shape.
-fn squeeze_of(width: u32, height: u32) -> (u32, u32) {
-    match crate::planes::aspect_viewport([width, height]) {
-        Some(vp) if width > 0 && height > 0 => (
-            ((vp.Width / width as f32) * 4096.0).round().clamp(256.0, 4096.0) as u32,
-            ((vp.Height / height as f32) * 4096.0).round().clamp(256.0, 4096.0) as u32,
-        ),
-        _ => (4096, 4096),
     }
 }
 
 pub(crate) use copy::record;
+use copy::{CornerOutput, Prepared, prepare_corner};
 
 /// A painted picture blended over the back buffer by each pixel's alpha:
 /// one triangle whose pixel shader reads the picture from an upload
@@ -896,6 +879,19 @@ float4 shade(float4 at : SV_Position) : SV_Target {
         }
         true
     }
+
+    #[cfg(test)]
+    mod tests {
+        #[test]
+        fn original_transparent_menu_shaders_compile_for_the_present_path() {
+            use windows::core::s;
+            let vertex = crate::host::compile(super::SOURCE, s!("corner"), s!("vs_5_1"))
+                .expect("transparent menu vertex shader");
+            let pixel = crate::host::compile(super::SOURCE, s!("shade"), s!("ps_5_1"))
+                .expect("transparent menu pixel shader");
+            assert!(!vertex.is_empty() && !pixel.is_empty());
+        }
+    }
 }
 
 /// The copy of the drawn panel into the back buffer (D3D12).
@@ -905,20 +901,25 @@ mod copy {
     use windows::Win32::Graphics::Direct3D12::*;
     use windows::Win32::Graphics::Dxgi::Common::*;
 
-    use super::{Look, PLACES, Panel, Place, SLOTS, Texel, encode, picture, raster, scale, size, squeeze, squeeze_of};
+    use super::{Look, PLACES, Panel, Picture, Place, SLOTS, Texel, encode, perf, picture, raster, scale, size};
 
     /// A place's drawn panel: an upload buffer laid out as a texture of the
     /// back buffer's format, for one output, and the number of the panel in
     /// it. A changed panel is drawn into a new buffer; the one before lives
     /// on with the lists that copy from it.
     struct Drawn {
-        output: (u32, u32, i32, (u32, u32)),
-        buffer: Option<(ID3D12Resource, D3D12_PLACED_SUBRESOURCE_FOOTPRINT)>,
+        output: (u32, u32, i32),
+        panel: Option<Prepared>,
         number: u64,
-        /// How far the picture stands in from the output's edges (the
-        /// corner's panel).
+    }
+
+    pub(super) type CornerOutput = (u32, u32, DXGI_FORMAT);
+
+    #[derive(Clone)]
+    pub(super) struct Prepared {
+        buffer: ID3D12Resource,
+        footprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
         inset: u32,
-        /// The buffer holds RGBA blended over the frame, not a texture copied.
         blend: bool,
     }
 
@@ -948,6 +949,58 @@ mod copy {
             DXGI_FORMAT_R16G16B16A16_FLOAT => Texel::Rgba16f,
             _ => return None,
         })
+    }
+
+    fn corner_look(panel: &Panel, width: u32, height: u32) -> Option<Look> {
+        let look = Look::corner(corner_scale(height));
+        let (w, h) = size(panel, &look);
+        (look.px(w + 2 * CORNER_INSET) <= width && look.px(h + 2 * CORNER_INSET) <= height).then_some(look)
+    }
+
+    fn prepare(
+        host: &crate::host::Host,
+        picture: &Picture,
+        format: DXGI_FORMAT,
+        texel: Texel,
+        inset: u32,
+    ) -> Option<Prepared> {
+        if let Some(rgba) = picture.rgba.as_ref().filter(|_| super::blend::ready(host, format)) {
+            let pitch = u64::from(picture.width) * 4;
+            let (buffer, data) = host.upload_buffer(crate::hostmem::Pool::Upload, pitch * u64::from(picture.height))?;
+            // SAFETY: the new upload allocation holds the whole RGBA image.
+            unsafe { std::ptr::copy_nonoverlapping(rgba.as_ptr().cast::<u8>(), data, rgba.len() * 4) };
+            let footprint = D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
+                Offset: 0,
+                Footprint: D3D12_SUBRESOURCE_FOOTPRINT {
+                    Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+                    Width: picture.width, Height: picture.height, Depth: 1, RowPitch: pitch as u32,
+                },
+            };
+            return Some(Prepared { buffer, footprint, inset, blend: true });
+        }
+        let pitch = (u64::from(picture.width) * texel.bytes() as u64)
+            .next_multiple_of(u64::from(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT));
+        let (buffer, data) = host.upload_buffer(crate::hostmem::Pool::Upload, pitch * u64::from(picture.height))?;
+        let footprint = D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
+            Offset: 0,
+            Footprint: D3D12_SUBRESOURCE_FOOTPRINT {
+                Format: format,
+                Width: picture.width,
+                Height: picture.height,
+                Depth: 1,
+                RowPitch: pitch as u32,
+            },
+        };
+        // SAFETY: the new mapped buffer holds pitch bytes for each row.
+        unsafe { encode(picture, texel, data, pitch as usize) };
+        Some(Prepared { buffer, footprint, inset, blend: false })
+    }
+
+    pub(super) fn prepare_corner(panel: &Panel, (width, height, format): CornerOutput) -> Option<Prepared> {
+        let host = crate::host::host()?;
+        let look = corner_look(panel, width, height)?;
+        let picture = super::corner_raster(panel, look);
+        prepare(host, &picture, format, texel(format)?, look.px(CORNER_INSET))
     }
 
     /// Records into `list` the copies of the panels shown into `back` (in
@@ -984,79 +1037,49 @@ mod copy {
         height: u32,
         place: Place,
     ) -> Option<ID3D12Resource> {
+        if place == Place::Corner && perf::off_present() {
+            let ready = perf::drawn((width, height, format))?;
+            return record_prepared(host, list, back, format, width, height, place, &ready);
+        }
         let mut drawn = DRAWN[place as usize].lock().unwrap_or_else(|e| e.into_inner());
-        let sq = squeeze_of(width, height);
-        let output = (width, height, format.0, sq);
+        let output = (width, height, format.0);
         if drawn.as_ref().is_some_and(|d| d.output != output) {
             *drawn = None;
         }
-        let d = drawn.get_or_insert_with(|| Drawn { output, buffer: None, number: 0, inset: 0, blend: false });
-        let (fx, fy) = (sq.0 as f32 / 4096.0, sq.1 as f32 / 4096.0);
-        let draw = |panel: &Panel| {
-            let (picture, inset) = match place {
-                Place::Middle => {
-                    let s = scale(panel, width, height);
-                    (s > 0).then_some(())?;
-                    (raster(panel, Look::menu(s)), 0)
-                }
-                Place::Corner | Place::Top => {
-                    let look = Look::corner(corner_scale(height));
-                    let (w, h) = size(panel, &look);
-                    (look.px(w + 2 * CORNER_INSET) <= width && look.px(h + 2 * CORNER_INSET) <= height).then_some(())?;
-                    (raster(panel, look), look.px(CORNER_INSET))
-                }
-            };
-            Some((squeeze(picture, fx, fy), inset))
-        };
-        if let Some((number, picture, inset)) = picture(place, d.number, (width, height), (fx, fy), draw) {
-            if let Some(rgba) = picture.rgba.as_ref().filter(|_| super::blend::ready(host, format)) {
-                let pitch = u64::from(picture.width) * 4;
-                let (resource, data) = host.upload_buffer(crate::hostmem::Pool::Upload, pitch * u64::from(picture.height))?;
-                // SAFETY: the new buffer, mapped, holds the picture's rows; nothing reads it yet.
-                unsafe { std::ptr::copy_nonoverlapping(rgba.as_ptr().cast::<u8>(), data, rgba.len() * 4) };
-                let footprint = D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
-                    Offset: 0,
-                    Footprint: D3D12_SUBRESOURCE_FOOTPRINT {
-                        Format: DXGI_FORMAT_R8G8B8A8_UNORM,
-                        Width: picture.width,
-                        Height: picture.height,
-                        Depth: 1,
-                        RowPitch: pitch as u32,
-                    },
-                };
-                d.buffer = Some((resource, footprint));
-                d.number = number;
-                d.inset = 0;
-                d.blend = true;
-                return blended(host, list, back, format, width, height, d);
+        let d = drawn.get_or_insert_with(|| Drawn { output, panel: None, number: 0 });
+        let look_of = |panel: &Panel| match place {
+            Place::Middle => {
+                let s = scale(panel, width, height);
+                (s > 0).then(|| Look::menu(s))
             }
-            d.blend = false;
-            let pitch = (picture.width as u64 * texel.bytes() as u64)
-                .next_multiple_of(u64::from(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT));
-            let (resource, data) = host.upload_buffer(crate::hostmem::Pool::Upload, pitch * u64::from(picture.height))?;
-            let footprint = D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
-                Offset: 0,
-                Footprint: D3D12_SUBRESOURCE_FOOTPRINT {
-                    Format: format,
-                    Width: picture.width,
-                    Height: picture.height,
-                    Depth: 1,
-                    RowPitch: pitch as u32,
-                },
-            };
-            // SAFETY: the new buffer, mapped, is `pitch` bytes a row for the
-            // picture's rows, and nothing reads it yet.
-            unsafe { encode(&picture, texel, data, pitch as usize) };
-            d.buffer = Some((resource, footprint));
+            Place::Corner | Place::Top => corner_look(panel, width, height),
+        };
+        let draw = |panel: &Panel| {
+            let look = look_of(panel)?;
+            let inset = if place == Place::Middle { 0 } else { look.px(CORNER_INSET) };
+            let picture = if place == Place::Corner { super::corner_raster(panel, look) } else { raster(panel, look) };
+            Some((picture, inset))
+        };
+        if let Some((number, picture, inset)) = picture(place, d.number, (width, height), draw) {
+            d.panel = Some(prepare(host, &picture, format, texel, inset)?);
             d.number = number;
-            d.inset = inset;
         }
-        if d.blend {
-            return blended(host, list, back, format, width, height, d);
-        }
-        let (buffer, footprint) = d.buffer.as_ref()?;
+        record_prepared(host, list, back, format, width, height, place, d.panel.as_ref()?)
+    }
+
+    fn record_prepared(
+        host: &crate::host::Host,
+        list: &ID3D12GraphicsCommandList,
+        back: &ID3D12Resource,
+        format: DXGI_FORMAT,
+        width: u32,
+        height: u32,
+        place: Place,
+        panel: &Prepared,
+    ) -> Option<ID3D12Resource> {
+        let Prepared { buffer, footprint, inset, blend } = panel;
+        let inset = *inset;
         let f = footprint.Footprint;
-        let inset = d.inset;
         if f.Width + inset > width || f.Height + inset > height {
             return None;
         }
@@ -1065,6 +1088,10 @@ mod copy {
             Place::Corner => (inset, inset),
             Place::Top => ((width - f.Width) / 2, inset),
         };
+        if *blend {
+            return super::blend::draw(host, list, back, format, (width, height), buffer,
+                f.RowPitch, (x, y), (f.Width, f.Height)).then(|| buffer.clone());
+        }
         let from = D3D12_TEXTURE_COPY_LOCATION {
             // SAFETY: a borrowed pointer the location never releases.
             pResource: unsafe { std::mem::transmute_copy(buffer) },
@@ -1082,26 +1109,6 @@ mod copy {
         // the list has run.
         unsafe { list.CopyTextureRegion(&to, x, y, 0, &from, None) };
         Some(buffer.clone())
-    }
-
-    /// The painted picture in `d`, blended over the middle of the output.
-    fn blended(
-        host: &crate::host::Host,
-        list: &ID3D12GraphicsCommandList,
-        back: &ID3D12Resource,
-        format: DXGI_FORMAT,
-        width: u32,
-        height: u32,
-        d: &Drawn,
-    ) -> Option<ID3D12Resource> {
-        let (buffer, footprint) = d.buffer.as_ref()?;
-        let f = footprint.Footprint;
-        if f.Width > width || f.Height > height {
-            return None;
-        }
-        let at = ((width - f.Width) / 2, (height - f.Height) / 2);
-        super::blend::draw(host, list, back, format, (width, height), buffer, f.RowPitch, at, (f.Width, f.Height))
-            .then(|| buffer.clone())
     }
 }
 
@@ -1168,5 +1175,55 @@ mod tests {
         };
         let panel = Panel { columns: 29, rows: vec![head] }.fit(0);
         assert_eq!(panel.columns, 29);
+    }
+}
+#[cfg(test)]
+mod text_tests {
+    use super::{Band, Look, Panel, Row, Span, Tone, raster};
+
+    fn picture(columns: u16, text: &str) -> Vec<[u8; 3]> {
+        raster(
+            &Panel {
+                columns,
+                rows: vec![Row {
+                    band: Band::Plain,
+                    spans: vec![Span {
+                        column: 0,
+                        text: text.to_owned(),
+                        tone: Tone::Text,
+                    }],
+                }],
+            },
+            Look::menu(1),
+        )
+        .pixels
+    }
+
+    #[test]
+    fn cjk_glyphs_take_two_columns_and_clip_at_whole_character_boundaries() {
+        assert_eq!(picture(1, "中A"), picture(1, ""));
+        assert_eq!(picture(2, "中A"), picture(2, "中"));
+        assert_ne!(picture(3, "中A"), picture(3, "中"));
+    }
+
+    #[test]
+    fn miniature_background_is_half_transparent_while_text_and_details_stay_solid() {
+        let row = Row { band: Band::Plain, spans: vec![Span { column: 0, text: "100 FPS".into(), tone: Tone::Heading }] };
+        let mut panel = Panel { columns: 10, rows: vec![row.clone()] };
+        let mini = super::corner_raster(&panel, Look::corner(1.0));
+        let rgba = mini.rgba.expect("miniature uses the alpha blend path");
+        assert_eq!(rgba[0], [16, 18, 24, 128]);
+        assert!(rgba.iter().any(|p| *p == [238, 241, 246, 255]), "full glyph pixels stay solid");
+        let fractional = super::corner_raster(&panel, Look::corner(0.8)).rgba.unwrap();
+        let original = super::raster(&panel, Look::corner(0.8));
+        for (pixel, rgb) in fractional.iter().zip(&original.pixels) {
+            assert_eq!(&pixel[..3], rgb, "text retains its original rasterized colors");
+            assert!(matches!(pixel[3], 128 | 255), "text edges are also fully opaque");
+            if *rgb != super::BACKGROUND {
+                assert_eq!(pixel[3], 255, "every visible text pixel stays solid");
+            }
+        }
+        panel.rows.push(row);
+        assert!(super::corner_raster(&panel, Look::corner(1.0)).rgba.is_none());
     }
 }

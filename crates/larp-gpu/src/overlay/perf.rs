@@ -11,71 +11,74 @@
 //! pools holds (`crate::hostmem`), and the host pipelines made and being
 //! made. F9 cycles hidden, a single-line miniature and the detailed panel.
 //! At startup `LARP_PERF_OVERLAY=1` shows the detailed panel and
-//! `LARP_PERF_OVERLAY=mini` shows the miniature. The settings menu, in the
-//! middle, shows beside it.
+//! `LARP_PERF_OVERLAY=mini` shows the miniature. The
+//! settings menu, in the middle, shows beside it.
 //!
 //! Hidden, a present reads one atomic here. Shown, each of the title's
 //! frames at the host's present notes its time ([`frame`]), and four times a
-//! second the panel is made anew from counts kept elsewhere: atomics, the
-//! frame line's per-second figures ([`second`]) and the system's memory
-//! queries; no lock of the submission path is taken.
+//! second a worker makes and draws the panel from the recorded times, the
+//! frame line's figures ([`second`]), and the system's memory queries.
 
-use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[repr(u8)]
-enum Mode {
+/// The panel's size: off, a single-line miniature, or the detailed panel.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Size {
     Off = 0,
-    Mini = 1,
-    Detailed = 2,
+    Simple = 1,
+    Full = 2,
 }
 
-impl Mode {
-    fn from_startup(value: &str) -> Self {
-        match value.trim().to_ascii_lowercase().as_str() {
-            "" | "0" | "off" => Self::Off,
-            "mini" | "small" => Self::Mini,
-            _ => Self::Detailed,
-        }
-    }
-
-    fn next(self) -> Self {
-        match self {
-            Self::Off => Self::Mini,
-            Self::Mini => Self::Detailed,
-            Self::Detailed => Self::Off,
+impl Size {
+    pub fn of(n: u32) -> Size {
+        match n % 3 {
+            1 => Size::Simple,
+            2 => Size::Full,
+            _ => Size::Off,
         }
     }
 }
 
-const UNREAD: u8 = u8::MAX;
-static MODE: AtomicU8 = AtomicU8::new(UNREAD);
+/// Presses of F9 so far (`Size::of(TOGGLES)` cycles Off -> Simple -> Full -> Off);
+/// [`UNREAD`] until the environment was read.
+static TOGGLES: AtomicU32 = AtomicU32::new(UNREAD);
+const UNREAD: u32 = u32::MAX;
 
-fn mode() -> Mode {
-    let mut current = MODE.load(Ordering::Acquire);
-    if current == UNREAD {
-        let start = Mode::from_startup(&std::env::var("LARP_PERF_OVERLAY").unwrap_or_default());
-        current = MODE
-            .compare_exchange(UNREAD, start as u8, Ordering::AcqRel, Ordering::Acquire)
-            .map_or_else(|current| current, |_| start as u8);
+/// [`TOGGLES`], read from the environment the first time.
+fn toggles() -> u32 {
+    let t = TOGGLES.load(Ordering::Acquire);
+    if t != UNREAD {
+        return t;
     }
-    match current {
-        1 => Mode::Mini,
-        2 => Mode::Detailed,
-        _ => Mode::Off,
-    }
+    let start = match std::env::var("LARP_PERF_OVERLAY").unwrap_or_default().trim().to_ascii_lowercase().as_str() {
+        "" | "0" | "off" => Size::Off,
+        "mini" | "small" | "simple" => Size::Simple,
+        _ => Size::Full,
+    };
+    let _ = TOGGLES.compare_exchange(UNREAD, start as u32, Ordering::AcqRel, Ordering::Acquire);
+    TOGGLES.load(Ordering::Acquire)
 }
 
-/// Cycles from hidden to miniature to detailed, then hides the panel.
+/// Cycles the performance overlay: Off -> Simple -> Full -> Off.
 pub fn toggle() {
+    toggles();
     // Under the sampler's lock, so that a panel being made as it is hidden
     // is not shown after.
-    let mut sampler = sampler::lock();
-    let next = mode().next();
-    MODE.store(next as u8, Ordering::Release);
-    if next == Mode::Off {
-        *sampler = None;
-        super::hide_corner();
+    let mut held = sampler::lock();
+    let next = TOGGLES.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
+    match Size::of(next) {
+        Size::Off => {
+            *held = None;
+            sampler::clear();
+            super::hide_corner();
+        }
+        Size::Simple | Size::Full => {
+            // Preserve collected frame history when switching Simple -> Full
+            // and force an immediate redraw on the next frame.
+            if let Some(s) = held.as_mut() {
+                s.switch_session(next);
+            }
+        }
     }
 }
 
@@ -88,11 +91,16 @@ pub(crate) fn presented() {
     PRESENTS.fetch_add(1, Ordering::Relaxed);
 }
 
-/// The source for a title frame's displayed frame count.
-#[derive(Clone, Copy)]
-pub(crate) enum Present {
-    Application,
-    XeFg(Option<u32>),
+/// Frames shown by a present beyond the one it was given: those Streamline's
+/// frame generation adds to it.
+pub(crate) fn presented_more(n: u64) {
+    PRESENTS.fetch_add(n, Ordering::Relaxed);
+}
+
+/// The count reported for one completed present through Intel's swap chain.
+/// An unavailable SDK count breaks the output-rate sample window.
+pub(crate) fn xefg_presented(shown: Option<u32>) {
+    sampler::record_xefg(shown);
 }
 
 /// The frame line's figures of its last second, as f32 bits (NaN before
@@ -108,9 +116,11 @@ pub(crate) fn second(busy_percent: f64, copied_mb: f64) {
 }
 
 pub(crate) use sampler::frame;
+pub(super) use sampler::{drawn, off_present};
 
-/// Mean duration of the slowest 1% and 0.1% of frames, then the longest frame.
-fn frame_lows(times: impl ExactSizeIterator<Item = f32>) -> Option<[f32; 3]> {
+/// Frame times (ms) for the 1% low, 0.1% low, and longest frame. Uses
+/// `select_nth_unstable_by` for the mean duration of the slowest fraction.
+pub(super) fn frame_lows(times: impl ExactSizeIterator<Item = f32>) -> Option<[f32; 3]> {
     let count = times.len();
     if count < 100 {
         return None;
@@ -129,31 +139,41 @@ fn frame_lows(times: impl ExactSizeIterator<Item = f32>) -> Option<[f32; 3]> {
     ])
 }
 
+#[cfg(test)]
+#[test]
+fn frame_lows_match_the_sorted_tail_across_cutoffs_and_ties() {
+    for n in [0usize, 99, 100, 101, 200, 999, 1000, 1001, 3600] {
+        let mut times: Vec<_> = (0..n).map(|i| (i * 37 % 53 + 5) as f32).collect();
+        let got = frame_lows(times.iter().copied());
+        if n < 100 {
+            assert_eq!(got, None);
+            continue;
+        }
+        times.sort_by(|a, b| b.total_cmp(a));
+        let mean = |k: usize| times[..k].iter().sum::<f32>() / k as f32;
+        assert_eq!(got, Some([mean(n.div_ceil(100)), mean(n.div_ceil(1000)), times[0]]));
+    }
+}
+
 mod sampler {
     use std::collections::VecDeque;
-    use std::sync::{Mutex, MutexGuard};
+    use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
     use std::time::{Duration, Instant};
 
-    use super::super::{Band, Panel, Row, Span, Tone};
+    use super::super::{Band, CornerOutput, Panel, Place as OverlayPlace, Prepared, Row, Span, Tone, mark_shown, prepare_corner};
     use crate::hostmem::{Place, Pool};
-    use super::{BUSY, COPIED, Mode, Ordering, PRESENTS, Present, frame_lows, mode};
+    use super::{BUSY, COPIED, Ordering, PRESENTS, Size, TOGGLES, frame_lows, toggles};
 
-    /// The panel's width in characters with English labels: its values are
-    /// laid against it, and [`Panel::fit`] widens the panel when a
-    /// translated label needs more. The graph has a bar for each three
-    /// pixels of the width before scaling ([`graph`] frames).
+    /// The panel's width in characters. The graph has a bar for each three
+    /// pixels of it before scaling ([`GRAPH`] frames).
     const COLUMNS: u16 = 30;
-    /// The frames the graph has bars for at a panel `columns` wide.
-    fn graph(columns: u16) -> usize {
-        usize::from(columns) * 4
-    }
+    const GRAPH: usize = COLUMNS as usize * 4;
     /// How often the panel is made anew.
     const REFRESH: Duration = Duration::from_millis(250);
     /// The frames the rate and the time are of: the last second's.
     const RATE_OVER_MS: f32 = 1000.0;
     /// The frames the lows and the longest frame are of: the last minute's.
     const LOWS_OVER_MS: f32 = 60_000.0;
-    /// Wait for enough frame time before first showing the miniature.
     const MINI_WARMUP_MS: f32 = 100.0;
     /// The samples of the presents' count the presented rate is over (the
     /// last second's, at [`REFRESH`]).
@@ -161,6 +181,8 @@ mod sampler {
 
     /// What the panel is made from, kept while it shows.
     pub(super) struct Sampler {
+        /// The [`TOGGLES`] it was started at: shown again, it starts anew.
+        toggles: u32,
         last: Instant,
         /// The last frames' times, milliseconds, oldest first.
         times: VecDeque<f32>,
@@ -170,10 +192,6 @@ mod sampler {
         minute_ms: f32,
         refreshed: Option<Instant>,
         presents: PresentCounts,
-        /// The widest the panel was made while it shows: it does not
-        /// narrow again as a row comes and goes or a figure loses a digit,
-        /// which would move every value at the refresh.
-        columns: u16,
     }
 
     struct Rates {
@@ -182,44 +200,36 @@ mod sampler {
         presented_fps: Option<f64>,
     }
 
-    #[derive(Default)]
+    #[derive(Clone, Default)]
     struct PresentCounts {
-        /// The selected source's count at the last refreshes, oldest first.
         samples: VecDeque<(Instant, u64)>,
         xefg: Option<XeFgCounts>,
     }
 
-    #[derive(Default)]
+    #[derive(Clone, Default)]
     struct XeFgCounts {
         last: Option<u32>,
         total: u64,
     }
 
     impl PresentCounts {
-        fn record(&mut self, present: Present) {
-            match present {
-                Present::Application => {
-                    if self.xefg.take().is_some() {
-                        self.samples.clear();
-                    }
-                }
-                Present::XeFg(last) => {
-                    if self.xefg.is_none() || last.is_none() {
-                        // Start a new sample window after changing sources or
-                        // a present for which the SDK count is unknown.
-                        self.samples.clear();
-                    }
-                    let sdk = self.xefg.get_or_insert_with(XeFgCounts::default);
-                    sdk.last = last;
-                    sdk.total += u64::from(last.unwrap_or(0));
-                }
+        fn record_xefg(&mut self, shown: Option<u32>) {
+            if self.xefg.is_none() || shown.is_none() {
+                self.samples.clear();
             }
+            let sdk = self.xefg.get_or_insert_with(XeFgCounts::default);
+            sdk.last = shown;
+            sdk.total += u64::from(shown.unwrap_or(0));
         }
 
-        fn sample(&mut self, now: Instant, application: u64) {
+        fn sample(&mut self, now: Instant, application: u64, intel: bool) {
+            if !intel && self.xefg.take().is_some() {
+                self.samples.clear();
+            }
             let count = match &self.xefg {
                 Some(sdk) if sdk.last.is_none() => return,
                 Some(sdk) => sdk.total,
+                None if intel => return,
                 None => application,
             };
             self.samples.push_back((now, count));
@@ -238,38 +248,197 @@ mod sampler {
         }
     }
 
+    impl Sampler {
+        fn new(toggles: u32, now: Instant) -> Self {
+            Self {
+                toggles,
+                last: now,
+                times: VecDeque::with_capacity(GRAPH + 1),
+                minute: VecDeque::new(),
+                minute_ms: 0.0,
+                refreshed: None,
+                presents: PresentCounts::default(),
+            }
+        }
+
+        pub(super) fn switch_session(&mut self, toggles: u32) {
+            self.toggles = toggles;
+            // Force refresh on the very next present without discarding samples.
+            self.refreshed = Some(self.last.checked_sub(REFRESH).unwrap_or(self.last));
+        }
+
+        /// Copies into previously used buffers when the worker has returned them.
+        fn copy_from(&mut self, from: &Self) {
+            self.toggles = from.toggles;
+            self.last = from.last;
+            self.minute_ms = from.minute_ms;
+            self.refreshed = from.refreshed;
+            self.times.clone_from(&from.times);
+            self.minute.clone_from(&from.minute);
+            self.presents.clone_from(&from.presents);
+        }
+    }
+
     static SAMPLER: Mutex<Option<Sampler>> = Mutex::new(None);
 
     pub(super) fn lock() -> MutexGuard<'static, Option<Sampler>> {
         SAMPLER.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    pub(super) fn record_xefg(shown: Option<u32>) {
+        if let Some(sampler) = lock().as_mut() {
+            sampler.presents.record_xefg(shown);
+        }
+    }
+
+    /// The latest work and last prepared upload for the current show of F9.
+    /// Rasterization, memory queries, and D3D12 allocation all run outside
+    /// this lock.
+    #[derive(Default)]
+    struct Work {
+        session: u32,
+        output: Option<CornerOutput>,
+        pending: Option<Sampler>,
+        spare: Option<Sampler>,
+        drawn: Option<Prepared>,
+        changed: bool,
+    }
+
+    static WORK: Mutex<Work> = Mutex::new(Work {
+        session: 0,
+        output: None,
+        pending: None,
+        spare: None,
+        drawn: None,
+        changed: false,
+    });
+    static WAKE: Condvar = Condvar::new();
+    static WORKER: OnceLock<bool> = OnceLock::new();
+
+    pub(in crate::overlay) fn off_present() -> bool {
+        WORKER.get().copied().unwrap_or(false)
+    }
+
+    fn start_worker() -> bool {
+        *WORKER.get_or_init(|| {
+            match std::thread::Builder::new().name("larp-perf-overlay".into()).spawn(draw_panels) {
+                Ok(_) => true,
+                Err(error) => {
+                    tracing::warn!(%error, "performance overlay: falling back to drawing on present");
+                    false
+                }
+            }
+        })
+    }
+
+    pub(in crate::overlay) fn drawn(output: CornerOutput) -> Option<Prepared> {
+        let mut work = WORK.lock().unwrap_or_else(|e| e.into_inner());
+        if Size::of(work.session) == Size::Off {
+            return None;
+        }
+        if work.output == Some(output) {
+            return work.drawn.clone();
+        }
+        work.output = Some(output);
+        let previous = work.drawn.take();
+        work.changed = true;
+        WAKE.notify_one();
+        drop(work);
+        drop(previous);
+        None
+    }
+
+    pub(super) fn clear() {
+        let previous = {
+            let mut work = WORK.lock().unwrap_or_else(|e| e.into_inner());
+            std::mem::take(&mut *work)
+        };
+        drop(previous);
+    }
+
+    fn stage(sampler: &Sampler) {
+        let mut work = WORK.lock().unwrap_or_else(|e| e.into_inner());
+        let new_session = work.session != sampler.toggles;
+        work.session = sampler.toggles;
+        let mut figures = work.pending.take().or_else(|| work.spare.take())
+            .unwrap_or_else(|| Sampler::new(sampler.toggles, sampler.last));
+        figures.copy_from(sampler);
+        work.pending = Some(figures);
+        work.changed = true;
+        WAKE.notify_one();
+        drop(work);
+        if new_session {
+            mark_shown(OverlayPlace::Corner);
+        }
+    }
+
+    fn draw_panels() {
+        let mut panel = None;
+        loop {
+            let (session, output, figures) = {
+                let work = WORK.lock().unwrap_or_else(|e| e.into_inner());
+                let mut work = WAKE.wait_while(work, |work| !work.changed).unwrap_or_else(|e| e.into_inner());
+                work.changed = false;
+                (work.session, work.output, work.pending.take())
+            };
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                if let Some(figures) = &figures {
+                    let made = figures.panel();
+                    let made = if Size::of(figures.toggles) == Size::Full {
+                        let minimum = panel.as_ref().filter(|(shown, _)| *shown == session)
+                            .map_or(COLUMNS, |(_, previous): &(u32, Panel)| previous.columns);
+                        made.fit(minimum)
+                    } else {
+                        made
+                    };
+                    panel = Some((session, made));
+                }
+                let (made_for, panel) = panel.as_ref()?;
+                if *made_for != session {
+                    return None;
+                }
+                prepare_corner(panel, output?)
+            }));
+            let ready = result.unwrap_or_else(|_| {
+                tracing::warn!("performance overlay: drawing panicked");
+                None
+            });
+            let previous = {
+                let mut work = WORK.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(figures) = figures
+                    && work.spare.is_none()
+                {
+                    work.spare = Some(figures);
+                }
+                match ready {
+                    Some(ready) if work.session == session && work.output == output => work.drawn.replace(ready),
+                    other => other,
+                }
+            };
+            drop(previous);
+        }
+    }
+
     /// One of the title's frames reached the host's present (on either
     /// path).
-    pub(crate) fn frame(present: Present) {
-        if mode() == Mode::Off {
+    pub(crate) fn frame() {
+        if Size::of(toggles()) == Size::Off {
             return;
         }
         let mut held = lock();
-        let mode = mode();
-        if mode == Mode::Off {
+        let t = TOGGLES.load(Ordering::Acquire);
+        if Size::of(t) == Size::Off {
             return;
         }
         let now = Instant::now();
-        let s = held.get_or_insert_with(|| Sampler {
-            last: now,
-            times: VecDeque::with_capacity(graph(COLUMNS) + 1),
-            minute: VecDeque::new(),
-            minute_ms: 0.0,
-            refreshed: None,
-            presents: PresentCounts::default(),
-            columns: COLUMNS,
-        });
-        s.presents.record(present);
+        if held.as_ref().is_none_or(|s| s.toggles != t) {
+            *held = Some(Sampler::new(t, now));
+        }
+        let s = held.as_mut().expect("made above");
         if now > s.last {
             let ms = now.duration_since(s.last).as_secs_f32() * 1000.0;
             s.times.push_back(ms);
-            while s.times.len() > graph(s.columns) {
+            if s.times.len() > GRAPH {
                 s.times.pop_front();
             }
             s.minute.push_back(ms);
@@ -279,23 +448,19 @@ mod sampler {
             }
         }
         s.last = now;
-        if mode == Mode::Mini && s.minute_ms < MINI_WARMUP_MS {
+        if Size::of(s.toggles) == Size::Simple && s.minute_ms < MINI_WARMUP_MS {
             return;
         }
         if s.refreshed.is_some_and(|at| now.duration_since(at) < REFRESH) {
             return;
         }
         s.refreshed = Some(now);
-        s.presents.sample(now, PRESENTS.load(Ordering::Relaxed));
-        let panel = if mode == Mode::Mini {
-            let Some(panel) = s.mini_panel() else { return };
-            panel
+        s.presents.sample(now, PRESENTS.load(Ordering::Relaxed), crate::xefg::presents());
+        if start_worker() {
+            stage(s);
         } else {
-            let panel = s.panel().fit(s.columns);
-            s.columns = panel.columns;
-            panel
-        };
-        super::super::show_in_corner(panel);
+            super::super::show_in_corner(s.panel());
+        }
     }
 
     fn span(column: u16, text: impl Into<String>, tone: Tone) -> Span {
@@ -355,11 +520,32 @@ mod sampler {
             Pool::Bind => [80, 214, 214],
             Pool::FrameGen => [244, 124, 206],
             Pool::Sharpen => [140, 232, 176],
+            Pool::RayReconstruction => [129, 140, 248],
             Pool::Upload => [168, 196, 92],
             Pool::ReadBack => [204, 164, 126],
             Pool::Diagnostics => [164, 164, 196],
             Pool::AliasPool => [226, 232, 120],
         }
+    }
+
+    fn pool_name(pool: Pool) -> &'static str {
+        let key = match pool {
+            Pool::Streamed => "pool.streamed",
+            Pool::Textures => "pool.textures",
+            Pool::Copies => "pool.copies",
+            Pool::FedHeap => "pool.fed_heap",
+            Pool::Geometry => "pool.geometry",
+            Pool::RayTracing => "pool.ray_tracing",
+            Pool::Bind => "pool.bind",
+            Pool::FrameGen => "pool.frame_gen",
+            Pool::Sharpen => "pool.sharpen",
+            Pool::RayReconstruction => return larp_core::i18n::translate("ray reconstruction").unwrap_or("ray reconstruction"),
+            Pool::Upload => "pool.upload",
+            Pool::ReadBack => "pool.read_back",
+            Pool::Diagnostics => "pool.diagnostics",
+            Pool::AliasPool => "pool.alias_pool",
+        };
+        larp_core::i18n::text(key)
     }
 
     /// The rate frame generation presents at, in the head.
@@ -385,7 +571,7 @@ mod sampler {
     fn memory(rows: &mut Vec<Row>, budget: u64, used: u64) {
         let a = crate::hostmem::now();
         let mut parts: Vec<(&str, u64, [u8; 3])> =
-            a.largest(Place::Card).into_iter().map(|(p, bytes)| (p.name(), bytes, colour(p))).collect();
+            a.largest(Place::Card).into_iter().map(|(p, bytes)| (pool_name(p), bytes, colour(p))).collect();
         if a.free[Place::Card as usize] > 0 {
             parts.push((larp_core::i18n::text("perf.heaps_free"), a.free[Place::Card as usize], FREE));
         }
@@ -456,6 +642,9 @@ mod sampler {
         }
 
         fn panel(&self) -> Panel {
+            if Size::of(self.toggles) == Size::Simple {
+                return self.mini_panel().unwrap_or_else(|| Panel { columns: COLUMNS, rows: Vec::new() });
+            }
             // The title's rate and frame time, with the measured present rate
             // in brackets while frame generation runs.
             let longest = self.times.iter().copied().fold(0.0f32, f32::max);
@@ -558,76 +747,260 @@ mod sampler {
     }
 
     #[cfg(test)]
+    /// Formats compact Reflex 2 Frame Warp rows using the panel's palette.
+    fn framewarp_rows(fw: crate::framewarp::OverlayStats) -> Vec<(&'static str, String, Tone)> {
+        let mut out = Vec::with_capacity(2);
+        if fw.missing_dll {
+            out.push(("frame warp", "no latewarp DLL".into(), Tone::Fixed));
+            return out;
+        }
+        if !fw.trusted {
+            out.push(("frame warp", "calibrating".into(), Tone::Dim));
+            return out;
+        }
+        if fw.backend == 0 && fw.warped_frames == 0 {
+            out.push(("frame warp", "Reflex 2 ready".into(), Tone::Dim));
+            return out;
+        }
+        out.push(("frame warp", "Reflex 2".into(), Tone::Rgb(GENERATED)));
+        out.push(("input age", format!("{:.1} ms", fw.age_ms), Tone::Value));
+        let gpu_ms = fw.gpu_us as f64 / 1000.0;
+        out.push(("warp gpu", format!("{gpu_ms:.2} ms  {:.1} deg", fw.warp_deg), Tone::Value));
+        out
+    }
+
+    #[cfg(test)]
     mod tests {
         use super::*;
+        use crate::framewarp::OverlayStats;
+
+        fn sampled(size: Size) -> Sampler {
+            let mut sampler = Sampler::new(size as u32, Instant::now());
+            sampler.times.extend([10.0; 100]);
+            sampler.minute.extend([10.0; 100]);
+            sampler.minute_ms = 1000.0;
+            sampler
+        }
+
+        fn write_bitmap(path: &std::path::Path, picture: &crate::overlay::Picture) {
+            use std::io::Write;
+            let pitch = (picture.width * 3 + 3) & !3;
+            let bytes = pitch * picture.height;
+            let mut header = [0u8; 54];
+            header[..2].copy_from_slice(b"BM");
+            header[2..6].copy_from_slice(&(54 + bytes).to_le_bytes());
+            header[10..14].copy_from_slice(&54u32.to_le_bytes());
+            header[14..18].copy_from_slice(&40u32.to_le_bytes());
+            header[18..22].copy_from_slice(&picture.width.to_le_bytes());
+            header[22..26].copy_from_slice(&picture.height.to_le_bytes());
+            header[26..28].copy_from_slice(&1u16.to_le_bytes());
+            header[28..30].copy_from_slice(&24u16.to_le_bytes());
+            header[34..38].copy_from_slice(&bytes.to_le_bytes());
+            let mut file = std::io::BufWriter::new(std::fs::File::create(path).unwrap());
+            file.write_all(&header).unwrap();
+            let mut row = vec![0u8; pitch as usize];
+            for y in (0..picture.height).rev() {
+                for x in 0..picture.width {
+                    let [red, green, blue] = picture.pixels[(y * picture.width + x) as usize];
+                    let offset = (x * 3) as usize;
+                    row[offset..offset + 3].copy_from_slice(&[blue, green, red]);
+                }
+                file.write_all(&row).unwrap();
+            }
+            file.flush().unwrap();
+        }
+
+        fn write_png(path: &std::path::Path, picture: &crate::overlay::Picture) {
+            fn chunk(png: &mut Vec<u8>, kind: &[u8; 4], contents: &[u8]) {
+                png.extend_from_slice(&(contents.len() as u32).to_be_bytes());
+                png.extend_from_slice(kind);
+                png.extend_from_slice(contents);
+                let mut crc = u32::MAX;
+                for byte in kind.iter().chain(contents) {
+                    crc ^= u32::from(*byte);
+                    for _ in 0..8 { crc = (crc >> 1) ^ (0xEDB8_8320 & 0u32.wrapping_sub(crc & 1)); }
+                }
+                png.extend_from_slice(&(!crc).to_be_bytes());
+            }
+            let mut raw = Vec::new();
+            for y in 0..picture.height {
+                raw.push(0); // PNG's unfiltered RGBA row.
+                for x in 0..picture.width {
+                    let index = (y * picture.width + x) as usize;
+                    let rgba = picture.rgba.as_ref().map_or_else(|| {
+                        let [r, g, b] = picture.pixels[index];
+                        [r, g, b, 255]
+                    }, |pixels| pixels[index]);
+                    raw.extend_from_slice(&rgba);
+                }
+            }
+            // A zlib stream of stored DEFLATE blocks needs no extra dependency.
+            let mut compressed = vec![0x78, 0x01];
+            let chunks = raw.chunks(u16::MAX as usize);
+            let count = chunks.len();
+            for (index, bytes) in chunks.enumerate() {
+                compressed.push(u8::from(index + 1 == count));
+                let length = bytes.len() as u16;
+                compressed.extend_from_slice(&length.to_le_bytes());
+                compressed.extend_from_slice(&(!length).to_le_bytes());
+                compressed.extend_from_slice(bytes);
+            }
+            let (mut a, mut b) = (1u32, 0u32);
+            for byte in &raw { a = (a + u32::from(*byte)) % 65_521; b = (b + a) % 65_521; }
+            compressed.extend_from_slice(&((b << 16) | a).to_be_bytes());
+            let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+            let mut header = Vec::new();
+            header.extend_from_slice(&picture.width.to_be_bytes());
+            header.extend_from_slice(&picture.height.to_be_bytes());
+            header.extend_from_slice(&[8, 6, 0, 0, 0]);
+            chunk(&mut png, b"IHDR", &header);
+            chunk(&mut png, b"IDAT", &compressed);
+            chunk(&mut png, b"IEND", &[]);
+            std::fs::write(path, png).unwrap();
+        }
 
         #[test]
-        fn sdk_fps_uses_each_reported_frame_instead_of_the_application_count() {
+        #[ignore = "exports the original F9 miniature and detailed panel for visual inspection"]
+        fn export_original_f9_previews() {
+            larp_core::i18n::initialize(None);
+            let output = std::env::var_os("LARP_F9_PREVIEW_DIR").map(std::path::PathBuf::from)
+                .unwrap_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/codex-verification"));
+            std::fs::create_dir_all(&output).unwrap();
+            let start = Instant::now();
+            for (size, name) in [(Size::Simple, "mini"), (Size::Full, "detailed")] {
+                let mut sampler = sampled(size);
+                sampler.presents.record_xefg(Some(2));
+                sampler.presents.sample(start, 1, true);
+                for _ in 0..100 { sampler.presents.record_xefg(Some(2)); }
+                sampler.presents.sample(start + Duration::from_secs(1), 101, true);
+                let panel = sampler.panel();
+                let panel = if size == Size::Full { panel.fit(COLUMNS) } else { panel };
+                let picture = crate::overlay::corner_raster(&panel, crate::overlay::Look::corner(1.0));
+                if size == Size::Simple {
+                    let rgba = picture.rgba.as_ref().expect("miniature uses alpha blending");
+                    assert_eq!(rgba[0][3], 128);
+                    assert!(rgba.iter().any(|pixel| pixel[3] == 255));
+                } else {
+                    assert!(picture.rgba.is_none(), "detailed panel stays opaque");
+                }
+                let path = output.join(format!("f9-preview-{name}.bmp"));
+                write_bitmap(&path, &picture);
+                write_png(&output.join(format!("f9-preview-{name}.png")), &picture);
+                println!("{}: {}x{}", path.display(), picture.width, picture.height);
+                std::fs::write(output.join(format!("f9-preview-{name}.txt")), format!("{panel:#?}\n")).unwrap();
+            }
+        }
+
+        #[test]
+        fn miniature_matches_the_original_single_line_and_real_sdk_count() {
+            let mut sampler = sampled(Size::Simple);
+            sampler.presents.record_xefg(Some(0));
+            let panel = sampler.panel();
+            assert_eq!(panel.rows.len(), 1);
+            assert_eq!(panel.rows[0].band, Band::Plain);
+            let text = &panel.rows[0].spans[0].text;
+            assert!(text.starts_with("100 FPS  SDK 0  10.0 ms"), "{text}");
+            assert!(text.contains(larp_core::i18n::text("perf.1pct_low")), "{text}");
+            assert_eq!(panel.columns, larp_core::i18n::display_width(text) as u16);
+            sampler.presents.record_xefg(None);
+            assert!(sampler.panel().rows[0].spans[0].text.contains("SDK -"));
+        }
+
+        #[test]
+        fn detailed_panel_restores_original_graph_rows_and_pool_palette() {
+            let mut sampler = sampled(Size::Full);
+            sampler.presents.record_xefg(Some(2));
+            let panel = sampler.panel();
+            assert_eq!(panel.columns, COLUMNS);
+            assert_eq!(panel.rows[0].band, Band::Head);
+            assert_eq!(panel.rows[1].spans[0].text, larp_core::i18n::text("perf.xefg_frames"));
+            assert_eq!(panel.rows[1].spans[1].text, "2");
+            assert!(matches!(&panel.rows[2].band, Band::Bars(bars) if bars.len() == 100));
+            for key in ["perf.1pct_low", "perf.01pct_low", "perf.longest", "perf.pipelines"] {
+                assert!(panel.rows.iter().any(|row| row.spans.first().is_some_and(|span| span.text == larp_core::i18n::text(key))));
+            }
+            assert_eq!(colour(Pool::Streamed), [86, 156, 255]);
+            assert_eq!(colour(Pool::Textures), [255, 146, 72]);
+            assert_eq!(pool_name(Pool::Streamed), larp_core::i18n::text("pool.streamed"));
+            assert_eq!(GENERATED, [132, 204, 148]);
+            assert_eq!((FREE, OTHER, UNNAMED), ([112, 132, 162], [136, 140, 150], [84, 92, 110]));
+        }
+
+        #[test]
+        fn xefg_output_rate_counts_each_sdk_present_including_pauses() {
             let start = Instant::now();
             let mut counts = PresentCounts::default();
-            counts.record(Present::XeFg(Some(1)));
-            counts.sample(start, 100);
-            counts.record(Present::XeFg(Some(2)));
-            counts.record(Present::XeFg(Some(1)));
-            counts.record(Present::XeFg(Some(2)));
-            counts.sample(start + Duration::from_secs(1), 103);
+            counts.record_xefg(Some(2));
+            counts.sample(start, 1, true);
+            for shown in [2, 1, 0, 2] {
+                counts.record_xefg(Some(shown));
+            }
+            counts.sample(start + Duration::from_secs(1), 5, true);
             assert_eq!(counts.fps(false), Some(5.0));
-            assert_eq!(counts.xefg.as_ref().unwrap().last, Some(2));
-            counts.record(Present::XeFg(Some(1)));
-            assert_eq!(sdk_frames(counts.xefg.as_ref().unwrap().last), "1");
+            assert_eq!(counts.xefg.as_ref().unwrap().total, 7);
         }
 
         #[test]
-        fn missing_sdk_counts_and_backend_changes_start_new_rate_samples() {
+        fn unknown_xefg_counts_and_source_changes_restart_the_rate_window() {
             let start = Instant::now();
             let mut counts = PresentCounts::default();
-            counts.record(Present::XeFg(Some(2)));
-            counts.sample(start, 100);
-            counts.record(Present::XeFg(None));
-            counts.sample(start + Duration::from_secs(1), 101);
-            assert_eq!(sdk_frames(counts.xefg.as_ref().unwrap().last), "-");
+            counts.record_xefg(Some(2));
+            counts.sample(start, 1, true);
+            counts.record_xefg(None);
+            counts.sample(start + Duration::from_secs(1), 2, true);
             assert_eq!(counts.fps(false), None);
-            counts.record(Present::XeFg(Some(0)));
-            counts.sample(start + Duration::from_secs(2), 102);
-            assert_eq!(sdk_frames(counts.xefg.as_ref().unwrap().last), "0");
+            counts.record_xefg(Some(1));
+            counts.sample(start + Duration::from_secs(2), 3, true);
             assert_eq!(counts.fps(false), None);
-            counts.record(Present::XeFg(Some(1)));
-            counts.sample(start + Duration::from_secs(3), 103);
-            assert_eq!(counts.fps(false), Some(1.0));
-            counts.record(Present::Application);
-            assert!(counts.xefg.is_none());
-            counts.sample(start + Duration::from_secs(4), 104);
+            counts.record_xefg(Some(2));
+            counts.sample(start + Duration::from_secs(3), 4, true);
+            assert_eq!(counts.fps(false), Some(2.0));
+            counts.sample(start + Duration::from_secs(4), 5, false);
             assert_eq!(counts.fps(true), None);
-            counts.sample(start + Duration::from_secs(5), 106);
-            assert_eq!(counts.fps(true), Some(2.0));
+            counts.sample(start + Duration::from_secs(5), 6, false);
+            assert_eq!(counts.fps(true), Some(1.0));
             assert_eq!(counts.fps(false), None);
         }
-    }
-}
 
-#[cfg(test)]
-mod tests {
-    use super::{Mode, frame_lows};
-
-    #[test]
-    fn startup_switch_keeps_its_meaning_and_f9_cycles_three_modes() {
-        assert_eq!(Mode::from_startup("0"), Mode::Off);
-        assert_eq!(Mode::from_startup(" off "), Mode::Off);
-        assert_eq!(Mode::from_startup("1"), Mode::Detailed);
-        assert_eq!(Mode::from_startup("medium"), Mode::Detailed);
-        assert_eq!(Mode::from_startup(" Mini "), Mode::Mini);
-        assert_eq!(Mode::from_startup("small"), Mode::Mini);
-        assert_eq!(Mode::Off.next(), Mode::Mini);
-        assert_eq!(Mode::Mini.next(), Mode::Detailed);
-        assert_eq!(Mode::Detailed.next(), Mode::Off);
-    }
-
-    #[test]
-    fn low_rates_wait_for_100_frames_and_average_the_slow_tail() {
-        assert_eq!(frame_lows([10.0; 99].into_iter()), None);
-        assert_eq!(frame_lows([10.0; 100].into_iter()), Some([10.0; 3]));
-        let mut times = [10.0; 200];
-        times[199] = 90.0;
-        assert_eq!(frame_lows(times.into_iter()), Some([50.0, 90.0, 90.0]));
+        #[test]
+        fn framewarp_overlay_rows_fit_columns() {
+            let cases = [
+                OverlayStats {
+                    backend: 0,
+                    missing_dll: true,
+                    trusted: false,
+                    gpu_us: 0,
+                    age_ms: 0.0,
+                    warp_deg: 0.0,
+                    warped_frames: 0,
+                },
+                OverlayStats {
+                    backend: 0,
+                    missing_dll: false,
+                    trusted: false,
+                    gpu_us: 0,
+                    age_ms: 0.0,
+                    warp_deg: 0.0,
+                    warped_frames: 0,
+                },
+                OverlayStats {
+                    backend: 1,
+                    missing_dll: false,
+                    trusted: true,
+                    gpu_us: 120,
+                    age_ms: 21.6,
+                    warp_deg: 1.4,
+                    warped_frames: 100,
+                },
+            ];
+            for stats in cases {
+                for (label, value, _) in framewarp_rows(stats) {
+                    assert!(
+                        label.len() + 1 + value.len() <= COLUMNS as usize,
+                        "row too wide: '{label}' + '{value}' > {COLUMNS}"
+                    );
+                }
+            }
+        }
     }
 }

@@ -1,7 +1,13 @@
 [CmdletBinding()]
-param([string]$LauncherExe, [string]$RadioComponentFixture)
+param([string]$LauncherExe, [string]$RadioComponentFixture, [string]$RadioPlugin, [string]$RadioBuildManifest)
 
 $ErrorActionPreference = 'Stop'
+$expectedRadioHash = 'AEE32DE6D9623A5D93B7508A1EEF138C4CAEF1E3273005374A17F9173CC356E7'
+if ($RadioBuildManifest) {
+    if (!$RadioPlugin) { throw '-RadioBuildManifest requires -RadioPlugin.' }
+    . (Join-Path (Split-Path -Parent $PSScriptRoot) 'OurRadioBuild.ps1')
+    $expectedRadioHash = (Assert-OurRadioBuild $RadioBuildManifest $RadioPlugin).PluginSha256
+}
 $root = (Resolve-Path -LiteralPath ([IO.Path]::GetTempPath())).ProviderPath
 $work = [IO.Directory]::CreateDirectory((Join-Path $root ('LarpModsTest-' + [Guid]::NewGuid().ToString('N')))).FullName
 try {
@@ -159,7 +165,7 @@ internal static class Fixture
                     (Test-Path -LiteralPath $bridge) -ne ($on -or $trainer)) {
                     throw 'Enabled modules or their shared bridge do not match the selection.'
                 }
-                if ($on -and (Get-FileHash -LiteralPath $plugin).Hash -cne 'AEE32DE6D9623A5D93B7508A1EEF138C4CAEF1E3273005374A17F9173CC356E7') { throw 'Wrong radio release.' }
+                if ($on -and (Get-FileHash -LiteralPath $plugin).Hash -cne $expectedRadioHash) { throw 'Wrong verified radio build.' }
                 foreach ($component in $bridge, $menu, $binder) {
                     if (![IO.File]::Exists($component)) { continue }
                     $key = [IO.Path]::GetFileName($component)
@@ -177,7 +183,7 @@ internal static class Fixture
                         throw 'Missing Chinese F4 trainer settings, locale or theme.'
                     }
                     $build = [IO.File]::ReadAllText((Join-Path $folder 'BUILD.txt'))
-                    if ($build -notmatch ('(?m)^Custom Kerosene\.asi SHA-256 ' + $componentHashes['Kerosene.asi'] + ' ')) {
+                    if ($build -notmatch ('(?m)^Custom Kerosene\.asi SHA-256 ' + $componentHashes['Kerosene.asi'] + '\r?$')) {
                         throw 'Trainer digest is missing or disagrees with BUILD.txt.'
                     }
                 }

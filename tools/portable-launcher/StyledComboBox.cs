@@ -1,6 +1,7 @@
 using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 internal sealed class StyledComboBox : ComboBox
@@ -17,6 +18,77 @@ internal sealed class StyledComboBox : ComboBox
 
     private readonly int logicalItemHeight;
     private bool hovered;
+    private DropDownWindow dropDownWindow;
+    private const int MouseWheelMessage = 0x020A;
+    private const int MouseHorizontalWheelMessage = 0x020E;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativeRect { internal int Left, Top, Right, Bottom; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ComboBoxInfo {
+        internal int Size;
+        internal NativeRect Item, Button;
+        internal int ButtonState;
+        internal IntPtr Combo, Edit, List;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern bool GetComboBoxInfo(IntPtr combo, ref ComboBoxInfo info);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr SendMessage(IntPtr window, int message, IntPtr wParam, IntPtr lParam);
+
+    private sealed class DropDownWindow : NativeWindow {
+        protected override void WndProc(ref Message message) {
+            // The popup is a separate native list window. Swallow its wheel
+            // messages too, while leaving explicit clicks and keys unchanged.
+            if (message.Msg == MouseWheelMessage || message.Msg == MouseHorizontalWheelMessage) {
+                message.Result = IntPtr.Zero;
+                return;
+            }
+            base.WndProc(ref message);
+        }
+    }
+
+    private void AttachDropDownWindow() {
+        var info = new ComboBoxInfo { Size = Marshal.SizeOf(typeof(ComboBoxInfo)) };
+        if (!IsHandleCreated || !GetComboBoxInfo(Handle, ref info) || info.List == IntPtr.Zero) return;
+        if (dropDownWindow == null) dropDownWindow = new DropDownWindow();
+        if (dropDownWindow.Handle == info.List) return;
+        if (dropDownWindow.Handle != IntPtr.Zero) dropDownWindow.ReleaseHandle();
+        dropDownWindow.AssignHandle(info.List);
+    }
+
+    private void ScrollParent(int message, IntPtr wParam, IntPtr lParam) {
+        for (Control parent = Parent; parent != null; parent = parent.Parent) {
+            var scroll = parent as ScrollableControl;
+            if (scroll != null && scroll.AutoScroll && scroll.IsHandleCreated &&
+                (scroll.DisplayRectangle.Height > scroll.ClientSize.Height || scroll.DisplayRectangle.Width > scroll.ClientSize.Width)) {
+                SendMessage(scroll.Handle, message, wParam, lParam);
+                return;
+            }
+        }
+    }
+
+    protected override void WndProc(ref Message message) {
+        if (message.Msg == MouseWheelMessage || message.Msg == MouseHorizontalWheelMessage) {
+            if (!DroppedDown) ScrollParent(message.Msg, message.WParam, message.LParam);
+            message.Result = IntPtr.Zero;
+            return;
+        }
+        base.WndProc(ref message);
+    }
+
+    protected override void OnMouseWheel(MouseEventArgs args) {
+        var handled = args as HandledMouseEventArgs;
+        if (handled != null) handled.Handled = true;
+        if (!DroppedDown && IsHandleCreated) {
+            Point point = PointToScreen(new Point(args.X, args.Y));
+            int position = (point.Y << 16) | (point.X & 0xffff);
+            ScrollParent(MouseWheelMessage, new IntPtr(args.Delta << 16), new IntPtr(position));
+        }
+    }
 
     internal StyledComboBox(int itemHeight = 26)
     {
@@ -42,6 +114,12 @@ internal sealed class StyledComboBox : ComboBox
     {
         base.OnHandleCreated(args);
         UpdateItemHeight();
+        AttachDropDownWindow();
+    }
+
+    protected override void OnHandleDestroyed(EventArgs args) {
+        if (dropDownWindow != null && dropDownWindow.Handle != IntPtr.Zero) dropDownWindow.ReleaseHandle();
+        base.OnHandleDestroyed(args);
     }
 
     protected override void OnFontChanged(EventArgs args)
@@ -73,6 +151,7 @@ internal sealed class StyledComboBox : ComboBox
             DropDownWidth = Math.Max(Width, Math.Min(maximum, textWidth + Scale(24, graphics) + scrollbar));
         }
         Invalidate();
+        AttachDropDownWindow();
         base.OnDropDown(args);
     }
 

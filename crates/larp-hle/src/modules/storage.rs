@@ -98,20 +98,8 @@ fn used_bytes(dir: &Path) -> u64 {
         .sum()
 }
 
-/// Writable bytes the storage and save APIs can promise to the title.
+/// Writable disk space under `dir`; a failed query establishes no capacity.
 pub(crate) fn disk_free(dir: &Path) -> u64 {
-    disk_free_known(dir).unwrap_or(0)
-}
-
-#[test]
-fn failed_disk_space_query_reports_no_writable_space() {
-    let invalid_dir = std::env::current_exe().unwrap().join("not-a-directory");
-    assert_eq!(disk_free_known(&invalid_dir), None);
-    assert_eq!(disk_free(&invalid_dir), 0);
-}
-
-/// The free space available to this process, when the host can report it.
-pub(crate) fn disk_free_known(dir: &Path) -> Option<u64> {
     use std::os::windows::ffi::OsStrExt;
     let wide: Vec<u16> = dir.as_os_str().encode_wide().chain([0]).collect();
     let mut free = 0;
@@ -125,7 +113,17 @@ pub(crate) fn disk_free_known(dir: &Path) -> Option<u64> {
             null,
         )
     };
-    (ok != 0).then_some(free)
+    if ok != 0 {
+        return free;
+    }
+    0
+}
+
+#[cfg(test)]
+#[test]
+fn failed_disk_space_query_reports_no_writable_space() {
+    let invalid_dir = std::env::current_exe().unwrap().join("not-a-directory");
+    assert_eq!(disk_free(&invalid_dir), 0);
 }
 
 fn space() -> SpaceInfo {

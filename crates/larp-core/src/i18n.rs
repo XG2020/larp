@@ -145,6 +145,13 @@ pub fn text(key: &str) -> &str {
     lookup(key).unwrap_or(key)
 }
 
+/// Translates an unchanged English UI label while preserving unknown runtime
+/// status text. Persisted configuration values are never passed through this.
+pub fn translate(english: &str) -> Option<&'static str> {
+    let (key, _) = CATALOGS[ENGLISH].messages.iter().find(|(_, text)| *text == english)?;
+    lookup(key)
+}
+
 fn lookup_in(selected: &'static Catalog, key: &str) -> Option<&'static str> {
     selected.message(key).or_else(|| CATALOGS[ENGLISH].message(key))
 }

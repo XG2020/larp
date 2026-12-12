@@ -185,6 +185,8 @@ internal static class Probe
     private static void CheckUsageHelp(Panel page, bool xefg, bool streamline)
     {
         var controls = Descendants(page).ToArray();
+        Check(controls.All(control => control.Text.IndexOf("Vodka", StringComparison.OrdinalIgnoreCase) < 0),
+            "Launcher usage text should describe the game and launcher without runtime branding.");
         var guide = controls.SingleOrDefault(control => control.Name == "XeFGGuide");
         Check((guide != null) == xefg, "The XeFG guide should follow the bundled SDK.");
         Check(controls.Any(control => control.Name == "StreamlineGuide") == streamline,
@@ -205,9 +207,10 @@ internal static class Probe
             var labels = Descendants(guide).OfType<Label>().ToArray();
             Check(labels.Any(label => label.Text.Contains("F9") && label.Text.Contains("Intel SDK")),
                 "XeFG help must tell the player where to read the SDK count in F9.");
-            Check(labels.Any(label => label.Text.Contains("F10")) &&
-                  labels.Any(label => label.Text.Contains("DLSS") && label.Text.Contains("2\u00d7")),
-                "XeFG help must explain the F10 upscaler and 2x settings.");
+            Check(labels.Any(label => label.Text.Contains("F10") && label.Text.Contains("\u8d85\u5206\u8fa8\u7387")) &&
+                  labels.Any(label => label.Text.Contains("\u4e0b\u6b21\u542f\u52a8") && label.Text.Contains("\u56fa\u5b9a 2\u00d7") &&
+                                     label.Text.Contains("\u91cd\u542f")),
+                "XeFG help must explain automatic 2x on startup, restarting, and the F10 upscaler.");
             Check(labels.Any(label => label.Text.Contains("2 \u5e27") && label.Text.Contains("1 \u5e27") &&
                   label.Text.Contains("-") && label.Text.Contains("SDK")),
                 "XeFG help must explain the two SDK counts and the placeholder for a missing report.");
@@ -247,39 +250,53 @@ internal static class Probe
         Directory.CreateDirectory(profile);
         string legacyPath = Path.Combine(profile, "streamline-options.ini");
         string xefgPath = Path.Combine(profile, "xefg-options.ini");
-        string legacyValue = streamline ? "streamline" : "ngx";
+        string legacyValue = "ngx";
         string legacyText = "# Existing profile\r\nLARP_FG_BACKEND=" + legacyValue + "\r\n";
         File.WriteAllText(legacyPath, legacyText);
         using (var dialog = open())
         {
             var backend = Backend(dialog);
-            Check((backend != null) == (streamline || xefg), "Backend control should follow the optional SDKs.");
-            if (backend == null) return;
-            var choices = new List<string> { "", "ngx" };
-            if (streamline) choices.Add("streamline");
+            Check(backend != null, "The backend control must always offer FSR.");
+            var choices = new List<string> { "", "fsr", "streamline" };
             if (xefg) choices.Add("xefg");
             Check(backend.Items.Cast<object>().Select(OptionValue).SequenceEqual(choices), "Incorrect backend choices.");
-            Check(OptionValue(backend.SelectedItem) == legacyValue, "Legacy backend selection was not restored.");
-            if (!xefg) return;
+            Check(OptionValue(backend.SelectedItem) == "streamline", "Legacy NGX did not migrate to Streamline.");
+            Check(File.ReadAllText(legacyPath) == legacyText, "Opening the dialog must defer migration until Save.");
+            Check(Descendants(dialog).OfType<Label>().Any(item => item.Text.Contains("旧 NGX 选择已迁移")),
+                "The migration must be explained in the dialog.");
+            Click(ButtonOn(dialog, "StartupOptionsSave"));
+        }
+        Check(File.ReadAllLines(legacyPath).Contains("LARP_FG_BACKEND=streamline"), "Saving did not persist the NGX migration.");
+        using (var dialog = open())
+        {
+            var backend = Backend(dialog);
+            Check(!backend.Items.Cast<object>().Any(item => OptionValue(item) == "ngx"), "Vodka must not offer an independent NGX backend.");
+            if (!xefg)
+            {
+                backend.SelectedItem = backend.Items.Cast<object>().Single(item => OptionValue(item) == "fsr");
+                Click(ButtonOn(dialog, "StartupOptionsSave"));
+                Check(File.ReadAllLines(legacyPath).Contains("LARP_FG_BACKEND=fsr"), "FSR was not saved.");
+                return;
+            }
             backend.SelectedItem = backend.Items.Cast<object>().Single(item => OptionValue(item) == "xefg");
             Click(ButtonOn(dialog, "StartupOptionsSave"));
             Check(dialog.DialogResult == DialogResult.OK, "Saving XeFG did not close the dialog.");
         }
-        Check(File.ReadAllText(legacyPath) == legacyText, "Choosing XeFG changed the legacy profile's backend.");
+        Check(File.ReadAllLines(legacyPath).Contains("LARP_FG_BACKEND=streamline"), "Choosing XeFG changed the migrated backend.");
         Check(File.ReadAllLines(xefgPath).Contains("LARP_FG_BACKEND=xefg"), "XeFG was not saved in its option file.");
         using (var dialog = open())
         {
             var backend = Backend(dialog);
             Check(OptionValue(backend.SelectedItem) == "xefg", "XeFG was not restored over a legacy backend.");
-            backend.SelectedItem = backend.Items.Cast<object>().Single(item => OptionValue(item) == "ngx");
+            backend.SelectedItem = backend.Items.Cast<object>().Single(item => OptionValue(item) == "fsr");
             Click(ButtonOn(dialog, "StartupOptionsSave"));
         }
-        Check(File.ReadAllLines(legacyPath).Contains("LARP_FG_BACKEND=ngx"), "Switching back to NGX was not saved.");
+        Check(File.ReadAllLines(legacyPath).Contains("LARP_FG_BACKEND=fsr"), "Switching back to FSR was not saved.");
         Check(!File.ReadAllLines(xefgPath).Any(line => line.StartsWith("LARP_FG_BACKEND=", StringComparison.Ordinal)),
             "An obsolete XeFG override would shadow a new backend selection.");
         using (var dialog = open())
         {
-            Check(OptionValue(Backend(dialog).SelectedItem) == "ngx", "NGX selection was not restored.");
+            Check(OptionValue(Backend(dialog).SelectedItem) == "fsr", "FSR selection was not restored.");
             Click(ButtonOn(dialog, "StartupOptionsRestoreDefaults"));
             Click(ButtonOn(dialog, "StartupOptionsSave"));
         }

@@ -3,16 +3,16 @@ using System.Reflection;
 
 [assembly: AssemblyTitle(LauncherBranding.Title)]
 [assembly: AssemblyProduct(LauncherBranding.Title)]
-[assembly: AssemblyVersion("1.1.19.0")]
-[assembly: AssemblyFileVersion("1.1.19.0")]
-[assembly: AssemblyInformationalVersion("1.1.19.0")]
+[assembly: AssemblyVersion("1.1.20.0")]
+[assembly: AssemblyFileVersion("1.1.20.0")]
+[assembly: AssemblyInformationalVersion("1.1.20.0")]
 
 internal static partial class LauncherBranding
 {
 #if !PORTABLE_LAUNCHER_TITLE
-    internal const string Title = "Larp 独立启动器";
+    internal const string Title = "GTA6启动器";
 #endif
     internal const string Brand = "Larp";
-    internal const string Version = "v1.1.19";
+    internal const string Version = "v1.1.20";
 }
 #endif

@@ -13,7 +13,8 @@ function Assert-Equal($Expected, $Actual, [string]$Check) {
 }
 
 function New-Fixture([string]$Name, [string]$Bundle, [string]$Hash,
-                     [switch]$BundledTrainer, [switch]$BundledStreamline, [switch]$BundledXeSS, [switch]$BundledXeFG) {
+                     [switch]$BundledTrainer, [switch]$BundledStreamline, [switch]$BundledXeSS, [switch]$BundledXeFG,
+                     [string[]]$PackedFiles) {
     $assemblyPath = Join-Path $work "$Name.dll"
     $compilerArgs = @(
         '/nologo', '/langversion:5', '/codepage:65001', '/target:library', '/platform:x64',
@@ -27,6 +28,13 @@ function New-Fixture([string]$Name, [string]$Bundle, [string]$Hash,
     if ($BundledStreamline) { $compilerArgs += '/define:BUNDLED_STREAMLINE' }
     if ($BundledXeSS) { $compilerArgs += '/define:BUNDLED_XESS' }
     if ($BundledXeFG) { $compilerArgs += '/define:BUNDLED_XEFG' }
+    if ($PackedFiles) {
+        $requirements = Join-Path $work "$Name-requirements.cs"
+        $literals = @($PackedFiles | ForEach-Object { '@"' + $_.Replace('"', '""') + '"' })
+        [IO.File]::WriteAllText($requirements, ('internal static partial class StandaloneRuntime { private static readonly string[] PackRequiredFiles = { ' +
+            ($literals -join ', ') + ' }; }'))
+        $compilerArgs += '/define:PACKED_RUNTIME_REQUIREMENTS', $requirements
+    }
     if ($BundledTrainer) {
         $runner = Join-Path $work 'TrainerFixture.cs'
         [IO.File]::WriteAllText($runner, @'
@@ -89,7 +97,7 @@ try {
     $source = Join-Path $work 'source'
     $null = [IO.Directory]::CreateDirectory((Join-Path $source 'bin'))
     [IO.File]::WriteAllText((Join-Path $source 'bin/launch.ps1'), '# launcher fixture')
-    [IO.File]::WriteAllText((Join-Path $source 'bin/larp.exe'), 'runtime fixture')
+    [IO.File]::WriteAllText((Join-Path $source 'bin/vodka.exe'), 'runtime fixture')
     [IO.File]::WriteAllText((Join-Path $source 'options.ini'), 'frame_rate=60')
     $validZip = Join-Path $work 'valid.zip'
     [IO.Compression.ZipFile]::CreateFromDirectory($source, $validZip)
@@ -118,7 +126,7 @@ try {
     Assert-Equal $installed (Invoke-Prepare $wrong $root) 'Warm reuse must not read the ZIP contents'
     Assert-Equal 'cached' ([IO.File]::ReadAllText($sentinel)) 'Warm reuse retained the ready installation'
 
-    $binary = Join-Path $installed 'bin/larp.exe'
+    $binary = Join-Path $installed 'bin/vodka.exe'
     [IO.File]::Delete($binary)
     Assert-Rejected $wrong $root
     Assert-Equal 'cached' ([IO.File]::ReadAllText($sentinel)) 'Failed repair must not move installed folder'
@@ -139,6 +147,27 @@ try {
     $flags = [Reflection.BindingFlags]'Static,NonPublic'
     Assert-Equal $false ($legacy.GetField('HasBundledTrainer', $flags).GetValue($null)) 'Legacy edition exposes no bundled trainer'
     Assert-Rejected $legacy $legacyRoot -Reason '*Kerosene*' -ErrorType ([InvalidOperationException]) -Trainer
+
+    $packedFiles = @('bin/SDL3.dll', 'bin/shader-replace/0123456789abcdef.mesh.dxil', 'licenses/sdl3/LICENSE.txt')
+    foreach ($relative in $packedFiles) {
+        $file = Join-Path $source $relative
+        [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($file))
+        [IO.File]::WriteAllText($file, "packed fixture: $relative")
+    }
+    $packedZip = Join-Path $work 'packed.zip'
+    [IO.Compression.ZipFile]::CreateFromDirectory($source, $packedZip)
+    $packedHash = (Get-FileHash -LiteralPath $packedZip).Hash.ToLowerInvariant()
+    $packed = New-Fixture 'Packed' $packedZip $packedHash -PackedFiles $packedFiles
+    $packedRoot = Join-Path $work 'packed-runtime'
+    $packedInstall = Invoke-Prepare $packed $packedRoot
+    foreach ($relative in $packedFiles) {
+        $file = Join-Path $packedInstall $relative
+        foreach ($empty in $false, $true) {
+            if ($empty) { [IO.File]::WriteAllBytes($file, [byte[]]@()) } else { [IO.File]::Delete($file) }
+            Assert-Equal $packedInstall (Invoke-Prepare $packed $packedRoot) 'Packed dependency repair path'
+            Assert-Equal "packed fixture: $relative" ([IO.File]::ReadAllText($file)) 'Packed DLL/shader/license repair content'
+        }
+    }
 
     $files = @(
         'mods/ViceHook.dll', 'bin/mods/Kerosene.asi', 'bin/mods/Kerosene/settings.ini',
@@ -212,7 +241,7 @@ try {
     Assert-Equal 0 @(Get-ChildItem -LiteralPath $partialRoot -Force).Count 'Failed optional extraction leaves no runtime marker or files'
     Assert-Equal (Join-Path $partialRoot $partialHash) (Invoke-PrepareForLaunch $partialTrainer $partialRoot $false) 'Incomplete optional payload remains unused on ordinary launch'
 
-    [IO.File]::WriteAllText((Join-Path $optional 'bin/larp.exe'), 'not a trainer entry')
+    [IO.File]::WriteAllText((Join-Path $optional 'bin/vodka.exe'), 'not a trainer entry')
     $invalidZip = Join-Path $work 'invalid-trainer.zip'
     [IO.Compression.ZipFile]::CreateFromDirectory($source, $invalidZip)
     $invalidHash = (Get-FileHash -LiteralPath $invalidZip -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -261,7 +290,7 @@ try {
 
     $xessSource = Join-Path $work 'xess-source'
     [IO.Compression.ZipFile]::ExtractToDirectory($validZip, $xessSource)
-    $xessFiles = @('bin/xess/libxess.dll', 'licenses/xess/LICENSE.txt', 'licenses/xess/third-party-programs.txt')
+    $xessFiles = @('bin/xess/libxess.dll', 'licenses/xess/LICENSE.txt')
     foreach ($relative in $xessFiles) {
         $filePath = Join-Path $xessSource $relative
         $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($filePath))
@@ -277,9 +306,9 @@ try {
     [IO.File]::WriteAllBytes($library, [byte[]]@())
     Assert-Equal $installed (Invoke-Prepare $xessEdition $xessRoot) 'XeSS repairs an empty runtime'
     Assert-Equal $xessFiles[0] ([IO.File]::ReadAllText($library)) 'XeSS restored the library'
-    [IO.File]::Delete((Join-Path $installed $xessFiles[2]))
+    [IO.File]::Delete((Join-Path $installed $xessFiles[1]))
     Assert-Equal $installed (Invoke-Prepare $xessEdition $xessRoot) 'XeSS restores its notices'
-    Assert-Equal $true ([IO.File]::Exists((Join-Path $installed $xessFiles[2]))) 'XeSS notice is present after repair'
+    Assert-Equal $true ([IO.File]::Exists((Join-Path $installed $xessFiles[1]))) 'XeSS notice is present after repair'
     Assert-Rejected (New-Fixture 'XeSSMissing' $validZip $hash -BundledXeSS) (Join-Path $work 'xess-missing') -Reason '*libxess.dll*'
 
     Assert-Equal $false ($xessEdition.GetField('HasBundledXeFG', $flags).GetValue($null)) 'XeSS-SR edition leaves XeFG unavailable'

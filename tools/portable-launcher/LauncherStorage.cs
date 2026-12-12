@@ -179,7 +179,7 @@ internal static class LauncherFiles
     }
 }
 
-internal static class StandaloneRuntime
+internal static partial class StandaloneRuntime
 {
     private const string ResourceName = "LarpRuntime.zip";
     private const string HashResourceName = "LarpRuntime.sha256";
@@ -193,7 +193,7 @@ internal static class StandaloneRuntime
     private const string OptionalRadioPrefix = OptionalRadioRoot + "/";
     private const string RadioPlugin = "bin/mods/our-radio.asi";
     private const string RadioLibrary = "bin/RadioLibrary.ps1";
-    private static readonly string[] RequiredFiles = { "bin/launch.ps1", "bin/larp.exe", "options.ini" };
+    private static readonly string[] RequiredFiles = { "bin/launch.ps1", "bin/vodka.exe", "options.ini" };
     private static readonly string[] TrainerFiles = {
         TrainerBridge, TrainerPlugin, TrainerData + "/settings.ini", TrainerData + "/locales/zh-CN.ini",
         TrainerData + "/themes/compact.ini"
@@ -202,7 +202,7 @@ internal static class StandaloneRuntime
         "mods", "bin/mods", TrainerData, TrainerData + "/locales", TrainerData + "/themes"
     };
     private static readonly string[] XeSSFiles = {
-        "bin/xess/libxess.dll", "licenses/xess/LICENSE.txt", "licenses/xess/third-party-programs.txt"
+        "bin/xess/libxess.dll", "licenses/xess/LICENSE.txt"
     };
     private static readonly string[] XeFGFiles = { "bin/xess/libxess_fg.dll", "bin/xess/libxell.dll" };
     private static readonly string[] StreamlineFiles = {
@@ -369,6 +369,10 @@ internal static class StandaloneRuntime
             || !DirectoryIsReady(folder, "licenses") || !DirectoryIsReady(folder, "licenses/xess"))) return false;
         foreach (string relative in RequiredPaths(trainer, radio))
         {
+#if PACKED_RUNTIME_REQUIREMENTS
+            string parent = Path.GetDirectoryName(relative);
+            if (!String.IsNullOrEmpty(parent) && !DirectoryIsReady(folder, parent)) return false;
+#endif
             string path = Under(folder, relative);
             if (!File.Exists(path)) return false;
             RejectReparsePoint(path);
@@ -388,6 +392,9 @@ internal static class StandaloneRuntime
     private static IEnumerable<string> RequiredPaths(bool trainer, bool radio)
     {
         foreach (string relative in RequiredFiles) yield return relative;
+#if PACKED_RUNTIME_REQUIREMENTS
+        foreach (string relative in PackRequiredFiles) yield return relative;
+#endif
         if (HasBundledXeSS)
             foreach (string relative in XeSSFiles) yield return relative;
         if (HasBundledXeFG)
@@ -408,6 +415,9 @@ internal static class StandaloneRuntime
     {
         return (relative == TrainerBridge || relative == TrainerPlugin || relative == RadioPlugin
             || relative == RadioLibrary || Array.IndexOf(StreamlineFiles, relative) >= 0
+#if PACKED_RUNTIME_REQUIREMENTS
+            || Array.IndexOf(PackRequiredFiles, relative) >= 0
+#endif
             || Array.IndexOf(XeSSFiles, relative) >= 0 || Array.IndexOf(XeFGFiles, relative) >= 0)
             && new FileInfo(path).Length == 0;
     }

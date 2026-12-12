@@ -2,7 +2,7 @@
 //! five pixels wide and nine high (seven above the baseline, two below
 //! it), drawn here by hand. `#` is a pixel set; rows top to bottom, split
 //! by `/`. [`glyph`] smooths them to ten by eighteen (Scale2x), which
-//! rounds the diagonals.
+//! rounds the diagonals. Other Unicode glyphs use the installed Windows fonts.
 
 /// Glyphs from 0x20 (space) to 0x7E (tilde).
 const GLYPHS: [&str; 95] = [
@@ -261,7 +261,12 @@ mod windows_gdi {
         fn SetBkMode(hdc: *mut c_void, mode: i32) -> i32;
         fn SetTextColor(hdc: *mut c_void, color: u32) -> u32;
         fn TextOutW(hdc: *mut c_void, x: i32, y: i32, text: *const u16, count: i32) -> i32;
-        fn GetTextExtentPoint32W(hdc: *mut c_void, text: *const u16, count: i32, size: *mut GdiSize) -> i32;
+        fn GetTextExtentPoint32W(
+            hdc: *mut c_void,
+            text: *const u16,
+            count: i32,
+            size: *mut GdiSize,
+        ) -> i32;
         fn GetTextFaceW(hdc: *mut c_void, count: i32, face: *mut u16) -> i32;
         fn GdiFlush() -> i32;
     }
@@ -269,6 +274,10 @@ mod windows_gdi {
     const TRANSPARENT: i32 = 1;
     const ANTIALIASED_QUALITY: u32 = 4;
     const FW_NORMAL: i32 = 400;
+
+    fn invalid_object(object: *mut c_void) -> bool {
+        object.is_null() || object as isize == -1
+    }
 
     fn installed(families: &[&str]) -> Vec<u16> {
         let wide = |name: &str| name.encode_utf16().chain([0]).collect::<Vec<u16>>();
@@ -280,12 +289,27 @@ mod windows_gdi {
             }
             let found = families.iter().copied().find(|family| {
                 let asked = wide(family);
-                let font = CreateFontW(-16, 0, 0, 0, FW_NORMAL, 0, 0, 0, 1, 0, 0, 0, 0, asked.as_ptr());
+                let font = CreateFontW(
+                    -16,
+                    0,
+                    0,
+                    0,
+                    FW_NORMAL,
+                    0,
+                    0,
+                    0,
+                    1,
+                    0,
+                    0,
+                    0,
+                    0,
+                    asked.as_ptr(),
+                );
                 if font.is_null() {
                     return false;
                 }
                 let old = SelectObject(dc, font);
-                if old.is_null() {
+                if invalid_object(old) {
                     DeleteObject(font);
                     return false;
                 }
@@ -309,9 +333,16 @@ mod windows_gdi {
         static CJK_TC: OnceLock<Vec<u16>> = OnceLock::new();
         if larp_core::i18n::char_width(c) == 2 {
             if traditional_cjk {
-                CJK_TC.get_or_init(|| installed(&["Microsoft JhengHei UI", "Microsoft JhengHei", "Microsoft YaHei UI"]))
+                CJK_TC.get_or_init(|| {
+                    installed(&[
+                        "Microsoft JhengHei UI",
+                        "Microsoft JhengHei",
+                        "Microsoft YaHei UI",
+                    ])
+                })
             } else {
-                CJK_SC.get_or_init(|| installed(&["Microsoft YaHei UI", "Microsoft YaHei", "SimHei"]))
+                CJK_SC
+                    .get_or_init(|| installed(&["Microsoft YaHei UI", "Microsoft YaHei", "SimHei"]))
             }
         } else {
             LATIN.get_or_init(|| installed(&["Consolas", "Segoe UI", "Tahoma"]))
@@ -329,6 +360,9 @@ mod windows_gdi {
         if width_px == 0 || height_px == 0 {
             return None;
         }
+        let bitmap_width = i32::try_from(width_px).ok()?;
+        let bitmap_height = i32::try_from(height_px).ok()?;
+        let total = usize::try_from(width_px.checked_mul(height_px)?).ok()?;
         static CACHE: OnceLock<Mutex<HashMap<CacheKey, Vec<u8>>>> = OnceLock::new();
         let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
         let key = (c, width_px, height_px, traditional_cjk);
@@ -347,8 +381,8 @@ mod windows_gdi {
         let info = BitmapInfo {
             header: BitmapInfoHeader {
                 size: std::mem::size_of::<BitmapInfoHeader>() as u32,
-                width: width_px as i32,
-                height: -(height_px as i32),
+                width: bitmap_width,
+                height: -bitmap_height,
                 planes: 1,
                 bit_count: 32,
                 compression: 0,
@@ -378,7 +412,27 @@ mod windows_gdi {
                 return None;
             }
             let old_bmp = SelectObject(dc, bmp);
-            let font = CreateFontW(-font_px, 0, 0, 0, FW_NORMAL, 0, 0, 0, 1, 0, 0, ANTIALIASED_QUALITY, 0, face.as_ptr());
+            if invalid_object(old_bmp) {
+                DeleteObject(bmp);
+                DeleteDC(dc);
+                return None;
+            }
+            let font = CreateFontW(
+                -font_px,
+                0,
+                0,
+                0,
+                FW_NORMAL,
+                0,
+                0,
+                0,
+                1,
+                0,
+                0,
+                ANTIALIASED_QUALITY,
+                0,
+                face.as_ptr(),
+            );
             if font.is_null() {
                 SelectObject(dc, old_bmp);
                 DeleteObject(bmp);
@@ -386,27 +440,35 @@ mod windows_gdi {
                 return None;
             }
             let old_font = SelectObject(dc, font);
+            if invalid_object(old_font) {
+                SelectObject(dc, old_bmp);
+                DeleteObject(font);
+                DeleteObject(bmp);
+                DeleteDC(dc);
+                return None;
+            }
 
-            let total = (width_px * height_px) as usize;
             std::ptr::write_bytes(bits_ptr.cast::<u32>(), 0, total);
             SetBkMode(dc, TRANSPARENT);
             SetTextColor(dc, 0x00FF_FFFF);
 
             let mut extent = GdiSize { cx: 0, cy: 0 };
-            GetTextExtentPoint32W(dc, units.as_ptr(), count, &mut extent);
-            let x = ((width_px as i32 - extent.cx) / 2).max(0);
-            let y = ((height_px as i32 - extent.cy) / 2).max(0);
-            TextOutW(dc, x, y, units.as_ptr(), count);
-            GdiFlush();
+            let measured = GetTextExtentPoint32W(dc, units.as_ptr(), count, &mut extent) != 0;
+            let x = ((bitmap_width - extent.cx) / 2).max(0);
+            let y = ((bitmap_height - extent.cy) / 2).max(0);
+            let drawn =
+                measured && TextOutW(dc, x, y, units.as_ptr(), count) != 0 && GdiFlush() != 0;
 
-            let raw = std::slice::from_raw_parts(bits_ptr.cast::<u32>(), total);
-            alpha.reserve(total);
-            for &pixel in raw {
-                let r = (pixel >> 16) & 0xFF;
-                let g = (pixel >> 8) & 0xFF;
-                let b = pixel & 0xFF;
-                let lum = ((r + 2 * g + b) / 4) as u8;
-                alpha.push(lum);
+            if drawn {
+                let raw = std::slice::from_raw_parts(bits_ptr.cast::<u32>(), total);
+                alpha.reserve(total);
+                for &pixel in raw {
+                    let r = (pixel >> 16) & 0xFF;
+                    let g = (pixel >> 8) & 0xFF;
+                    let b = pixel & 0xFF;
+                    let lum = ((r + 2 * g + b) / 4) as u8;
+                    alpha.push(lum);
+                }
             }
 
             SelectObject(dc, old_font);
@@ -414,13 +476,42 @@ mod windows_gdi {
             SelectObject(dc, old_bmp);
             DeleteObject(bmp);
             DeleteDC(dc);
-            true
+            drawn
         };
 
         if !ok {
             return None;
         }
-        cache.lock().unwrap_or_else(|e| e.into_inner()).insert(key, alpha.clone());
+        cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key, alpha.clone());
         Some(alpha)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::rasterize_unicode;
+
+    #[test]
+    fn unicode_rejects_empty_cells() {
+        assert!(rasterize_unicode('中', 0, 18, false).is_none());
+        assert!(rasterize_unicode('中', 24, 0, false).is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn chinese_glyphs_have_distinct_coverage_and_cached_sizes() {
+        let first = rasterize_unicode('中', 24, 18, false).expect("Windows CJK glyph");
+        let second = rasterize_unicode('文', 24, 18, false).expect("Windows CJK glyph");
+        assert_eq!(first.len(), 24 * 18);
+        assert!(first.iter().any(|&alpha| alpha > 0));
+        assert!(second.iter().any(|&alpha| alpha > 0));
+        assert_ne!(first, second);
+        assert_eq!(rasterize_unicode('中', 24, 18, false), Some(first));
+        let scaled = rasterize_unicode('中', 48, 36, true).expect("Windows traditional CJK glyph");
+        assert_eq!(scaled.len(), 48 * 36);
+        assert!(scaled.iter().any(|&alpha| alpha > 0));
     }
 }
