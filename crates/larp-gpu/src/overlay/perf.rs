@@ -6,8 +6,8 @@
 //! times, the same pair
 //! for the slowest hundredth and thousandth of the last minute's frames and
 //! for its longest frame, how busy the card is and what a frame copies, the
-//! process's and the card's memory (the card's as use / the limit of the
-//! kept textures / budget), what of the card's memory each of the layer's
+//! process's and the card's memory (VRAM use, streaming target and DXGI
+//! budget), what of the card's memory each of the layer's
 //! pools holds (`crate::hostmem`), and the host pipelines made and being
 //! made. F9 cycles hidden, a single-line miniature and the detailed panel.
 //! At startup `LARP_PERF_OVERLAY=1` shows the detailed panel and
@@ -113,6 +113,192 @@ static COPIED: AtomicU32 = AtomicU32::new(u32::MAX);
 pub(crate) fn second(busy_percent: f64, copied_mb: f64) {
     BUSY.store((busy_percent as f32).to_bits(), Ordering::Relaxed);
     COPIED.store((copied_mb as f32).to_bits(), Ordering::Relaxed);
+}
+
+/// Thread IDs and kernel + user times from a Windows x64 SystemProcessInformation snapshot.
+#[cfg(any(test, all(windows, target_arch = "x86_64")))]
+fn process_threads(mut buf: &[u8], me: u32) -> Vec<(u32, u64)> {
+    const HEADER: usize = 0x100;
+    const THREAD: usize = 0x50;
+    while buf.len() >= HEADER {
+        let next = u32::from_le_bytes(buf[..4].try_into().unwrap()) as usize;
+        let end = if next == 0 { buf.len() } else { next };
+        if !(HEADER..=buf.len()).contains(&end) {
+            break;
+        }
+        // UniqueProcessId is at +0x50. +0x68 is the process key (#315).
+        let pid = u64::from_le_bytes(buf[0x50..0x58].try_into().unwrap());
+        if pid == u64::from(me) {
+            let count = u32::from_le_bytes(buf[4..8].try_into().unwrap()) as usize;
+            let mut out = Vec::with_capacity(count.min((end - HEADER) / THREAD));
+            for thread in buf[HEADER..end].chunks_exact(THREAD).take(count) {
+                let tid = u64::from_le_bytes(thread[0x30..0x38].try_into().unwrap()) as u32;
+                if tid != 0 {
+                    let kernel = i64::from_le_bytes(thread[..8].try_into().unwrap()).max(0) as u64;
+                    let user = i64::from_le_bytes(thread[8..16].try_into().unwrap()).max(0) as u64;
+                    out.push((tid, kernel + user));
+                }
+            }
+            return out;
+        }
+        buf = &buf[end..];
+    }
+    Vec::new()
+}
+
+#[cfg(test)]
+#[test]
+fn thread_sample_matches_the_process_id_and_stays_within_its_record() {
+    let mut buf = [0u8; 0x350];
+    buf[..4].copy_from_slice(&0x100u32.to_le_bytes());
+    buf[0x68..0x70].copy_from_slice(&42u64.to_le_bytes()); // Decoy process key.
+    let process = &mut buf[0x100..];
+    process[..4].copy_from_slice(&0x150u32.to_le_bytes());
+    process[4..8].copy_from_slice(&2u32.to_le_bytes()); // Only one complete thread fits.
+    process[0x50..0x58].copy_from_slice(&42u64.to_le_bytes());
+    process[0x100..0x108].copy_from_slice(&7i64.to_le_bytes());
+    process[0x108..0x110].copy_from_slice(&11i64.to_le_bytes());
+    process[0x130..0x138].copy_from_slice(&17u64.to_le_bytes());
+    process[0x180..0x188].copy_from_slice(&99u64.to_le_bytes()); // In the next process.
+    assert_eq!(process_threads(&buf, 42), [(17, 18)]);
+    assert!(process_threads(&buf, 43).is_empty());
+}
+
+type CpuPercentages = (f32, f32, Option<f32>);
+
+/// CPU use over the last second or more: this process's and the whole PC's,
+/// in percent of all the PC's logical processors, and the busiest thread of
+/// this process, in percent of one processor (near 100% that thread is what
+/// holds the frame rate back). `None` until two readings a second apart.
+/// The thread percentage needs at least one thread common to both readings.
+fn cpu_percent() -> Option<CpuPercentages> {
+    use std::sync::Mutex;
+    use std::time::Instant;
+
+    /// One reading: when, this process's kernel + user time, and the PC's
+    /// idle and kernel + user time (all in 100 ns units).
+    #[derive(Clone, Copy)]
+    struct Reading {
+        at: Instant,
+        process: u64,
+        idle: u64,
+        total: u64,
+    }
+    /// The last reading, the figures of the last full second, and each
+    /// thread's kernel + user time at the last reading.
+    static LAST: Mutex<(Option<Reading>, Option<CpuPercentages>, Vec<(u32, u64)>)> = Mutex::new((None, None, Vec::new()));
+
+    /// Each thread of this process: its id and kernel + user time (100 ns units).
+    /// Uses `NtQuerySystemInformation(SystemProcessInformation)` directly instead
+    /// of `CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD)` so it avoids mapping and
+    /// unmapping a kernel section (`ZwUnmapViewOfSection`) and ~100 OpenThread
+    /// syscalls every second while the F9 overlay is open.
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    fn threads() -> Vec<(u32, u64)> {
+        use std::ffi::c_void;
+        use windows_sys::Win32::System::Threading::GetCurrentProcessId;
+
+        #[link(name = "ntdll", kind = "raw-dylib")]
+        unsafe extern "system" {
+            fn NtQuerySystemInformation(
+                class: u32,
+                info: *mut c_void,
+                len: u32,
+                ret_len: *mut u32,
+            ) -> i32;
+        }
+
+        const SYSTEM_PROCESS_INFORMATION: u32 = 5;
+        const STATUS_INFO_LENGTH_MISMATCH: i32 = -1073741820; // 0xC0000004
+        static BUF: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+        let mut buf = BUF.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if buf.len() < 256 * 1024 {
+            buf.resize(256 * 1024, 0);
+        }
+        let mut ret_len = 0u32;
+        for _ in 0..4 {
+            // SAFETY: querying SystemProcessInformation into a reusable buffer.
+            let st = unsafe {
+                NtQuerySystemInformation(
+                    SYSTEM_PROCESS_INFORMATION,
+                    buf.as_mut_ptr().cast(),
+                    buf.len() as u32,
+                    &mut ret_len,
+                )
+            };
+            if st >= 0 {
+                // SAFETY: plain process ID query.
+                let me = unsafe { GetCurrentProcessId() };
+                return process_threads(&buf[..ret_len as usize], me);
+            }
+            if st == STATUS_INFO_LENGTH_MISMATCH {
+                let next_len = (ret_len as usize).max(buf.len() * 2).min(32 * 1024 * 1024);
+                buf.resize(next_len, 0);
+            } else {
+                break;
+            }
+        }
+        Vec::new()
+    }
+    #[cfg(not(all(windows, target_arch = "x86_64")))]
+    fn threads() -> Vec<(u32, u64)> {
+        Vec::new()
+    }
+
+    #[cfg(windows)]
+    fn read() -> Option<Reading> {
+        use windows_sys::Win32::Foundation::FILETIME;
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes, GetSystemTimes};
+        let ticks = |f: FILETIME| (u64::from(f.dwHighDateTime) << 32) | u64::from(f.dwLowDateTime);
+        let zero = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+        let (mut created, mut exited, mut kernel, mut user) = (zero, zero, zero, zero);
+        let (mut idle, mut sys_kernel, mut sys_user) = (zero, zero, zero);
+        // SAFETY: plain queries filling the FILETIMEs given.
+        let ok = unsafe {
+            GetProcessTimes(GetCurrentProcess(), &mut created, &mut exited, &mut kernel, &mut user) != 0
+                && GetSystemTimes(&mut idle, &mut sys_kernel, &mut sys_user) != 0
+        };
+        // The PC's kernel time includes its idle time.
+        ok.then(|| Reading {
+            at: Instant::now(),
+            process: ticks(kernel) + ticks(user),
+            idle: ticks(idle),
+            total: ticks(sys_kernel) + ticks(sys_user),
+        })
+    }
+    #[cfg(not(windows))]
+    fn read() -> Option<Reading> {
+        None
+    }
+
+    let mut last = LAST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let now = read()?;
+    match last.0 {
+        Some(before) if now.at.duration_since(before.at).as_secs_f32() >= 1.0 => {
+            let total = now.total.saturating_sub(before.total);
+            let wall = now.at.duration_since(before.at).as_secs_f64() * 1e7;
+            let threads = threads();
+            if total > 0 {
+                let busy = total.saturating_sub(now.idle.saturating_sub(before.idle));
+                let process = now.process.saturating_sub(before.process);
+                let pct = |part: u64| (part as f64 * 100.0 / total as f64).clamp(0.0, 100.0) as f32;
+                let busiest = threads
+                    .iter()
+                    .filter_map(|&(id, t)| last.2.iter().find(|p| p.0 == id).map(|p| t.saturating_sub(p.1)))
+                    .max();
+                let one_core = busiest.map(|t| (t as f64 * 100.0 / wall).clamp(0.0, 100.0) as f32);
+                last.1 = Some((pct(process), pct(busy), one_core));
+            }
+            last.0 = Some(now);
+            last.2 = threads;
+        }
+        Some(_) => {}
+        None => {
+            last.0 = Some(now);
+            last.2 = threads();
+        }
+    }
+    last.1
 }
 
 pub(crate) use sampler::frame;
@@ -501,6 +687,36 @@ mod sampler {
         bytes as f64 / f64::from(1u32 << 30)
     }
 
+    fn render_row([rw, rh, ow, oh]: [u32; 4]) -> Row {
+        line("Render", format!("{rw}x{rh} > {ow}x{oh}"), Tone::Value)
+    }
+
+    fn cpu_rows((own, pc, busiest): super::CpuPercentages) -> [Row; 2] {
+        let tone = if pc >= 90.0 { Tone::Fixed } else { Tone::Value };
+        let thread = match busiest {
+            Some(busiest) => {
+                let tone = if busiest >= 90.0 { Tone::Fixed } else { Tone::Value };
+                line("busiest thread", format!("{busiest:.0}%"), tone)
+            }
+            None => line("busiest thread", "-", Tone::Dim),
+        };
+        [line("CPU", format!("{own:.0}%  PC {pc:.0}%"), tone), thread]
+    }
+
+    fn vram_rows(used: u64, target: Option<u64>, budget: u64) -> [Row; 2] {
+        let tone = if used > budget { Tone::Fixed } else { Tone::Value };
+        let used = gb(used);
+        let usage = match target.map(gb) {
+            Some(target) => {
+                // Keep both figures within four columns, even on cards over 99 GB.
+                let precision = usize::from(used.max(target) < 99.95);
+                format!("used {used:.precision$}  target {target:.precision$} GB")
+            }
+            None => format!("used {used:.1} GB"),
+        };
+        [line("VRAM", usage, tone), line("DXGI budget", format!("{:.1} GB", gb(budget)), Tone::Value)]
+    }
+
     /// A size as the pools' rows give it: GB with a decimal from 1 GB on,
     /// else MB.
     fn size(bytes: u64) -> String {
@@ -692,6 +908,11 @@ mod sampler {
                 band: Band::Bars(bars),
                 spans: Vec::new(),
             });
+            // Keep the original head, XeFG row and graph together; the
+            // upstream dispatch sizes use the same detailed-panel rows.
+            if let Some(sizes) = crate::dlss::dispatch_sizes() {
+                rows.push(render_row(sizes));
+            }
             // The last minute's frames: the slowest hundredth and the
             // slowest thousandth of them, each as the mean of those
             // frames' times (at least one frame), and the longest.
@@ -709,6 +930,11 @@ mod sampler {
             if !busy.is_nan() {
                 rows.push(line("GPU", format!("{busy:.0}%  {copied:.0} MB/frame"), Tone::Value));
             }
+            // The processors: this process's share of all of them, and the
+            // whole PC's (near 100% the PC is the limit, not the card).
+            if let Some(cpu) = super::cpu_percent() {
+                rows.extend(cpu_rows(cpu));
+            }
             // Memory: the process's private memory in the PC's physical
             // memory (`crate::host::private_resident`); the card's own memory in
             // use, the target the layer aims to stay under
@@ -717,16 +943,20 @@ mod sampler {
             // the card once it is used.
             rows.push(line("RAM", format!("{:.1} GB", gb(crate::host::private_resident())), Tone::Value));
             if let Some(g) = crate::host::host().and_then(|h| h.video_memory_groups()) {
-                let over = |group: [u64; 4]| if group[1] > group[0] { Tone::Fixed } else { Tone::Value };
-                let target = crate::cardmem::figures().map_or(g[0][0], |f| f.target());
-                rows.push(line("VRAM", format!("{:.1} / {:.1} / {:.1} GB", gb(g[0][1]), gb(target), gb(g[0][0])), over(g[0])));
+                let target = crate::cardmem::figures().map(|f| f.target());
+                rows.extend(vram_rows(g[0][1], target, g[0][0]));
                 memory(&mut rows, g[0][0], g[0][1]);
                 if g[1][1] >= 1 << 29 {
                     rows.push(line(
                         larp_core::i18n::text("perf.shared"),
                         format!("{:.1} / {:.1} GB", gb(g[1][1]), gb(g[1][0])),
-                        over(g[1]),
+                        if g[1][1] > g[1][0] { Tone::Fixed } else { Tone::Value },
                     ));
+                }
+            }
+            if let Some(fw) = crate::framewarp::overlay_stats() {
+                for (label, value, tone) in framewarp_rows(fw) {
+                    rows.push(line(label, value, tone));
                 }
             }
             // Host pipelines made and loaded so far; and, while any is being
@@ -746,7 +976,6 @@ mod sampler {
         }
     }
 
-    #[cfg(test)]
     /// Formats compact Reflex 2 Frame Warp rows using the panel's palette.
     fn framewarp_rows(fw: crate::framewarp::OverlayStats) -> Vec<(&'static str, String, Tone)> {
         let mut out = Vec::with_capacity(2);
@@ -927,6 +1156,40 @@ mod sampler {
         }
 
         #[test]
+        fn upstream_telemetry_keeps_unknown_threads_unknown_and_fits_original_rows() {
+            let cpu = cpu_rows((21.0, 65.0, None));
+            assert_eq!(cpu[1], line("busiest thread", "-", Tone::Dim));
+            let cpu = cpu_rows((21.0, 95.0, Some(96.0)));
+            assert_eq!(cpu[0], line("CPU", "21%  PC 95%", Tone::Fixed));
+            assert_eq!(cpu[1], line("busiest thread", "96%", Tone::Fixed));
+
+            let mut panel = sampled(Size::Full).panel();
+            panel.rows.push(render_row([1920, 1080, 3840, 2160]));
+            panel.rows.extend(cpu);
+            panel.rows.extend(vram_rows(10 << 30, Some(8 << 30), 12 << 30));
+            for (label, value, tone) in framewarp_rows(OverlayStats {
+                backend: 1, missing_dll: false, trusted: true, gpu_us: 120,
+                age_ms: 21.6, warp_deg: 1.4, warped_frames: 100,
+            }) {
+                panel.rows.push(line(label, value, tone));
+            }
+            panel = panel.fit(COLUMNS);
+            for row in &panel.rows {
+                if let [label, value] = row.spans.as_slice()
+                    && label.column == 0 && value.column > 0
+                {
+                    assert!(larp_core::i18n::display_width(&label.text) < usize::from(value.column));
+                    assert_eq!(usize::from(value.column) + larp_core::i18n::display_width(&value.text), usize::from(panel.columns));
+                }
+            }
+            for (width, height, scale) in [(1280, 720, 0.75), (1920, 1080, 1.0)] {
+                let picture = crate::overlay::corner_raster(&panel, crate::overlay::Look::corner(scale));
+                assert!(picture.width < width && picture.height < height);
+                assert!(picture.rgba.is_none(), "the original detailed panel stays opaque");
+            }
+        }
+
+        #[test]
         fn xefg_output_rate_counts_each_sdk_present_including_pauses() {
             let start = Instant::now();
             let mut counts = PresentCounts::default();
@@ -960,6 +1223,28 @@ mod sampler {
             counts.sample(start + Duration::from_secs(5), 6, false);
             assert_eq!(counts.fps(true), Some(1.0));
             assert_eq!(counts.fps(false), None);
+        }
+
+        #[test]
+        fn vram_rows_distinguish_target_from_dxgi_budget() {
+            let rows = vram_rows(10 << 30, Some(8 << 30), 9 << 30);
+            assert_eq!(rows[0], line("VRAM", "used 10.0  target 8.0 GB", Tone::Fixed));
+            assert_eq!(rows[1], line("DXGI budget", "9.0 GB", Tone::Value));
+            let rows = vram_rows(9 << 30, Some(8 << 30), 9 << 30);
+            assert_eq!(rows[0].spans[1].tone, Tone::Value);
+            let rows = vram_rows(8 << 30, None, 9 << 30);
+            assert_eq!(rows[0], line("VRAM", "used 8.0 GB", Tone::Value));
+        }
+
+        #[test]
+        fn vram_rows_fit_columns() {
+            for capacity in [96u64, 128, 192] {
+                for row in vram_rows(capacity << 30, Some((capacity - 6) << 30), (capacity - 1) << 30) {
+                    let value = &row.spans[1];
+                    assert!(row.spans[0].text.len() < value.column as usize);
+                    assert_eq!(value.column as usize + value.text.len(), COLUMNS as usize);
+                }
+            }
         }
 
         #[test]

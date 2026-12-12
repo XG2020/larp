@@ -11,9 +11,17 @@ internal static class LauncherProgram
     [STAThread]
     private static void Main()
     {
-        Application.EnableVisualStyles();
-        Application.SetCompatibleTextRenderingDefault(false);
-        Application.Run(new Launcher());
+        using (var instance = LauncherSingleInstance.Enter())
+        {
+            if (!instance.IsPrimary) return;
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            using (var launcher = new Launcher())
+            {
+                instance.Attach(launcher, launcher.RestoreWindow);
+                Application.Run(launcher);
+            }
+        }
     }
 }
 
@@ -870,7 +878,7 @@ internal sealed partial class Launcher : NavyWindow
         tray.DoubleClick += delegate { RestoreWindow(); };
     }
 
-    private void RestoreWindow()
+    internal void RestoreWindow()
     {
         Show();
         WindowState = FormWindowState.Normal;

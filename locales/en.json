@@ -608,7 +608,7 @@
     "setting.tree_quality.label": "Tree quality",
     "setting.tree_tessellation_enabled.about": "Tessellation of trees.",
     "setting.tree_tessellation_enabled.label": "Tree tessellation",
-    "setting.upscaler_mode.about": "Internal render size: native 1, ultra quality 0.77, quality 0.667, balanced 0.58, performance 0.5, ultra performance 0.333. XeSS uses the SDK's supported sizes for the corresponding preset.",
+    "setting.upscaler_mode.about": "Internal render size: native 1 (Series X only; DLAA with DLSS), ultra quality 0.77, quality 0.667, balanced 0.58, performance 0.5, ultra performance 0.333. XeSS uses the SDK's supported sizes for the corresponding preset.",
     "setting.upscaler_mode.label": "Upscaler mode",
     "setting.upscaler_sharpening.about": "Sharpening of the upscaled picture: FSR's own under FSR, NVIDIA Image Scaling's under DLSS, none with the title's own upscaler. DittoSR sharpens by its own dittosr.ini (sharpness). The title's own sharpening never runs with an upscaler.",
     "setting.upscaler_sharpening.label": "Upscaler sharpening",

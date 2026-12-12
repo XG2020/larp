@@ -175,12 +175,11 @@ pub fn run(
             Some("playstation" | "ps" | "dualsense") => SelectedPrompts::Fixed(Style::PlayStation),
             Some("keys" | "keycaps" | "keyboard" | "kb") => SelectedPrompts::Fixed(Style::KeyCaps),
             Some("auto") => SelectedPrompts::Auto,
-            _ => match (mnk::enabled(), mnk::prompt_mode()) {
-                (true, PromptMode::Auto) => SelectedPrompts::Auto,
-                (true, PromptMode::Keys) => SelectedPrompts::Fixed(Style::KeyCaps),
-                (true, PromptMode::PlayStation) => SelectedPrompts::Fixed(Style::PlayStation),
-                (true, PromptMode::Xbox) => SelectedPrompts::Off,
-                (false, _) => SelectedPrompts::Auto,
+            _ => match mnk::prompt_mode() {
+                PromptMode::Auto => SelectedPrompts::Auto,
+                PromptMode::Keys => SelectedPrompts::Fixed(Style::KeyCaps),
+                PromptMode::PlayStation => SelectedPrompts::Fixed(Style::PlayStation),
+                PromptMode::Xbox => SelectedPrompts::Off,
             },
         };
         if mnk::enabled() {
@@ -268,6 +267,8 @@ pub fn run(
     crate::hooks::constant_uploads(&hash, image.base());
     crate::hooks::fence_wait(&hash, image.base());
     crate::hooks::capacities(&hash, image.base());
+    // SAFETY: this is the mapped image for this hash, before the title runs.
+    unsafe { crate::hooks::range_allocator(&hash, image.base()) };
     crate::pieces::install(&hash, image.base()).map_err(anyhow::Error::msg)?;
     crate::hooks::stream_pager(&hash, image.base(), stream_budget.map(|mb| mb << 20)).map_err(anyhow::Error::msg)?;
     crate::mips::install(&hash, image.base()).map_err(anyhow::Error::msg)?;
@@ -469,6 +470,15 @@ mod startup_tests {
         assert_eq!(start_value("fg_backend", "fsr"), Some("fsr"));
         assert_eq!(start_value("fg_backend", "xefg"), Some("xefg"));
         assert_eq!(start_value("perf_overlay", "mini"), Some("mini"));
+    }
+
+    #[test]
+    fn saved_trigger_choice_applies_unless_the_launcher_explicitly_overrides_it() {
+        for choice in ["0", "1"] {
+            let picks = |key: &str| (key == "ds_triggers").then(|| choice.to_owned());
+            assert_eq!(start_environment(picks, |_| false), [("LARP_DS_TRIGGERS", start_value("ds_triggers", choice).unwrap())]);
+            assert!(start_environment(picks, |key| key == "LARP_DS_TRIGGERS").is_empty());
+        }
     }
 
     #[test]

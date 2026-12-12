@@ -26,12 +26,12 @@ $launcher = (Resolve-Path -LiteralPath $LauncherExe).ProviderPath
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../../..')).ProviderPath
 $nativeHash = (Get-FileHash -LiteralPath $NativePath -Algorithm SHA256).Hash
 $version = (Get-Item -LiteralPath $launcher).VersionInfo
-if ($version.FileVersion -cne '1.1.20.0' -or $version.ProductVersion -cne '1.1.20.0') { throw 'Launcher version metadata differs.' }
+if ($version.FileVersion -cne '1.1.21.0' -or $version.ProductVersion -cne '1.1.21.0') { throw 'Launcher version metadata differs.' }
 if ($LauncherTitle -and ($version.ProductName -cne $LauncherTitle -or $version.FileDescription -cne $LauncherTitle)) {
     throw 'Launcher title metadata differs.'
 }
 $assembly = [Reflection.Assembly]::LoadFile($launcher)
-if ($assembly.GetName().Version.ToString() -cne '1.1.20.0') { throw 'Launcher AssemblyVersion differs.' }
+if ($assembly.GetName().Version.ToString() -cne '1.1.21.0') { throw 'Launcher AssemblyVersion differs.' }
 $runtime = $assembly.GetType('StandaloneRuntime', $true)
 $flags = [Reflection.BindingFlags]'NonPublic,Static'
 foreach ($pair in @(
@@ -87,8 +87,8 @@ foreach ($pair in @(
     if ($digests[$pair[0]] -cne (Get-FileHash -LiteralPath (Join-Path $repo $pair[1])).Hash) { throw "Bundle source differs: $($pair[0])" }
 }
 $build = $texts['BUILD.txt']
-if (!$build.StartsWith('GTA6 portable launcher v1.1.20 (Windows x64)') -or !$build.Contains($nativeHash)) { throw 'Bundle manifest differs.' }
-if (!$texts['README.txt'].Contains('1.1.20')) { throw 'Bundle README version differs.' }
+if (!$build.StartsWith('GTA6 portable launcher v1.1.21 (Windows x64)') -or !$build.Contains($nativeHash)) { throw 'Bundle manifest differs.' }
+if (!$texts['README.txt'].Contains('1.1.21')) { throw 'Bundle README version differs.' }
 $manifest = [regex]::Match($build, '(?m)^Publisher runtimes: (.+)\r?$')
 if (!$manifest.Success) { throw 'Bundle manifest has no publisher runtime list.' }
 $components = @($manifest.Groups[1].Value.Trim() -split ', ')
@@ -169,7 +169,7 @@ $installed = $prepare.Invoke($null, @([IO.Path]::GetFullPath($OutputDirectory)))
 $native = Join-Path $installed 'bin/vodka.exe'
 if ((Get-FileHash -LiteralPath $native -Algorithm SHA256).Hash -cne $nativeHash) { throw 'Unpacked vodka.exe does not match this build.' }
 $nativeVersion = @(& $native --version)
-if ($LASTEXITCODE -ne 0 -or $nativeVersion -cnotcontains 'vodka 1.1.20') { throw "Unpacked runtime version differs: $nativeVersion" }
+if ($LASTEXITCODE -ne 0 -or $nativeVersion -cnotcontains 'vodka 1.1.21') { throw "Unpacked runtime version differs: $nativeVersion" }
 $shaderFiles = @(Get-ChildItem -LiteralPath (Join-Path $installed 'bin/shader-replace') -File)
 if ($shaderFiles.Count -eq 0 -or @($shaderFiles | Where-Object Name -cnotmatch '^[0-9a-f]{16}\.(compute|pixel|vertex|mesh)\.(dxil|views|interface)$').Count) {
     throw 'Unpacked VODKA shader set is empty or contains foreign files.'
@@ -197,5 +197,5 @@ if ($RequireXeFG) {
     [void]$prepare.Invoke($null, @([IO.Path]::GetFullPath($OutputDirectory)))
     if ((Get-FileHash -LiteralPath $xell).Hash -cne $digests['bin/xess/libxell.dll']) { throw 'Missing XeLL runtime was not repaired.' }
 }
-Write-Output "PASS GTA6 1.1.20 launcher/native metadata, embedded ZIP SHA-256, $publisherFiles publisher DLL/license pins, $($shaderFiles.Count) matched shaders, optional markers, complete extraction and missing-file repair."
+Write-Output "PASS GTA6 1.1.21 launcher/native metadata, embedded ZIP SHA-256, $publisherFiles publisher DLL/license pins, $($shaderFiles.Count) matched shaders, optional markers, complete extraction and missing-file repair."
 Write-Output "Runtime verified at $installed"

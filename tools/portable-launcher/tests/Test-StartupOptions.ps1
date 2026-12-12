@@ -53,6 +53,12 @@ internal static class Probe {
         Func<string, string> budget = value => (string)valuesType.GetMethod("Budget", Static).Invoke(null, new object[] { value });
         File.WriteAllText(settings, "hdr=on\ndepth_of_field=0\nvignette=default\naim_vignette=off\ndark_edges=1.0\nheat_haze=on\n");
         var values = read();
+        File.WriteAllText(menu, "ds_triggers=0\n");
+        Check(inherited(read(), "LARP_DS_TRIGGERS") == "0", "F10 disabled triggers remain disabled in the launcher");
+        File.WriteAllText(menu, "ds_triggers=1\n");
+        Check(inherited(read(), "LARP_DS_TRIGGERS") == "1", "F10 enabled triggers remain enabled in the launcher");
+        File.WriteAllText(menu, "");
+        Check(inherited(read(), "LARP_DS_TRIGGERS") == "1", "Unconfigured triggers show the native automatic default");
         foreach (var expected in new[] {
             new[] { "LARP_HDR", "1" }, new[] { "LARP_DEPTH_OF_FIELD", "0" }, new[] { "LARP_VIGNETTE", "1" },
             new[] { "LARP_AIM_VIGNETTE", "0" }, new[] { "LARP_DARK_EDGES", "1" }, new[] { "LARP_HEAT_HAZE", "1" }
@@ -170,6 +176,20 @@ internal static class Probe {
         overrides = (Dictionary<string,string>)valuesType.GetMethod("ReadOverrides", Static).Invoke(null, new object[] { startup });
         Check(!extended.ContainsKey("LARP_PERF_OVERLAY") && !extended.ContainsKey("LARP_RESOLUTION"), "Compatible selections clear stale extended display overrides");
         Check(overrides["LARP_PERF_OVERLAY"] == "1" && overrides["LARP_RESOLUTION"] == "1920x1080", "Compatible choices remain readable by 1.1.19");
+        string uppercaseProfile = Path.Combine(args[2], "uppercase-profile"); Directory.CreateDirectory(uppercaseProfile);
+        string uppercaseLegacy = Path.Combine(uppercaseProfile, "startup-options.ini");
+        string uppercaseExtra = Path.Combine(uppercaseProfile, "startup-extra.ini");
+        File.WriteAllText(uppercaseLegacy, "# preserve\nLARP_PERF_OVERLAY=MINI\nLARP_RESOLUTION=1920X1200\n");
+        using (var form = (Form)Activator.CreateInstance(formType, Hidden, null, new object[] { uppercaseProfile, game }, null)) {
+            Check(Value(Field(form, "LARP_PERF_OVERLAY").SelectedItem).Equals("mini", StringComparison.OrdinalIgnoreCase), "Uppercase mini is recognized");
+            Check(Value(Field(form, "LARP_RESOLUTION").SelectedItem).Equals("1920x1200", StringComparison.OrdinalIgnoreCase), "Uppercase 16:10 is recognized");
+            var save = All(form).OfType<Button>().Single(button => button.Name == "StartupOptionsSave");
+            typeof(Button).GetMethod("OnClick", Hidden).Invoke(save, new object[] { EventArgs.Empty });
+            Check(form.DialogResult == DialogResult.OK, "Uppercase migration Save succeeds");
+        }
+        var migrated = (Dictionary<string,string>)valuesType.GetMethod("ReadOverrides", Static).Invoke(null, new object[] { uppercaseExtra });
+        Check(migrated["LARP_PERF_OVERLAY"] == "MINI" && migrated["LARP_RESOLUTION"] == "1920X1200", "Uppercase migration preserves both original values");
+        Check(File.ReadAllText(uppercaseLegacy).Trim() == "# preserve", "Only successfully migrated uppercase entries are removed");
         Console.WriteLine("PASS " + checks + " advanced inheritance, choices, bounds, save and scrolling checks"); return 0;
     }
 }

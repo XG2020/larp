@@ -1,4 +1,14 @@
-# VODKA
+# 定制启动器 1.1.21
+
+本分支保留原项目的 Windows 启动器、F9/F10 面板、Modern PC 默认键位、按键图标和数据目录，精选同步上游 0.6.2 的兼容修复与刚发布的 0.6.3 启动输入、反射热修。高级启动设置修改后在下次启动游戏时生效；正在运行的游戏需要关闭后重新启动。
+
+同步包括纹理解码复用、资源驻留与分配保护、鼠标焦点恢复和实时键位文件监测。额外修复了鼠标线程迟启动取消、失败注册重试，以及 F10 自适应扳机设置被启动脚本覆盖的问题。1.1.19 的存档和已知配置格式继续保留；新增设置另存扩展文件，不覆盖旧格式。
+
+根据上游 [#816](https://github.com/skuza-oss/vodka/issues/816) 的新版本闪烁反馈，非 Native DLSS 保留 16 像素对齐；0.6.3 热修确认恢复这条规则，3440×1440 平衡模式为 2000×832。采用其 Native DLAA 精确输出尺寸修复，但仍仅允许 Series X，不采用实验性 Series S 解锁。上游有条纹场景和玩家彩点的复测证据，旅馆闪烁完整场景仍待确认，本机未做游戏画面验证。
+
+本分支使用 `scripts/build-custom-launcher.ps1` 构建单文件启动器，图标和可选组件作为外部输入，不提交二进制或游戏素材。本机没有游戏本体，游戏内控制、反射和长时间游玩表现仍需实测。下面保留上游说明与署名；上游 Web 启动器、实验性功能和性能数字不代表本分支成品或本机验证结果。
+
+# VODKA（上游说明）
 
 **[💬 Join VODKA on Fluxer](https://fluxer.gg/KWtkSeP9)** · **[☕ Support on Ko-fi](https://ko-fi.com/skuza)**
 
@@ -25,9 +35,15 @@ For a per-user Windows installation, download `VODKA-Setup.exe` and `SHA256SUMS.
 
 For a portable installation, download `vodka-win64.zip` and `SHA256SUMS.txt` from the same release. Compare the listed hash with the output of `Get-FileHash -Algorithm SHA256 .\vodka-win64.zip`, then extract the ZIP to a writable folder outside your game directory.
 
+To keep launcher settings beside the executable, create an empty file named `vodka-portable.txt` next to `vodka-launcher.exe` before first launch. Existing saves and settings stay where they are.
+
+New installations follow the Windows display language. Choose **Settings → Game & Paths → Launcher Language** to switch languages or return to **System Default**. This setting only changes the launcher. The game has its own text and subtitle setting.
+
+If the mouse pointer stays visible while you use a controller, try setting `LARP_HIDE_PAD_CURSOR=1`. You can also edit `bindings.ini` during play. The game reloads saved changes automatically.
+
 ### GUI launcher
 
-Keep `vodka-launcher.exe` beside `vodka.exe` and open it. Point it to your game folder, install the verified runtimes (including NVIDIA Streamline and built-in **MFG-Unlocker** for RTX 20/30/40 DLSS Frame Generation), customize your theme in **Settings → Game & Paths** (synced live to the in-game `F9` performance HUD, `F10` menu, and Compiling Pipelines banner via `LARP_OVERLAY_THEME`), remap controls in **Settings → Keybinds**, adjust your quick graphics settings on the Play screen, and hit **Play**. Settings auto-save directly to `settings.ini` and the launcher config, and the launcher automatically checks GitHub Releases for SHA-256-verified updates. The launcher uses Microsoft Edge WebView2.
+Keep `vodka-launcher.exe` beside `vodka.exe`. Open the launcher, choose your game folder and install any missing files under **Runtimes**. Set graphics options on **Play** and remap keys in **Settings → Controls**. Changes save automatically. The launcher requires Microsoft Edge WebView2.
 
 ### Command line
 
@@ -58,7 +74,13 @@ frame_generation = 2x
 reflex = on
 ```
 
-`upscaler_mode` takes `native` (DLAA: full resolution, Series X only), `ultra quality`, `quality`, `balanced`, `performance` or `ultra performance`.
+Game Default (TAAU) uses the game’s own upscaler. At 1920×1080 it renders at 1280×720. Existing `upscaler = off` settings keep this behavior.
+
+`upscaler_mode` takes `native` (DLAA with DLSS), `ultra quality`, `quality`, `balanced`, `performance` or `ultra performance`.
+
+For Series S DLAA, select an output resolution up to 2560×1440, then choose DLSS and Native / DLAA. Auto works if it selects DLSS. Native mode is experimental on Series S and falls back to Quality if the memory checks fail.
+
+On either profile, DLSS at 1920×1080 uses 1920×1080 for DLAA, 1280×720 for Quality and 960×540 for Performance. The launcher shows the expected input size beside each mode. Press F9 to see the game’s actual render and output sizes. The separate DLSS model preset changes how DLSS processes the image.
 
 FSR is also available for both upscaler and frame generator (`frame_generator = fsr`, `frame_generation = 2x`). The benchmark figures below count native rendered frames with frame generation disabled.
 
@@ -170,17 +192,27 @@ Optional environment variables for troubleshooting are listed below. Restart the
 
 Scheduling, pipeline retention and long-frame diagnostics incorporate work from [recompdev/Tequila v0.1.0](https://github.com/recompdev/tequila/tree/b1bafc74a939a183e36f98b175cb277c15a50b1f) under the GNU GPL.
 
-## Build from source
+## Build this custom branch from source
 
-Install Rust via rustup, Visual Studio Build Tools with the C++ x64 workload and Windows SDK, and an x64 DirectX Shader Compiler. This checkout specifies its Rust toolchain in `rust-toolchain.toml`. The packaging script looks for DXC in `DXC`, the Windows Kits, the Vulkan SDK under `C:\VulkanSDK`, and PATH, in that order. Set `DXC` explicitly if you need a specific compiler version.
+Install Rust via rustup, Visual Studio Build Tools with the C++ x64 workload and Windows SDK, and an x64 DirectX Shader Compiler. This checkout specifies its Rust toolchain in `rust-toolchain.toml`. Set `DXC` to select a specific compiler. The custom launcher uses Windows Forms and the .NET Framework compiler already supplied with Windows. See [custom launcher build instructions](docs/custom-launcher.md) for external runtime, icon and optional-component inputs.
+
+Run checks from the repository root in the x64 developer PowerShell. These checks do not require game files. The one explicitly skipped test requires a compatible system D3D12 runtime; it is not counted as passed.
 
 ```powershell
-.\scripts\build-release.ps1
+cargo check --locked --workspace --features diagnostics
+cargo test --locked --workspace -- --skip pipeline::host::tests::serialize_mesh_and_shared_sys_srv_root_signature
+.\scripts\tests\build-release.ps1     # Temporary upstream-packager fixtures
 ```
 
-The script builds `vodka.exe` with `-C target-cpu=x86-64-v3`, compiles the replacement shaders through Cargo, and writes `dist\vodka-win64`, its ZIP, and `dist\SHA256SUMS.txt`. Use `-TargetDir` to choose the Cargo output location or `-SkipBuild` to repackage an existing compatible release build. To run a source build, extract the resulting ZIP outside the checkout and follow the quick start.
+Keep Cargo build outputs separate for each checkout. Sharing a target directory between checkouts can reuse stale binaries. Cargo's registry cache can still be shared. Replacement shaders compile with up to four DXC workers. Use `cargo build -j 1` to compile them serially.
 
-For a launcher build, install Node.js, pnpm, and WebView2. In `launcher\`, run `pnpm install` and `pnpm tauri build`. The packager bundles the launcher as `vodka-launcher.exe` when available.
+To build and package this branch's single-file launcher, provide publisher-verified runtimes. Optional icons, trainer and radio are external inputs described in the linked instructions.
+
+```powershell
+.\scripts\build-custom-launcher.ps1 -RuntimeDirectory target/runtime -OutputPath target/dist/GTA6启动器-v1.1.21.exe -LauncherTitle GTA6启动器
+```
+
+The custom script builds `vodka.exe` with `-C target-cpu=x86-64-v3`, checks its source build identity and packages it with the original C# launcher and replacement shaders. The retained `build-release.ps1` is the upstream Web-launcher packager; it is not the custom release path.
 
 ## License and credits
 

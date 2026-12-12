@@ -32,7 +32,7 @@ internal static class CheckEnvironment {
             "LARP_FG_BACKEND", "LARP_STREAMLINE_DIR", "LARP_STREAMLINE_VERIFY", "LARP_XESS_PATH",
             "LARP_DISPLAY_MODE", "LARP_RESOLUTION", "LARP_CACHE_DIR", "LARP_DATA_DIR",
             "LARP_CONTROLS_INI", "LARP_MNK_BINDINGS", "LARP_SHADER_REPLACE", "LARP_DLSS_PATH", "LARP_FSR_PATH",
-            "LARP_MFG_UNLOCKER", "LARP_XESS_FG", "LARP_MODS_DIR", "LARP_HDR", "LARP_PERF_OVERLAY",
+            "LARP_MFG_UNLOCKER", "LARP_XESS_FG", "LARP_MODS_DIR", "LARP_HDR", "LARP_PERF_OVERLAY", "LARP_DS_TRIGGERS",
             "LARP_DEPTH_OF_FIELD", "LARP_VIGNETTE", "LARP_AIM_VIGNETTE", "LARP_DARK_EDGES", "LARP_HEAT_HAZE"
         }) {
             Console.WriteLine(key + "=" + (Environment.GetEnvironmentVariable(key) ?? "<unset>"));
@@ -84,6 +84,12 @@ internal static class CheckEnvironment {
     }
 
     $automatic = @(Launch-ForTest $null 0)
+    if ($automatic -cnotcontains 'LARP_DS_TRIGGERS=<unset>') { throw 'Default launch must let F10 control adaptive triggers.' }
+    [IO.File]::WriteAllText($displayOptions, 'LARP_DS_TRIGGERS=0')
+    if (@(Launch-ForTest $null 0) -cnotcontains 'LARP_DS_TRIGGERS=0') { throw 'Explicit launcher trigger disable must reach the game.' }
+    [IO.File]::WriteAllText($displayOptions, 'LARP_DS_TRIGGERS=1')
+    if (@(Launch-ForTest $null 0) -cnotcontains 'LARP_DS_TRIGGERS=1') { throw 'Explicit launcher trigger enable must reach the game.' }
+    [IO.File]::Delete($displayOptions)
     if ($automatic -cnotcontains 'LARP_FG_BACKEND=<unset>' -or $automatic -cnotcontains 'LARP_STREAMLINE_DIR=<unset>' -or
         $automatic -cnotcontains 'LARP_XESS_PATH=<unset>') {
         throw 'Automatic mode must ignore ambient frame-generation settings.'
@@ -255,7 +261,7 @@ internal static class CheckEnvironment {
     foreach ($expected in 'LARP_RESOLUTION=1920x1200', 'LARP_PERF_OVERLAY=mini', 'LARP_DEPTH_OF_FIELD=0', '--stream-budget=4096', '--card-budget=8192') {
         if ($result -cnotcontains $expected) { throw "Extended startup option did not reach the native process: $expected" }
     }
-    if ([IO.File]::ReadAllText($displayOptions) -cne $oldDisplayText) { throw 'Launching 1.1.20 changed the 1.1.19 startup file.' }
+    if ([IO.File]::ReadAllText($displayOptions) -cne $oldDisplayText) { throw 'Launching 1.1.21 changed the 1.1.19 startup file.' }
     foreach ($invalid in 'LARP_CARD_BUDGET=0', 'LARP_RESOLUTION=2560x800', 'LARP_HDR=1') {
         [IO.File]::WriteAllText($extendedOptions, $invalid)
         $failure = Launch-ForTest $null 1

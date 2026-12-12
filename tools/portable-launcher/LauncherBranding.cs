@@ -3,9 +3,9 @@ using System.Reflection;
 
 [assembly: AssemblyTitle(LauncherBranding.Title)]
 [assembly: AssemblyProduct(LauncherBranding.Title)]
-[assembly: AssemblyVersion("1.1.20.0")]
-[assembly: AssemblyFileVersion("1.1.20.0")]
-[assembly: AssemblyInformationalVersion("1.1.20.0")]
+[assembly: AssemblyVersion("1.1.21.0")]
+[assembly: AssemblyFileVersion("1.1.21.0")]
+[assembly: AssemblyInformationalVersion("1.1.21.0")]
 
 internal static partial class LauncherBranding
 {
@@ -13,6 +13,6 @@ internal static partial class LauncherBranding
     internal const string Title = "GTA6启动器";
 #endif
     internal const string Brand = "Larp";
-    internal const string Version = "v1.1.20";
+    internal const string Version = "v1.1.21";
 }
 #endif

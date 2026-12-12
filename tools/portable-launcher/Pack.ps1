@@ -15,7 +15,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).ProviderPath
-$version = '1.1.20'
+$version = '1.1.21'
 $trainerVersion = 'v0.10.1-alpha'
 $trainerHash = 'EAE4D5C6810EFA65087279B0241FBA6A45CDFAA9B43CEE0549D60D37D0FEF537'
 $trainerRelease = "https://github.com/ACDevkit/Kerosene/releases/tag/$trainerVersion"
@@ -264,7 +264,7 @@ try {
         }
         Add-PackFile 'licenses/VI-Ultrawide-CREDITS.txt' (Join-Path $repo 'crates/larp-ultrawide/CREDITS.txt')
         $readme = @(
-            'GTA6启动器 1.1.20（Windows x64）'
+            'GTA6启动器 1.1.21（Windows x64）'
             '选择现有游戏目录，使用 Series S 或 Series X 启动。个人设置、存档和缓存保存在所选数据目录。'
             '按 F10 打开游戏设置，F9 显示性能面板。设置页提供超分、帧生成、输入和显示选项。'
             '此版本内置完整运行文件，请保持整包完整。'
@@ -278,8 +278,9 @@ try {
         $revision = & git -C $repo rev-parse HEAD
         if ($LASTEXITCODE) { throw 'Cannot determine VODKA source revision.' }
         $build = @(
-            'GTA6 portable launcher v1.1.20 (Windows x64)'
-            'Runtime baseline: Vodka 0.6.0'
+            'GTA6 portable launcher v1.1.21 (Windows x64)'
+            'Runtime baseline: selected Vodka 0.6.2 compatibility fixes and 0.6.3 startup/reflection hotfix (b41937665944205050d39aca516887a53b2796c9)'
+            'Preserved tiled DLSS scaling and Series X-only Native eligibility; DLAA uses exact output; experimental Series S Native is excluded'
             "Vodka source revision $revision (custom changes in this checkout)"
             "bin/vodka.exe SHA-256 $nativeHash"
             "Replacement shaders and metadata: $($shaders.Count) files"
@@ -347,7 +348,7 @@ internal static partial class LauncherBranding
     & $csc @compilerArgs @sources
     if ($LASTEXITCODE -ne 0) { throw "Launcher compiler exited $LASTEXITCODE." }
     $file = Get-Item -LiteralPath $stagedExe
-    if ($file.VersionInfo.FileVersion -cne '1.1.20.0') { throw 'Unexpected launcher version metadata.' }
+    if ($file.VersionInfo.FileVersion -cne '1.1.21.0') { throw 'Unexpected launcher version metadata.' }
     if ($LauncherTitle -and ($file.VersionInfo.ProductName -cne $LauncherTitle -or $file.VersionInfo.FileDescription -cne $LauncherTitle)) {
         throw 'Unexpected launcher title metadata.'
     }

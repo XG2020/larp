@@ -49,6 +49,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
 use windows::core::Interface;
 
+use crate::console::Console;
 use crate::object::This;
 
 /// The title's upscaler is answered by DLSS or FSR where the host has one
@@ -97,9 +98,8 @@ static RENDER_THREAD: AtomicBool = AtomicBool::new(false);
 /// Why neither DLSS nor FSR answers in this run, where neither can.
 static NOT_USED: OnceLock<String> = OnceLock::new();
 
-/// Both sides of the title's render size are multiples of this: it makes
-/// targets of a half, a quarter and a sixteenth of the size rounding down
-/// and counts the 16-pixel tiles they hold rounding up.
+/// Scaled render targets use full tiles of this size. Native DLSS uses
+/// the output rectangle itself, including its 1080-line modes.
 const GRID: i32 = 16;
 
 /// Whether `upscaler` can answer in this run.
@@ -137,6 +137,25 @@ fn asked_upscaler() -> u32 {
     }
 }
 
+/// Compatibility with the host's checked pool callback. Checked pools do
+/// not enable the excluded Series S Native / DLAA path.
+pub fn render_pools_ready(_width: u32, _height: u32) {}
+
+/// The original Native option is available only on Series X.
+pub fn native_available() -> bool {
+    native_for(crate::console::current())
+}
+
+fn native_for(console: Console) -> bool {
+    console == Console::SeriesX
+}
+
+const QUALITY: f32 = 2.0 / 3.0;
+
+fn guarded_scale(scale: f32, console: Console) -> f32 {
+    if scale >= NATIVE && console == Console::SeriesS { QUALITY } else { scale }
+}
+
 fn asked_for() -> u64 {
     u64::from(asked_scale().to_bits()) | u64::from(asked_upscaler()) << UPSCALER_SHIFT
 }
@@ -146,14 +165,14 @@ fn asked_for() -> u64 {
 /// DLAA), so there a native scale is answered as Quality (0.667).
 fn asked_scale() -> f32 {
     let scale = f32::from_bits(ASKED_SCALE.load(Relaxed));
-    if scale >= NATIVE && crate::console::current() == crate::console::Console::SeriesS {
+    let console = crate::console::current();
+    if scale >= NATIVE && console == Console::SeriesS {
         static SAID: AtomicBool = AtomicBool::new(false);
         if !SAID.swap(true, Relaxed) {
             tracing::warn!("upscaler: Native / DLAA is not supported on Series S; Quality (0.667) is used instead");
         }
-        return 2.0 / 3.0;
     }
-    scale
+    guarded_scale(scale, console)
 }
 
 /// A render-to-output ratio at or above this is native (DLAA): as
@@ -293,6 +312,7 @@ pub(crate) fn render_ratio() -> Option<f32> {
 /// The title's frame reset is about to set its output and render size, the
 /// first thing it makes again: what is asked is taken from here on.
 pub fn resetting() {
+    SIZES.store(0, Relaxed);
     crate::slotfree::frame_reset();
     let asked = asked_for();
     let active = wanted() && NOT_USED.get().is_none() && upscaler_of(asked) != OWN;
@@ -314,20 +334,28 @@ pub fn answers() -> bool {
     upscaler_of(taken()) != OWN
 }
 
-/// The render size on the path DLSS or FSR answers for an output of `width` x
-/// `height`: each side the scale taken of the output's, to the nearest
-/// line of the title's grid ([`GRID`]) that is not past the output's.
+/// Scaled render sizes stay on the title's grid ([`GRID`]); Native DLSS
+/// uses the complete output rectangle. Series S still falls back to Quality.
 pub fn render_size(width: i32, height: i32) -> (i32, i32) {
-    let scale = f64::from(f32::from_bits(taken() as u32));
-    let side = |output: i32| {
-        let lines = (f64::from(output) * scale / f64::from(GRID) + 0.5).floor() as i32;
-        lines.min(output / GRID).max(1) * GRID
-    };
-    let render_width = side(width);
+    let selected = taken();
+    let scale = f32::from_bits(selected as u32);
+    let render = scaled_size(width, height, scale, upscaler_of(selected));
     if width > 0 {
-        RENDER_RATIO.store((render_width as f32 / width as f32).to_bits(), Relaxed);
+        RENDER_RATIO.store((render.0 as f32 / width as f32).to_bits(), Relaxed);
     }
-    (render_width, side(height))
+    render
+}
+
+fn scaled_size(width: i32, height: i32, scale: f32, backend: u32) -> (i32, i32) {
+    // 0.6.2's pixel-exact scaled targets broke reflection tile counts (#807, #816).
+    // Only Native DLAA uses the whole output; all scaled targets keep full tiles.
+    let unit = if backend == DLSS && scale == 1.0 { 1 } else { GRID };
+    let scale = f64::from(scale);
+    let side = |output: i32| {
+        let lines = (f64::from(output) * scale / f64::from(unit) + 0.5).floor() as i32;
+        lines.min(output / unit).max(1) * unit
+    };
+    (side(width), side(height))
 }
 
 // FidelityFX API constants (`ffx_api.h`, `ffx_upscale.h`).
@@ -919,8 +947,25 @@ static RESETS: AtomicU64 = AtomicU64::new(0);
 static SKIPPED: AtomicU64 = AtomicU64::new(0);
 static NO_EXPOSURE: AtomicU64 = AtomicU64::new(0);
 static QUERIES: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
-/// The last dispatch's render and output size.
-static SIZES: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
+/// One snapshot so the overlay never mixes two dispatches during a resize.
+static SIZES: AtomicU64 = AtomicU64::new(0);
+
+fn pack_sizes(sizes: [u32; 4]) -> u64 {
+    if sizes.iter().any(|&side| side == 0 || side > u16::MAX as u32) {
+        return 0;
+    }
+    sizes.into_iter().fold(0, |bits, side| (bits << 16) | u64::from(side))
+}
+
+fn unpack_sizes(bits: u64) -> [u32; 4] {
+    [48, 32, 16, 0].map(|shift| ((bits >> shift) & 0xffff) as u32)
+}
+
+pub(crate) fn dispatch_sizes() -> Option<[u32; 4]> {
+    let bits = SIZES.load(Relaxed);
+    (bits != 0).then(|| unpack_sizes(bits))
+}
+
 /// The jitter passed since the last report: x and y, least and most.
 static JITTER: Mutex<Option<[f32; 4]>> = Mutex::new(None);
 /// Diagnostics: the pre-exposure passed since the last report, least and
@@ -1321,6 +1366,12 @@ fn make_feature(
     })
 }
 
+/// Preserve the original NGX allocation ceiling, extending it only for a
+/// larger actual dispatch; do not clamp it to output or reinterpret its mode.
+fn feature_capacity(maximum: [u32; 2], render: [u32; 2]) -> [u32; 2] {
+    [maximum[0].max(render[0]), maximum[1].max(render[1])]
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct FeatureRequest {
     render: [u32; 2],
@@ -1547,9 +1598,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             tracing::warn!(flags = format_args!("{dispatch_flags:#x}"), "DLSS: a dispatch has FidelityFX flags DLSS has no input for (said once)");
         }
     }
-    for (i, v) in render.iter().chain(&upscale).enumerate() {
-        SIZES[i].store(*v, Relaxed);
-    }
+    SIZES.store(pack_sizes([render[0], render[1], upscale[0], upscale[1]]), Relaxed);
     if upscale[0] > 0 && render[0] > 0 {
         crate::mip_bias::set_scale(Some(render[0] as f32 / upscale[0] as f32));
     }
@@ -1678,7 +1727,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             NO_EXPOSURE.fetch_add(1, Relaxed);
         }
         let raw = list.list.as_raw();
-        let wanted_render = [ctx.max_render[0].max(render[0]), ctx.max_render[1].max(render[1])];
+        let wanted_render = feature_capacity(ctx.max_render, render);
         let auto_exposure = ctx.flags & FFX_AUTO_EXPOSURE != 0 || exposure.is_none();
         let request = FeatureRequest { render: wanted_render, output: upscale, auto_exposure, packed: None };
         let hdr = ctx.flags & FFX_HDR != 0;
@@ -1793,6 +1842,14 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
         }
 
         if code == FFX_OK {
+            if dispatch == 1 {
+                tracing::info!(
+                    input = format_args!("{}x{}", render[0], render[1]),
+                    output = format_args!("{}x{}", upscale[0], upscale[1]),
+                    perf_quality = perf_quality(request.render[0] as f32 / request.output[0].max(1) as f32),
+                    "DLSS: first frame evaluated"
+                );
+            }
             if let Some((src, strength, mode)) = sharpen_src {
                 crate::sharpen::record_from(list, state, &src, out, hdr, strength, mode);
             }
@@ -1840,19 +1897,20 @@ unsafe impl Sync for Feature {}
 /// The report's line (diagnostics builds): what was counted since the last.
 #[cfg(feature = "diagnostics")]
 pub(crate) fn report(frames: f64) {
-    if NGX.get().is_none() && !crate::fsr::ready() {
+    if NGX.get().is_none() && !crate::fsr::ready() && !crate::xess::ready() {
         return;
     }
     let per = |v: &AtomicU64| v.swap(0, Relaxed) as f64 / frames;
     let jitter = JITTER.lock().unwrap_or_else(|e| e.into_inner()).take();
     let jitter = jitter.map_or("none".to_owned(), |j| format!("x {:.3}..{:.3}, y {:.3}..{:.3}", j[0], j[1], j[2], j[3]));
-    let s: Vec<u32> = SIZES.iter().map(|v| v.load(Relaxed)).collect();
+    let s = unpack_sizes(SIZES.load(Relaxed));
     let pre = PRE_EXPOSURE.lock().unwrap_or_else(|e| e.into_inner()).take();
     let pre = pre.map_or("none".to_owned(), |(p, bad)| format!("{}..{}, {bad} not finite", p[0], p[1]));
     let fsr = crate::fsr::report(frames);
+    let xess = crate::xess::report(frames);
     tracing::debug!(
         "  upscaler (LARP_UPSCALER) per frame: DLSS {:.2} evaluated, {:.2} failed, {:.2} resets, {:.2} dispatches \
-         with nothing recorded (no host list or resource), {:.2} without an exposure texture; {fsr}; queries {:.2} \
+         with nothing recorded (no host list or resource), {:.2} without an exposure texture; {fsr}; {xess}; queries {:.2} \
          phase counts, {:.2} jitters, {:.2} memory, {:.2} other; jitter passed {jitter}; pre-exposure passed {pre}; \
          last render {}x{}, output {}x{}; since the start {} DLSS features made, {} released, {} mode picks answered \
          with FidelityFX",
@@ -1877,7 +1935,89 @@ pub(crate) fn report(frames: f64) {
 
 #[cfg(test)]
 mod tests {
-    use super::{perf_quality, sanitize_pre_exposure};
+    use super::{
+        Console, DLSS, FSR, QUALITY, XESS, feature_capacity, guarded_scale, native_for, perf_quality,
+        sanitize_pre_exposure, scaled_size,
+    };
+
+    #[test]
+    fn legacy_dlss_dimensions_remain_on_the_title_grid() {
+        for (width, height, scale, expected) in [
+            (3440, 1440, 0.58, (2000, 832)),
+            (1920, 1080, 0.58, (1120, 624)),
+            (1920, 1080, 0.77, (1472, 832)),
+            (1920, 1080, QUALITY, (1280, 720)),
+        ] {
+            let actual = scaled_size(width, height, scale, DLSS);
+            assert_eq!(actual, expected, "{width}x{height} at {scale}");
+            assert_eq!(actual.0 % super::GRID, 0);
+            assert_eq!(actual.1 % super::GRID, 0);
+            assert!(actual.0 <= width && actual.1 <= height);
+        }
+    }
+
+    #[test]
+    fn scaled_reflection_buffers_have_no_partial_tiles() {
+        assert_eq!(scaled_size(3440, 1440, 0.58, DLSS), (2000, 832));
+        assert_eq!(scaled_size(2560, 1440, 0.58, DLSS), (1488, 832));
+        assert_eq!(scaled_size(3440, 1440, 0.6003, DLSS), (2064, 864));
+        for (width, height) in [(1920, 1080), (2560, 1440), (3440, 1440), (3840, 2160)] {
+            for backend in [DLSS, FSR, XESS] {
+                for scale in [0.77, QUALITY, 0.58, 0.5, 1.0 / 3.0] {
+                    let (w, h) = scaled_size(width, height, scale, backend);
+                    assert_eq!((w % 16, h % 16), (0, 0));
+                    assert!(w <= width && h <= height);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn native_dlaa_uses_the_output_without_enabling_series_s() {
+        for (width, height) in [(1920, 1080), (2560, 1440), (3440, 1440), (3840, 2160)] {
+            assert_eq!(scaled_size(width, height, 1.0, DLSS), (width, height));
+        }
+        for backend in [FSR, XESS] {
+            assert_eq!(scaled_size(1920, 1080, 1.0, backend), (1920, 1072));
+        }
+        assert!(native_for(Console::SeriesX));
+        assert!(!native_for(Console::SeriesS));
+        assert_eq!(scaled_size(1920, 1080, guarded_scale(1.0, Console::SeriesS), DLSS), (1280, 720));
+    }
+
+    #[test]
+    fn checked_pools_do_not_enable_series_s_native() {
+        for (width, height) in [(1280, 720), (1920, 1080), (2560, 1440), (3840, 2160)] {
+            super::render_pools_ready(width, height);
+            assert!(!native_for(Console::SeriesS));
+            assert!(native_for(Console::SeriesX));
+        }
+        for scale in [0.98, 0.99, 1.0, 1.1] {
+            assert_eq!(guarded_scale(scale, Console::SeriesS), QUALITY);
+            assert_eq!(guarded_scale(scale, Console::SeriesX), scale);
+        }
+        for scale in [0.77, QUALITY, 0.58, 0.5, 1.0 / 3.0] {
+            assert_eq!(guarded_scale(scale, Console::SeriesS), scale);
+        }
+    }
+
+    #[test]
+    fn legacy_ngx_capacity_keeps_context_ceiling_and_dispatch_growth() {
+        // 1088 is a context allocation ceiling, not the 1080 output height.
+        assert_eq!(feature_capacity([1920, 1088], [1280, 720]), [1920, 1088]);
+        assert_eq!(feature_capacity([1920, 1088], [2048, 1152]), [2048, 1152]);
+        assert_eq!(feature_capacity([2048, 1088], [1920, 1200]), [2048, 1200]);
+        let capacity = feature_capacity([1920, 1088], [1280, 720]);
+        assert_eq!(perf_quality(capacity[0] as f32 / 1920.0), 5);
+    }
+
+    #[test]
+    fn overlay_reads_one_complete_dispatch() {
+        let sizes = [1707, 960, 2560, 1440];
+        assert_eq!(super::unpack_sizes(super::pack_sizes(sizes)), sizes);
+        assert_eq!(super::pack_sizes([1920, 0, 1920, 1080]), 0);
+        assert_eq!(super::pack_sizes([65536, 720, 1920, 1080]), 0);
+    }
 
     #[test]
     fn sr_prewarm_respects_budget_and_available_room() {

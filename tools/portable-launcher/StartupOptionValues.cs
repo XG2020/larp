@@ -107,7 +107,9 @@ internal sealed class StartupOptionValues
             case "LARP_PROMPTS":
                 string menuPrompts = PromptChoice(Menu("prompts"));
                 return menuPrompts != null && menuPrompts != "auto" ? menuPrompts : bindingPrompts ?? "auto";
-            case "LARP_DS_TRIGGERS": return "1";
+            case "LARP_DS_TRIGGERS":
+                string triggers = Menu("ds_triggers").Trim();
+                return triggers == "0" || triggers == "1" ? triggers : "1";
             case "LARP_KEYBOARD_DRIVING": return SavedKeyboardDriving ?? "1";
             case "LARP_PERF_OVERLAY":
                 return Menu("perf_overlay") == "mini" ? "mini" : Menu("perf_overlay") == "1" ? "1" : "0";
@@ -252,6 +254,7 @@ internal sealed class StartupOptionValues
     // Keep values unknown to 1.1.19 out of its strictly validated startup file.
     internal static bool IsExtendedValue(string key, string value)
     {
+        value = (value ?? "").ToLowerInvariant();
         switch (key.ToUpperInvariant())
         {
             case "LARP_DEPTH_OF_FIELD": case "LARP_VIGNETTE": case "LARP_AIM_VIGNETTE":

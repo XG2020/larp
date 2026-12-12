@@ -51,7 +51,7 @@ $env:LARP_FRAME_RATE = $opt['frame_rate']
 $env:LARP_LANGUAGE = 'zh-CN'
 $env:LARP_DLSS_PATH = Join-Path $bin 'dlss'
 $env:LARP_FSR_PATH = Join-Path $bin 'fsr'
-$env:LARP_DS_TRIGGERS = '1'
+# Leave the default unset so the saved F10 choice can apply at game startup.
 # The game's saved prompt choice applies unless the launcher sets an explicit override.
 $ignoredLegacyOptions = 'LARP_STRETCH', 'LARP_DARK_TITLE', 'LARP_KEYBOARD_DRIVING', 'LARP_NO_ADVISOR', 'LARP_PIPELINE_WAIT_MS', 'LARP_CVV'
 $ignoredAppliedOptions = [Collections.Generic.List[string]]::new()

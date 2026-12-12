@@ -33,11 +33,75 @@ pub(super) fn current(s: &State, i: usize) -> usize {
     let value = fixed_source(i).and_then(|var| std::env::var(var).ok()).or_else(|| menu::value(s, o.key));
     if o.key == "controls" && fixed_source(i).is_some() { return if value.as_deref() == Some("0") { 2 } else { 1 }; }
     if o.key == "mfg_unlocker" && fixed_source(i).is_some() { return usize::from(value.as_deref().is_some_and(|v| v != "0")); }
+    if o.key == "ds_triggers" {
+        // Unset is Auto in the PlayStation hook: enabled when a compatible
+        // controller connects. Match its explicit Off spellings as well.
+        return usize::from(!value.as_deref().is_some_and(|v|
+            ["0", "off", "false", "no"].iter().any(|off| v.trim().eq_ignore_ascii_case(off))));
+    }
     value.and_then(|v| o.values.iter().position(|(value, _)| *value == v)).unwrap_or(0)
 }
 pub(super) fn set(s: &mut State, i: usize, to: usize) {
     let o = &STARTS[i];
-    menu::set_value(s, o.key, (to != 0).then_some(o.values[to].0));
+    menu::set_value(s, o.key, (to != 0 || o.key == "ds_triggers").then_some(o.values[to].0));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn settings(path: std::path::PathBuf) -> State {
+        State {
+            path, file: super::super::file::File::parse(""),
+            opts: Vec::new(), menu: menu::Menu::default(), manager: None,
+            live: false, applied: false,
+        }
+    }
+
+    #[test]
+    fn dualsense_defaults_on_and_explicit_off_survives_a_restart() {
+        // Keep environment overrides private, independently of other tests
+        // that exercise the process-wide PlayStation configuration.
+        if std::env::var_os("LARP_TEST_DS_START_CHILD").is_none() {
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "settings::extra::tests::dualsense_defaults_on_and_explicit_off_survives_a_restart"])
+                .env("LARP_TEST_DS_START_CHILD", "1")
+                .env_remove("LARP_DS_TRIGGERS")
+                .status().unwrap();
+            assert!(result.success());
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("larp-ds-start-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let path = root.join("settings.ini");
+        let menu_path = root.join("menu_style.ini");
+        let mut s = settings(path.clone());
+        let index = start("ds_triggers").unwrap();
+        assert_eq!(current(&s, index), 1);
+        menu::set_value(&mut s, "style", Some("new"));
+        set(&mut s, index, 0);
+        assert_eq!(current(&s, index), 0);
+        let saved = std::fs::read_to_string(&menu_path).unwrap();
+        assert!(saved.contains("ds_triggers = 0\n"));
+        assert!(saved.contains("style = new\n"));
+        let mut reopened = settings(path);
+        assert_eq!(current(&reopened, index), 0);
+        set(&mut reopened, index, 1);
+        assert_eq!(current(&settings(root.join("settings.ini")), index), 1);
+        assert!(std::fs::read_to_string(&menu_path).unwrap().contains("ds_triggers = 1\n"));
+        for off in ["0", " off ", "FALSE", "No"] {
+            // SAFETY: this is the isolated child running only this test.
+            unsafe { std::env::set_var("LARP_DS_TRIGGERS", off) };
+            assert_eq!(current(&reopened, index), 0);
+        }
+        for on in ["1", " on ", "true", "yes", "auto", "2"] {
+            // SAFETY: as above.
+            unsafe { std::env::set_var("LARP_DS_TRIGGERS", on) };
+            assert_eq!(current(&reopened, index), 1);
+        }
+        std::fs::remove_file(menu_path).unwrap();
+        std::fs::remove_dir(root).unwrap();
+    }
 }
 pub(super) fn restart() -> bool {
     use std::sync::atomic::{AtomicBool, Ordering};
